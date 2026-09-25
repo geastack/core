@@ -1794,7 +1794,9 @@ struct RenderState {
 	// the line advance: ink centring shifts by however far that particular string's
 	// glyphs reach, so runs of different words — or different fonts — on one line
 	// end up at different heights. A run that owns its line keeps the centring.
-	uint8_t inline_baseline : 1;
+	// Bit 1: the line layout already applied text-align to this box's line, so
+	// the run draws start-aligned in its own box.
+	uint8_t inline_baseline : 2;
 	// This box's text run wraps across its paragraph's line boxes (a <span>
 	// transparent to inline flow, or the run inside it). Its box is the whole
 	// width of every line it touches, so a background is painted per line by
