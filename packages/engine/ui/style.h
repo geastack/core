@@ -416,6 +416,21 @@ enum class StyleDeclaration : std::uint8_t {
 	ColumnWidth,
 	ColumnFill,
 	ColumnSpan,
+	// Logical two-sided shorthands (see logicalPairFor in style.cpp).
+	MarginInline,
+	MarginBlock,
+	PaddingInline,
+	PaddingBlock,
+	InsetInline,
+	InsetBlock,
+	BorderInline,
+	BorderBlock,
+	BorderInlineWidth,
+	BorderBlockWidth,
+	BorderInlineColor,
+	BorderBlockColor,
+	BorderInlineStyle,
+	BorderBlockStyle,
 	VerticalAlign
 };
 
