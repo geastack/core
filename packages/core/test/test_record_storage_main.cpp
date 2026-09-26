@@ -75,7 +75,7 @@ int main() {
   assert(node.tag_id == 0 && node.rare_data == -1);
   NodeRareData rare;
   for (int round = 0; round < 40; ++round) {
-    rare.inlineStaticPosition = {123, -45, true, true};
+    rare.inlineStaticPosition = {.x = 123, .y = -45, .continuationLine = true, .valid = true};
     NodeEventListeners source;
     source.entries.resize(round + 1);
     source.types =
