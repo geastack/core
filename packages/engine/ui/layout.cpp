@@ -2114,23 +2114,27 @@ private:
 		for (int i = 0; i < line.count; i++)
 			if (nodes[children_[line.start + i]].computedStyle().flex > 0) lastGrow = i;
 
-		// Shares are cut cumulatively (item i gets delta*grownThrough/total minus
-		// what the items before it got), so the integer remainder is spread one
-		// pixel at a time across the line, as a browser spreads the fraction.
+		// Shares are cut cumulatively (item i gets its running share minus what
+		// the items before it got), so the integer remainder is spread one pixel
+		// at a time across the line, as a browser spreads the fraction.
 		// Truncating each share and handing the whole remainder to the last item
 		// turned 240 `flex: 1` waveform bars into 239 narrow bars and one wide
-		// block holding ~14% of the row.
-		int grownThrough = 0;
+		// block holding ~14% of the row. The running share is rounded, not
+		// floored: every item edge lands on the pixel nearest its exact
+		// position, as browsers snap fractional edges (3:1 of 70px is 53/17,
+		// not 52/18).
+		long long weight = 0;
 		for (int i = 0; i <= lastGrow; i++) {
 			const int child = children_[line.start + i];
 			Node &childNode = nodes[child];
 			if (childNode.computedStyle().flex <= 0) continue;
-			const long before = static_cast<long>(delta) * grownThrough / totalGrow;
-			grownThrough += childNode.computedStyle().flex;
-			const int share = static_cast<int>(static_cast<long>(delta) * grownThrough / totalGrow - before);
+			const long long before = (2LL * delta * weight + totalGrow) / (2LL * totalGrow);
+			weight += childNode.computedStyle().flex;
+			const long long after = (2LL * delta * weight + totalGrow) / (2LL * totalGrow);
 			// The last growing item also takes whatever earlier items could not
 			// absorb (a max-width clamp) in the same resize, so its subtree — or
 			// its text re-wrap — is laid out once, not twice.
+			const int share = static_cast<int>(after - before);
 			const int change = i == lastGrow ? std::max(share, delta - applied) : share;
 			applied += applyFlexMainSizeDelta(child, childNode, change, line.start + i);
 		}
@@ -3351,6 +3355,19 @@ private:
 		return margin;
 	}
 
+	// The exact border-box height of a box sized by a plain percentage of
+	// `basis`, or -1 when its integer height is already exact (lengths, auto,
+	// calc(), or min/max clamping).
+	double exactPercentHeight(const Node &child, int basis) const
+	{
+		const auto &s = child.computedStyle();
+		if (s.height_percent == kUnset || s.height != kUnset || s.height_expression >= 0 ||
+		    percentageHeightDependsOnIntrinsicSize(child) || flexBasisScope(child, false) || intrinsicSizeScope(child, false)) return -1;
+		const int insets = s.box_sizing == 0 ? boxInsets(s, false) : 0;
+		if (resolvePercentSize(basis, s.height_percent) + insets != child.layout.height) return -1;
+		return static_cast<double>(basis) * s.height_percent / 1000.0 + insets;
+	}
+
 	bool layoutBlockChildren(int *children, int count, int contentWidth, int contentHeight, bool autosize)
 	{
 		if (node_.computedStyle().display != kDisplayBlock || node_.computedStyle().flex_direction_explicit) return false;
@@ -3425,6 +3442,10 @@ private:
 		const bool mergeTop = collapsesWithChildren(id_, false);
 		const bool mergeBottom = collapsesWithChildren(id_, true);
 		int cursor = 0;
+		// The exact flow position minus cursor. Percentage heights are
+		// fractional; each such box ends on the pixel nearest its exact bottom
+		// edge, as browsers snap, so 75% and 25% of 70px are 53 and 17.
+		double drift = 0;
 		bool first = true;
 		CollapsedMargin pending;
 		for (int i = 0; i < count; ++i) {
@@ -3444,6 +3465,16 @@ private:
 			pending.add(childEdgeMargin(id_, id, false));
 			cursor += first && mergeTop ? 0 : pending.value();
 			(vertical ? child.layout.x : child.layout.y) = boxInset(node_.computedStyle(), blockMarginSide(false)) + cursor;
+			if (const double exact = vertical ? -1 : exactPercentHeight(child, contentHeight); exact >= 0) {
+				const double bottom = cursor + drift + exact;
+				const int height = static_cast<int>(std::floor(bottom + 0.5)) - cursor;
+				if (height >= 0 && height != child.layout.height) {
+					if (child.layout.scroll_content_height == child.layout.height) child.layout.scroll_content_height = clampInt16(height);
+					child.layout.height = clampInt16(height);
+					engine_.repositionChildren(id);
+				}
+				drift = bottom - cursor - child.layout.height;
+			}
 			cursor += vertical ? child.layout.width : child.layout.height;
 			pending = childEdgeMargin(id_, id, true);
 			first = false;
