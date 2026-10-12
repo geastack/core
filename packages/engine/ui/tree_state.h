@@ -492,11 +492,18 @@ struct TreeState {
 	int hoveredNodeId = -1;
 };
 
-TreeState &treeState();
-// The lazily created state behind treeState(); null until the first call.
-// Hot readers that only need it once nodes exist read it directly and skip
-// the out-of-line call.
+// Created by the first treeState() call (tree_state.cpp). treeState() is read
+// per rule and per node in style, layout and paint order; out of line, the call
+// took ~10% of a desktop layout frame's samples (inline: flex-layout-96 -6%), so
+// the pointer is read inline and only the first call leaves the caller.
 extern TreeState *g_treeState;
+TreeState &createTreeState();
+
+inline TreeState &treeState()
+{
+	if (g_treeState) return *g_treeState;
+	return createTreeState();
+}
 
 // The pixel part of a position offset (0 when unset). A <virtual-list> slot's
 // top/bottom are stored wrapped (see encodePositionPx); unwrap them next to the
