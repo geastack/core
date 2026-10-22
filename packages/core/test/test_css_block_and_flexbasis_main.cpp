@@ -2572,6 +2572,10 @@ void testAbsoluteDescendantContainingBlockSizing()
 	expectEqual(tree.node(child).layout.x, 40, "grid static horizontal alignment uses final percentage width");
 	expectEqual(tree.node(child).layout.y, 30, "grid static vertical alignment uses final percentage height");
 	NodeHandle(wrapper).style().setProperty("display", "block");
+	// justify-items reaches an abspos static position in block flow too; these
+	// cases check edge anchoring, so drop the grid case's centring.
+	NodeHandle(wrapper).style().removeProperty("justify-items");
+	NodeHandle(wrapper).style().removeProperty("align-items");
 	NodeHandle(wrapper).style().setProperty("padding", "0 7px 0 3px");
 	NodeHandle(wrapper).style().width(40);
 	tree.refresh(root, 400, 300);
