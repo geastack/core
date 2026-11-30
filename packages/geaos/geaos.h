@@ -271,6 +271,7 @@ TrustPolicy trustPolicy();
 struct SignatureCheck {
 	Trust trust = Trust::Unsigned;
 	std::string developer;
+	std::string key;  // the developer's public key, base64
 	bool revoked = false;
 };
 
@@ -301,6 +302,7 @@ struct InstalledApp {
 	// Who signed it, as far as the trust policy can tell at scan time.
 	Trust trust = Trust::Unsigned;
 	std::string developer;
+	std::string key;       // the public key it was signed with, base64; "" when unsigned
 	bool revoked = false;  // a revoked developer or key: Home refuses to launch it
 };
 
@@ -358,6 +360,14 @@ struct InstallOptions {
 	// Checked against the process-wide trustPolicy(). False refuses a
 	// package that is unsigned or not vouched for by a trusted root.
 	bool allowUnverified = true;
+	// The copy of the package's app already installed, on any volume. An
+	// update must come from the developer of that copy: the same developer
+	// id when a root vouched for it, the same key when none did (its id is
+	// self-chosen). Empty skips the check.
+	std::function<std::optional<InstalledApp>(const std::string &id)> installed;
+	// The host's own check of the package's program against this firmware
+	// (AppHost::checkProgram): false refuses with `error`. Empty skips.
+	std::function<bool(PackageReader &reader, const Manifest &manifest, std::string &error)> checkProgram;
 };
 
 struct InstallResult {
@@ -466,6 +476,11 @@ public:
 	// The largest program this device runs, in bytes once loaded (0: no
 	// limit). Installs check it; the loader checks it again.
 	virtual std::uint64_t maxProgramBytes() const { return 0; }
+	// Whether the package's program fits this firmware beyond the ABI string:
+	// an in-process host compares what the program was compiled against (type
+	// layouts, the signatures of what it imports) with what the firmware
+	// has. Installs call it; the host calls it again before it loads.
+	virtual bool checkProgram(PackageReader &, const Manifest &, std::string &) const { return true; }
 	// Starts switching to `app`. May finish later (a background load); errors
 	// found later are reported through Launcher::setLastError.
 	virtual bool launch(const InstalledApp &app, std::string &error) = 0;
@@ -611,6 +626,7 @@ inline constexpr char kVolume[] = "audio.volume";            // 0..100
 inline constexpr char kWifiEnabled[] = "wifi.enabled";
 inline constexpr char kWifiSsid[] = "wifi.ssid";
 inline constexpr char kTrustRevoked[] = "trust.revoked";            // comma-separated developer ids and keys
+inline constexpr char kTrustRevokedIssued[] = "trust.revokedIssued";  // when the list in trust.revoked was issued
 inline constexpr char kTrustRequireVerified[] = "trust.requireVerified";  // refuse apps no root vouches for
 inline constexpr char kWifiPassword[] = "wifi.password";  // never printed back (Settings::valueText redacts it)
 inline constexpr char kBleEnabled[] = "ble.enabled";
@@ -620,6 +636,13 @@ inline constexpr char kInstallVolume[] = "storage.installVolume";
 
 // Where a volume keeps the device's settings.
 std::string settingsPath(const Volume &volume);
+
+// A network a Wi-Fi scan found.
+struct WifiNetworkInfo {
+	std::string ssid;
+	int rssi = 0;        // dBm
+	bool secured = false;
+};
 
 struct PowerState {
 	int batteryPercent = -1;  // -1: no battery, or unknown
@@ -649,11 +672,20 @@ public:
 
 	virtual bool hasWifi() const { return false; }
 	virtual bool setWifiEnabled(bool /*on*/) { return false; }
+	virtual bool wifiEnabled() const { return false; }
 	virtual bool connectWifi(const std::string & /*ssid*/, const std::string & /*password*/) { return false; }
 	virtual std::string wifiStatus() const { return {}; }  // "connected to <ssid>", "off" ...
+	// The network currently joined, or empty.
+	virtual std::string wifiSsid() const { return {}; }
+	// Starts a scan for networks; wifiScanning() is true until wifiNetworks()
+	// holds its results.
+	virtual bool startWifiScan() { return false; }
+	virtual bool wifiScanning() const { return false; }
+	virtual std::vector<WifiNetworkInfo> wifiNetworks() const { return {}; }
 
 	virtual bool hasBle() const { return false; }
 	virtual bool setBleEnabled(bool /*on*/) { return false; }
+	virtual bool bleEnabled() const { return false; }
 
 	virtual bool hasClock() const { return false; }
 	virtual bool setTimeZone(const std::string & /*tz*/) { return false; }
@@ -680,6 +712,20 @@ bool loadDeviceSettings(Fs &fs);
 // Takes the revocation list from settings (trust.revoked) into the process
 // trust policy, keeping its roots. loadDeviceSettings calls it.
 void applyTrustSettings(const Settings &settings);
+
+// A revocation list: a root of the developer program names the developers
+// and keys it no longer vouches for, as of `issued` (unix seconds).
+//
+//   {"issued":<unix seconds>,"revoked":["acme","<base64 key>",...],
+//    "signature":"<base64 root signature over revocationMessage()>"}
+//
+// Entries are sorted by byte order in the message.
+std::string revocationMessage(std::int64_t issued, std::vector<std::string> revoked);
+// Takes a revocation list into `settings` (trust.revoked, trust.revokedIssued)
+// and the process trust policy. Only a list a trusted root signed, and only
+// one at least as new as the list held: an older one is refused (a replayed
+// list cannot un-revoke anyone). The caller saves the settings and rescans.
+bool acceptRevocations(std::string_view json, Settings &settings, std::string &error);
 
 // Posts the system Settings toggle (a long press of a board's home button)
 // to the runtime's event queue. Defined in geaos_system.cpp, which links the

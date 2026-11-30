@@ -56,7 +56,11 @@ public:
 	// setBatteryTemperatureMeasure -- and whatever it is set to is left alone.
 	bool enableDefaultAdcChannels();
 	bool enableBatteryDetection();
+	// -1 when no battery is on the connector.
 	int batteryPercent();
+	bool batteryConnected();
+	// The battery is charging or held full on external power.
+	bool charging();
 
 	// What the PMU may take from VBUS, and how far VBUS may sag before the PMU
 	// decides the supply is gone. A downstream device's inrush is a deep, brief

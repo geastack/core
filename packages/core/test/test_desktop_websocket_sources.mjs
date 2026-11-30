@@ -16,7 +16,7 @@ const env = {
   ...process.env,
   GEA_CORE: resolve(core, 'packages/core'), GEA_HOST_DIR: resolve(core, 'packages/host'),
   GEA_ENGINE_DIR: resolve(core, 'packages/engine'), GEA_ELEMENTS_DIR: resolve(core, 'packages/elements'),
-  GEA_GEAOS_PACKAGE_DIR: resolve(core, 'packages/geaos'), GEA_DESKTOP_WEBSOCKET_CURL: ''
+  GEA_DESKTOP_WEBSOCKET_CURL: ''
 }
 // The manifest joins its package directories with `/` on every host (see
 // gea_sources.mjs), so a Windows directory keeps its backslashes up to there.
@@ -76,7 +76,8 @@ assert.match(oldCore.stderr, /Missing framework Linux WebSocket transport source
 assert.ok(!oldCore.stdout.includes('UNREACHABLE'))
 
 assert.match(linuxBuild, /source "\$GEA_CORE\/gea_sources\.sh"/, 'Raspberry Pi uses the current package manifest path')
-assert.match(linuxBuild, /export GEA_CORE GEA_HOST_DIR GEA_ENGINE_DIR GEA_ELEMENTS_DIR GEA_GEAOS_PACKAGE_DIR/)
+assert.match(linuxBuild, /export GEA_CORE GEA_HOST_DIR GEA_ENGINE_DIR GEA_ELEMENTS_DIR\b/)
+assert.doesNotMatch(linuxBuild, /^export .*GEA_GEAOS_PACKAGE_DIR/m, 'a single app never needs the geaos package')
 // Sailfish stages source files before calling the same opt-in manifest.
 const sailfish = readFileSync(resolve(linux, 'targets/sailfish-os/prepare.mjs'), 'utf8')
 assert.match(sailfish, /cxxSources\(\{\s*\.\.\.env,\s*GEA_DESKTOP_WEBSOCKET_CURL:\s*'1'\s*\}\)/)

@@ -90,6 +90,9 @@ bool takeLaunchRequest(char *id, std::size_t idSize);
 const char *runningId();
 // Why the last launch failed ("" if it did not).
 const char *lastError();
+// The last failed launch since the last launch request: unlike lastError(),
+// not cleared when Home has shown it (device tools read it).
+const char *lastFailure();
 
 // Called by the runtime's switch only.
 void setLoaded(const Hooks *hooks, const char *id);

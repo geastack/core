@@ -26,6 +26,7 @@ void labelTrust(InstalledApp &app, const std::string &signatureJson)
 	std::string error;
 	const bool ok = checkSignature(signatureJson, {}, trustPolicy(), check, error);
 	app.developer = check.developer;
+	app.key = check.key;
 	app.revoked = check.revoked;
 	app.trust = ok ? check.trust : Trust::Unverified;
 }

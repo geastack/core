@@ -102,10 +102,36 @@ bool checkTrust(PackageReader &reader, const Digests &digests, const Manifest &m
 	return true;
 }
 
+// Who signed a copy, for an error: "acme", "acme (unverified)", "no one".
+std::string signerName(Trust trust, const std::string &developer)
+{
+	if (developer.empty()) return "no one";
+	return trust == Trust::Verified ? developer : developer + " (unverified)";
+}
+
+// An update must come from whoever the installed copy came from: the same
+// developer id when a root vouched for it (a certified developer may change
+// keys, and a revoked key's owner gets a new certificate for the same id),
+// otherwise the same key (an unverified id is self-chosen, so only the key
+// proves it is the same developer). An unsigned copy names no one to protect.
+bool checkReplacement(const Manifest &manifest, const SignatureCheck &trust, const InstallOptions &options, std::string &error)
+{
+	if (!options.installed) return true;
+	const std::optional<InstalledApp> installed = options.installed(manifest.id);
+	if (!installed || installed->key.empty()) return true;
+	const bool sameKey = !trust.key.empty() && trust.key == installed->key;
+	const bool certifiedBefore = installed->trust == Trust::Verified || installed->revoked;
+	const bool sameDeveloper = trust.trust == Trust::Verified && trust.developer == installed->developer;
+	if (sameKey || (certifiedBefore && sameDeveloper)) return true;
+	error = manifest.name + " is installed from " + signerName(installed->trust, installed->developer) +
+	        "; this package is from " + signerName(trust.trust, trust.developer) + ". Uninstall it first to replace it";
+	return false;
+}
+
 std::string kilobytes(std::uint64_t bytes) { return std::to_string((bytes + 1023) / 1024) + " KB"; }
 
 // Is this package for this device: its program, its ABI, its size.
-bool checkForDevice(const PackageReader &reader, const Manifest &manifest, const InstallOptions &options, std::string &error)
+bool checkForDevice(PackageReader &reader, const Manifest &manifest, const InstallOptions &options, std::string &error)
 {
 	if (!options.runningId.empty() && manifest.id == options.runningId) {
 		error = manifest.name + " is running; return to Home first";
@@ -127,6 +153,7 @@ bool checkForDevice(const PackageReader &reader, const Manifest &manifest, const
 			return false;
 		}
 	}
+	if (options.checkProgram && !options.checkProgram(reader, manifest, error)) return false;
 	return true;
 }
 
@@ -161,6 +188,7 @@ bool verifyOpen(Fs &fs, const std::string &path, const InstallOptions &options, 
 	if (!checkEntries(*file, reader.entries(), error, signedPackage ? &digests : nullptr)) return false;
 	SignatureCheck trust;
 	if (!checkTrust(reader, digests, manifest, options, trust, error)) return false;
+	if (!checkReplacement(manifest, trust, options, error)) return false;
 	if (trustOut) *trustOut = trust;
 	return true;
 }

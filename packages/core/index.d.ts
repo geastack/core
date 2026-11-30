@@ -507,15 +507,28 @@ export interface Node extends EventTarget {
    * @gea-host-fixed-result-property
    */
   nodeValue: string | null
+  /** @gea-host-inert-read */
   readonly ownerDocument: Document
+  /**
+   * @gea-host-read-ordinary-or-null
+   * @gea-host-inert-read
+   */
   readonly parentNode: Node | null
-  /** The current first child, including text/comments; null when empty. */
+  /**
+   * The current first child, including text/comments; null when empty.
+   * @gea-host-read-ordinary-or-null
+   * @gea-host-inert-read
+   */
   readonly firstChild: Node | null
   /**
    * @gea-host-read-ordinary-or-null
    * @gea-host-inert-read
    */
   readonly nextSibling: Node | null
+  /**
+   * @gea-host-read-ordinary-or-null
+   * @gea-host-inert-read
+   */
   readonly previousSibling: Node | null
   readonly childNodes: NodeList
   compareDocumentPosition(other: Node): number
@@ -565,10 +578,15 @@ export interface Element extends Node {
   /** @gea-host-inert-read */
   readonly tagName: string
   /** @gea-host-inert-read */
+  /** @gea-host-inert-read */
   readonly namespaceURI: string | null
   readonly prefix: string | null
   /** String event attributes do not install inline JavaScript handlers. */
   readonly oninput: null
+  /**
+   * @gea-host-read-ordinary-result
+   * @gea-host-inert-read
+   */
   readonly style: CSSStyleDeclaration
   readonly lastElementChild: Element | null
   /** Bounded native selector grammar; malformed/unsupported selectors refuse. */
@@ -637,6 +655,7 @@ export interface Document {
   readonly nodeType: 9
   /** @gea-host-inert-read */
   readonly nodeName: '#document'
+  /** @gea-host-inert-read */
   readonly ownerDocument: null
   /** The application document belongs to the singleton native window. */
   readonly defaultView: GeaWindow
