@@ -9393,7 +9393,7 @@ void Style::setProperty(const std::string &property, const std::string &value) c
 	StyleSheet::instance().applyProperty(NodeHandle(nodeId_, identity_), property, value);
 }
 
-bool Style::setNamedProperty(const std::string &property, const std::string &value) const
+static std::string namedStyleDeclaration(const std::string &property)
 {
 	std::string name;
 	if (property == "cssFloat") name = "float";
@@ -9408,7 +9408,20 @@ bool Style::setNamedProperty(const std::string &property, const std::string &val
 			} else name.push_back(ch);
 		}
 	}
-	if (name.find('\0') != std::string::npos || classifyDeclaration(name) == CssDeclarationId::Unknown) return false;
+	if (name.find('\0') != std::string::npos || classifyDeclaration(name) == CssDeclarationId::Unknown) return {};
+	return name;
+}
+
+bool Style::hasNamedProperty(const std::string &property) const
+{
+	return property == "setProperty" || property == "removeProperty" ||
+	       (!property.starts_with("--") && !namedStyleDeclaration(property).empty());
+}
+
+bool Style::setNamedProperty(const std::string &property, const std::string &value) const
+{
+	const auto name = namedStyleDeclaration(property);
+	if (name.empty()) return false;
 	if (value.empty()) removeProperty(name);
 	else setProperty(name, value);
 	return true;

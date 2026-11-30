@@ -17,7 +17,10 @@
 #include "services/frame_scheduler.h"
 #include "services/network_services.h"
 #include "services/runtime_log.h"
+#if GEA_GEAOS
+// The system settings overlay belongs to GeaOS; a single app has none.
 #include "services/settings_surface.h"
+#endif
 #include "services/storage_service.h"
 
 #include "host/storage.h"
@@ -223,7 +226,11 @@ void run_app_frame(int timestampMs, void *context)
 	gea::embedded::ui::StyleSheet::instance().startCssAnimations(nowMs);
 	gea::css::AnimationEngine::instance().tick(nowMs);
 	// Render-only while settings overlays the frozen application.
+#if GEA_GEAOS
 	const bool refreshOnly = SettingsSurface::instance().active();
+#else
+	constexpr bool refreshOnly = false;
+#endif
 	if (refreshOnly)
 		gea::embedded::ui::Document::instance().refreshMountedIfDirty();
 	else {
@@ -237,11 +244,13 @@ void dispatch_event(const events::Event &event, const RuntimeOptions &options)
 {
 	switch (event.type) {
 	case events::EventType::Touch: {
+#if GEA_GEAOS
 		if (SettingsSurface::instance().active()) {   // settings is modal: taps go to it
 			if (event.touchPhase == events::TouchPhase::Up)
 				SettingsSurface::instance().handleTap(event.x, event.y);
 			break;
 		}
+#endif
 		services::AppState::lock();
 		bool touchChangedScene;
 		{
@@ -330,9 +339,11 @@ void dispatch_event(const events::Event &event, const RuntimeOptions &options)
 		break;
 
 	case events::EventType::SettingsToggle:
+#if GEA_GEAOS
 		services::AppState::lock();
 		SettingsSurface::instance().toggle();
 		services::AppState::unlock();
+#endif
 		break;
 	}
 }

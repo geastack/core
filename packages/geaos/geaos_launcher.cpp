@@ -36,7 +36,8 @@ std::string signatureOf(const ScanResult &result)
 	std::string out;
 	const auto add = [&](const InstalledApp &app) {
 		out += app.manifest.id + '\x1f' + app.manifest.version.toString() + '\x1f' + app.manifest.name + '\x1f' +
-		       app.manifest.abi + '\x1f' + app.location + '\x1e';
+		       app.manifest.abi + '\x1f' + app.location + '\x1f' + trustName(app.trust) + '\x1f' + app.developer + '\x1f' +
+		       (app.revoked ? "revoked" : "") + '\x1e';
 	};
 	for (const InstalledApp &app : result.apps) add(app);
 	out += '\x1d';
@@ -226,9 +227,13 @@ InstallOptions optionsForHost()
 		options.targetKey = host->targetKey();
 		options.abi = host->abi();
 		options.maxProgramBytes = host->maxProgramBytes();
+		options.checkProgram = [host](PackageReader &reader, const Manifest &manifest, std::string &error) {
+			return host->checkProgram(reader, manifest, error);
+		};
 	}
 	if (const char *running = Launcher::runningAppId()) options.runningId = running;
 	options.allowUnverified = !deviceSettings().getBool(settingKeys::kTrustRequireVerified, false);
+	options.installed = [](const std::string &id) { return Launcher::find(id); };
 	return options;
 }
 
@@ -239,6 +244,7 @@ InstallResult Launcher::install(File &source, std::string_view volumeId)
 	InstallResult result;
 	std::optional<Volume> volume = volumeFor(volumeId, result);
 	if (!volume) return result;
+	rescan();  // the installed copy an update is checked against
 	result = installPackage(fs(), source, *volume, optionsForHost());
 	rescan();
 	return result;
@@ -249,6 +255,7 @@ InstallResult Launcher::installStaged(const std::string &staged, std::string_vie
 	InstallResult result;
 	std::optional<Volume> volume = volumeFor(volumeId, result);
 	if (!volume) return result;
+	rescan();  // the installed copy an update is checked against
 	result = gea::geaos::installStaged(fs(), staged, *volume, optionsForHost());
 	rescan();
 	return result;
@@ -305,6 +312,9 @@ bool Launcher::move(std::string_view id, std::string_view volumeId)
 		options.targetKey = h->targetKey();
 		options.abi = h->abi();
 		options.maxProgramBytes = h->maxProgramBytes();
+		options.checkProgram = [h](PackageReader &reader, const Manifest &manifest, std::string &error) {
+			return h->checkProgram(reader, manifest, error);
+		};
 	}
 	const InstallResult result = moveApp(fs(), *app, *target, options);
 	rescan();

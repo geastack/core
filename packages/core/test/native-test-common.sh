@@ -45,6 +45,8 @@ gea_native_sources() {
     "$engine_root/canvas.cpp"
     "$engine_root/bitmap_font.cpp"
     "$ROOT/packages/core/events.cpp"
+    # The engine's font lookups ask the loaded program first (program::loaded()).
+    "$ROOT/packages/core/program.cpp"
     "$engine_root/image_store.cpp"
     "$host_root/host/image.cpp"
     "$host_root/host/media.cpp"

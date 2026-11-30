@@ -81,7 +81,8 @@ int main(int argc, char **argv) {
   assert(jpeg.size() > 100 && jpeg[0] == 255 && jpeg[1] == 216);
   verifyFailedReplacement(jpeg);
   using namespace gea::platform::storage;
-  assert(!image.writeFile(argv[2], jpeg));
+  // No card mounted: an SD-card path is refused; any other volume is written as is.
+  assert(!image.writeFile("/sdcard/badge-test.jpg", jpeg));
   setFallbackMountProvider(mounted);
   assert(image.writeFile(argv[2], jpeg));
   assert(image.readFile(argv[2]) == jpeg);
@@ -95,7 +96,7 @@ int main(int argc, char **argv) {
   setMountProvider(missing);
   assert(!ensureMounted());
   setFallbackMountProvider(mounted);
-  assert(!ensureMounted() && image.readFile(argv[2]).empty());
+  assert(!ensureMounted() && !image.writeFile("/sdcard/badge-test.jpg", jpeg));
   setMountProvider(nullptr);
   assert(ensureMounted() && image.readFile(argv[2]) == jpeg);
   assert(image.removeFile(argv[2]));

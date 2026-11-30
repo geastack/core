@@ -387,6 +387,40 @@ void testProgramSizeLimit()
 	CHECK(!parseManifest(manifestJson("a", "1.0.0", kAbi, ",\"programBytes\":{\"x\":-1}"), m, error));
 }
 
+// The host's own program check (AppHost::checkProgram through
+// InstallOptions::checkProgram): it reads the package, and a refusal leaves
+// nothing behind with the host's reason.
+void testHostProgramCheck()
+{
+	const Volume sd = card();
+	{
+		Card fs;
+		InstallOptions checked = options();
+		bool sawProgram = false;
+		checked.checkProgram = [&](PackageReader &reader, const Manifest &manifest, std::string &) {
+			std::string program, error;
+			sawProgram = manifest.id == "ember" && reader.read(programEntryName(kTarget), program, error) && !program.empty();
+			return true;
+		};
+		Bytes source(package("ember", "1.0.0", kAbi, kTarget, 1000));
+		CHECK(installPackage(fs, source, sd, checked).ok);
+		CHECK(sawProgram);
+	}
+	{
+		Card fs;
+		InstallOptions refusing = options();
+		refusing.checkProgram = [](PackageReader &, const Manifest &manifest, std::string &error) {
+			error = manifest.name + " was built against other type layouts";
+			return false;
+		};
+		Bytes source(package("ember", "1.0.0", kAbi, kTarget, 1000));
+		InstallResult r = installPackage(fs, source, sd, refusing);
+		CHECK(!r.ok);
+		CHECK_CONTAINS(r.error, "was built against other type layouts");
+		CHECK(fs.hiddenUnder("/sdcard/apps").empty());
+	}
+}
+
 void testInstallRefusals()
 {
 	const Volume sd = card();
@@ -1613,12 +1647,155 @@ void testTrust()
 	setTrustPolicy({});
 }
 
+// An update must come from the installed copy's developer
+// (geaos_install.cpp checkReplacement): the same id when a root vouched for
+// it, the same key when none did; an unsigned copy names no one to protect.
+void testReplacement()
+{
+	const Volume nand{"nand", "/nand", false, true, "Internal storage"};
+	const sig::Key root(1), acme(50), acmeNew(60), evil(90);
+	TrustPolicy policy;
+	policy.roots = {root.publicText()};
+	policy.now = 1800000000;
+	setTrustPolicy(policy);
+	const auto entries = sig::appEntries("ember");
+	const auto pkg = [&](const std::string &developer, const sig::Key &key, const sig::Key *certifiedBy) {
+		return sig::build(entries, sig::signatureJson(entries, developer, key, certifiedBy));
+	};
+	// Installs `first`, then `second` over it; the second's result.
+	const auto over = [&](const std::string &first, const std::string &second) {
+		Card fs;
+		InstallOptions o = options();
+		o.installed = [&](const std::string &id) { return scanned(fs, nand, id); };
+		Bytes a(first);
+		CHECK(installPackage(fs, a, nand, o).ok);
+		Bytes b(second);
+		InstallResult r = installPackage(fs, b, nand, o);
+		CHECK(fs.hiddenUnder("/nand/apps").empty());
+		if (!r.ok) CHECK(fs.files["/nand/apps/ember.geapp"] == first);  // the installed copy is untouched
+		return r;
+	};
+	// Verified: the same developer id, with the same key or a new certified one.
+	CHECK(over(pkg("acme", acme, &root), pkg("acme", acme, &root)).ok);
+	CHECK(over(pkg("acme", acme, &root), pkg("acme", acmeNew, &root)).ok);
+	// Verified: another certified developer, or the same id without a certificate, is refused.
+	InstallResult other = over(pkg("acme", acme, &root), pkg("evil", evil, &root));
+	CHECK(!other.ok && other.error.find("installed from acme; this package is from evil") != std::string::npos);
+	InstallResult copied = over(pkg("acme", acme, &root), pkg("acme", evil, nullptr));
+	CHECK(!copied.ok && copied.error.find("acme (unverified)") != std::string::npos);
+	CHECK(!over(pkg("acme", acme, &root), sig::build(entries, "")).ok);
+	// Unverified: only the same key; the id alone proves nothing, a certificate for it neither.
+	CHECK(over(pkg("acme", acme, nullptr), pkg("acme", acme, nullptr)).ok);
+	CHECK(over(pkg("acme", acme, nullptr), pkg("acme", acme, &root)).ok);  // joined the program, same key
+	CHECK(!over(pkg("acme", acme, nullptr), pkg("acme", evil, nullptr)).ok);
+	CHECK(!over(pkg("acme", acme, nullptr), pkg("acme", acmeNew, &root)).ok);
+	CHECK(!over(pkg("acme", acme, nullptr), sig::build(entries, "")).ok);
+	// Unsigned: anyone may replace it.
+	CHECK(over(sig::build(entries, ""), pkg("evil", evil, nullptr)).ok);
+	CHECK(over(sig::build(entries, ""), sig::build(entries, "")).ok);
+	{
+		// A revoked key: its developer updates with a new certificate for the same id.
+		Card fs;
+		InstallOptions o = options();
+		o.installed = [&](const std::string &id) { return scanned(fs, nand, id); };
+		Bytes a(pkg("acme", acme, &root));
+		CHECK(installPackage(fs, a, nand, o).ok);
+		TrustPolicy revoked = policy;
+		revoked.revoked = {acme.publicText()};
+		setTrustPolicy(revoked);
+		Bytes b(pkg("acme", acmeNew, &root));
+		CHECK(installPackage(fs, b, nand, o).ok);
+		Bytes c(pkg("evil", evil, &root));
+		CHECK(!installPackage(fs, c, nand, o).ok);
+		setTrustPolicy(policy);
+	}
+	{
+		// The installed copy may be on another volume.
+		Card fs;
+		const Volume sd = card();
+		fs.dirs.insert("/sdcard");
+		InstallOptions o = options();
+		o.installed = [&](const std::string &id) {
+			for (const InstalledApp &app : scan({nand, sd}, fs, kTarget).apps)
+				if (app.manifest.id == id) return std::optional<InstalledApp>(app);
+			return std::optional<InstalledApp>();
+		};
+		Bytes a(pkg("acme", acme, &root));
+		CHECK(installPackage(fs, a, sd, o).ok);
+		Bytes b(pkg("evil", evil, &root));
+		CHECK(!installPackage(fs, b, nand, o).ok);
+	}
+	setTrustPolicy({});
+}
+
+// Revocation lists (geaos_trust.cpp acceptRevocations): only a trusted root's,
+// only newer than the one held, and a revoked developer's package is refused.
+void testRevocations()
+{
+	const sig::Key root(1), stranger(90), developer(50);
+	TrustPolicy policy;
+	policy.roots = {root.publicText()};
+	policy.now = 1800000000;
+	setTrustPolicy(policy);
+	auto list = [](const sig::Key &by, std::int64_t issued, std::vector<std::string> revoked) {
+		std::string json = "{\"issued\":" + std::to_string(issued) + ",\"revoked\":[";
+		for (std::size_t i = 0; i < revoked.size(); i++) json += (i ? ",\"" : "\"") + revoked[i] + "\"";
+		return json + "],\"signature\":\"" + by.sign(revocationMessage(issued, revoked)) + "\"}";
+	};
+	Settings settings;
+	std::string error;
+
+	CHECK(!acceptRevocations(list(stranger, 100, {"acme"}), settings, error));
+	CHECK(error.find("not signed by a root") != std::string::npos);
+	CHECK(trustPolicy().revoked.empty());
+	CHECK(!acceptRevocations("{", settings, error));
+	CHECK(!acceptRevocations("{\"issued\":5,\"revoked\":[]}", settings, error));
+	CHECK(!acceptRevocations(list(root, 100, {"a,b"}), settings, error));
+
+	// Signed by `gea app revoke` (cli/src/geapp-sign.mjs) with sig::Key(1).
+	const std::string fromCli =
+	    "{\"issued\":1800000000,\"revoked\":[\"acme\",\"zed\"],\"signature\":"
+	    "\"j2zorLGvk7ucaDHveGTuqtcYURTQIpCdgEFyun7kWQmQ689h1pmbqYMls8C2VWmsYfrhFgIbr4PyPXgakvwIAg==\"}";
+	CHECK(acceptRevocations(fromCli, settings, error));
+	CHECK(settings.getString(settingKeys::kTrustRevoked) == "acme,zed");
+	CHECK(settings.getNumber(settingKeys::kTrustRevokedIssued, 0) == 1800000000);
+	CHECK(trustPolicy().revoked.size() == 2);
+	CHECK(trustPolicy().roots.size() == 1);  // roots kept
+
+	// One changed entry: the signature no longer matches.
+	std::string tampered = fromCli;
+	tampered.replace(tampered.find("zed"), 3, "zee");
+	CHECK(!acceptRevocations(tampered, settings, error));
+
+	// A revoked developer's package is refused.
+	{
+		const auto entries = sig::appEntries("ember");
+		SignatureCheck check;
+		CHECK(!checkSignature(sig::signatureJson(entries, "acme", developer, &root), sig::message(entries), trustPolicy(), check, error));
+		CHECK(check.revoked);
+	}
+	// An older list (a replay) cannot un-revoke; the same or a newer one can.
+	CHECK(!acceptRevocations(list(root, 1700000000, {}), settings, error));
+	CHECK(error.find("older") != std::string::npos);
+	CHECK(trustPolicy().revoked.size() == 2);
+	CHECK(acceptRevocations(list(root, 1800000001, {"zed"}), settings, error));
+	CHECK(trustPolicy().revoked == std::vector<std::string>{"zed"});
+	{
+		const auto entries = sig::appEntries("ember");
+		SignatureCheck check;
+		CHECK(checkSignature(sig::signatureJson(entries, "acme", developer, &root), sig::message(entries), trustPolicy(), check, error));
+		CHECK(check.trust == Trust::Verified);
+	}
+	setTrustPolicy({});
+}
+
 int main(int argc, char **argv)
 {
 	const std::string scratch = argc > 1 ? argv[1] : ".";
 	testInstall();
 	testInstallRefusals();
 	testProgramSizeLimit();
+	testHostProgramCheck();
 	testPulledMidInstall();
 	testRecover();
 	testInstallStaged();
@@ -1633,6 +1810,8 @@ int main(int argc, char **argv)
 	testWifiSettings();
 	testCrypto();
 	testTrust();
+	testReplacement();
+	testRevocations();
 	testPosixFs(scratch);
 	if (g_failures) {
 		std::fprintf(stderr, "FAIL geaos storage: %d of %d checks failed\n", g_failures, g_checks);

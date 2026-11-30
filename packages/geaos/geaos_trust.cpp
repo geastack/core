@@ -106,6 +106,7 @@ bool checkSignature(std::string_view signatureJson, const std::string &message, 
 		return false;
 	}
 	out.developer = developer;
+	out.key = keyText;
 	if (contains(policy.revoked, developer) || contains(policy.revoked, keyText)) {
 		out.revoked = true;
 		error = "the developer \"" + developer + "\" has been revoked";
@@ -147,6 +148,78 @@ bool checkSignature(std::string_view signatureJson, const std::string &message, 
 		out.trust = Trust::Verified;
 		return true;
 	}
+	return true;
+}
+
+std::string revocationMessage(std::int64_t issued, std::vector<std::string> revoked)
+{
+	std::sort(revoked.begin(), revoked.end());
+	std::string message = "gea-revocations-v1\n" + std::to_string(issued) + "\n";
+	for (const std::string &entry : revoked) {
+		message += entry;
+		message += '\n';
+	}
+	return message;
+}
+
+bool acceptRevocations(std::string_view text, Settings &settings, std::string &error)
+{
+	json::Value root;
+	std::string parseError;
+	if (!json::parse(text, root, parseError) || root.kind != json::Value::Kind::Object) {
+		error = "the revocation list is damaged" + (parseError.empty() ? std::string() : ": " + parseError);
+		return false;
+	}
+	const json::Value *issuedValue = root.get("issued");
+	const json::Value *list = root.get("revoked");
+	const json::Value *signatureValue = root.get("signature");
+	std::string signature;
+	if (!issuedValue || issuedValue->kind != json::Value::Kind::Number || !std::isfinite(issuedValue->number) || issuedValue->number <= 0 ||
+	    !list || list->kind != json::Value::Kind::Array || !signatureValue || signatureValue->kind != json::Value::Kind::String ||
+	    !decodeKey(signatureValue->string, 64, signature)) {
+		error = "the revocation list needs issued, revoked and signature";
+		return false;
+	}
+	std::vector<std::string> revoked;
+	for (const json::Value &entry : list->items) {
+		// Commas separate the entries in trust.revoked.
+		if (entry.kind != json::Value::Kind::String || entry.string.empty() || entry.string.find(',') != std::string::npos ||
+		    entry.string.find('\n') != std::string::npos) {
+			error = "the revocation list has an entry that is not a developer id or key";
+			return false;
+		}
+		revoked.push_back(entry.string);
+	}
+	const auto issued = static_cast<std::int64_t>(issuedValue->number);
+	const std::string message = revocationMessage(issued, revoked);
+	bool signedByRoot = false;
+	for (const std::string &rootText : trustPolicy().roots) {
+		std::string rootKey;
+		if (!decodeKey(rootText, 32, rootKey)) continue;
+		if (crypto::ed25519Verify(reinterpret_cast<const std::uint8_t *>(signature.data()), message.data(), message.size(),
+		                          reinterpret_cast<const std::uint8_t *>(rootKey.data()))) {
+			signedByRoot = true;
+			break;
+		}
+	}
+	if (!signedByRoot) {
+		error = "the revocation list is not signed by a root this device trusts";
+		return false;
+	}
+	const auto held = static_cast<std::int64_t>(settings.getNumber(settingKeys::kTrustRevokedIssued, 0));
+	if (issued < held) {
+		error = "the revocation list is older than the one this device holds";
+		return false;
+	}
+	std::sort(revoked.begin(), revoked.end());
+	std::string joined;
+	for (const std::string &entry : revoked) {
+		if (!joined.empty()) joined += ',';
+		joined += entry;
+	}
+	settings.setString(settingKeys::kTrustRevoked, joined);
+	settings.setNumber(settingKeys::kTrustRevokedIssued, static_cast<double>(issued));
+	applyTrustSettings(settings);
 	return true;
 }
 

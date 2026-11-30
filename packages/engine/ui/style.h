@@ -415,6 +415,7 @@ public:
 	// parsing here.
 	void setProperty(const std::string &property, const std::string &value) const;
 	bool setNamedProperty(const std::string &property, const std::string &value) const;
+	bool hasNamedProperty(const std::string &property) const;
 	bool setNumberProperty(const std::string &property, double value) const;
 	bool removeProperty(const std::string &property) const;
 

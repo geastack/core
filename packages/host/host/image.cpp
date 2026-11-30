@@ -133,6 +133,15 @@ bool isAbsoluteFilePath(const char *path) {
 #endif
 }
 
+// Storage is ready for `path`: an SD-card path needs the card mounted; a path
+// on any other volume (the flash apps volume, /nand, SPIFFS) is read as is, so
+// a board with no card slot still shows images from its own storage.
+bool storageReadyFor(const std::string &path) {
+  if (gea::platform::storage::ensureMounted())
+    return true;
+  return path.compare(0, 7, "/sdcard") != 0;
+}
+
 // mkdir -p of the parent directories in `path` (FAT/VFS); existing dirs are
 // fine.
 void makeParentDirs(const std::string &path) {
@@ -275,7 +284,7 @@ bool ImageService::writeFile(const std::string &path,
   bool result = false;
   gea::platform::onInternalStack([&] {
     if (path.empty() || bytes.empty() ||
-        !gea::platform::storage::ensureMounted())
+        !storageReadyFor(path))
       return;
     makeParentDirs(path);
     gea::platform::storage::FileOperations files;
@@ -287,7 +296,7 @@ bool ImageService::writeFile(const std::string &path,
 bool ImageService::removeFile(const std::string &path) const {
   bool result = false;
   gea::platform::onInternalStack([&] {
-    if (!path.empty() && gea::platform::storage::ensureMounted())
+    if (!path.empty() && storageReadyFor(path))
       result = std::remove(path.c_str()) == 0;
   });
   return result;
@@ -297,7 +306,7 @@ std::vector<std::uint8_t>
 ImageService::readFile(const std::string &path) const {
   std::vector<std::uint8_t> result;
   gea::platform::onInternalStack([&] {
-    if (!path.empty() && gea::platform::storage::ensureMounted())
+    if (!path.empty() && storageReadyFor(path))
       result = readWholeFile(path);
   });
   return result;
@@ -321,7 +330,7 @@ std::vector<std::uint8_t> ImageService::readFileRange(const std::string &path,
   std::vector<std::uint8_t> out;
   gea::platform::onInternalStack([&] {
     if (path.empty() || offset < 0 || length <= 0 ||
-        !gea::platform::storage::ensureMounted())
+        !storageReadyFor(path))
       return;
     std::FILE *f = gea::platform::storage::openRead(path);
     if (!f)
@@ -338,7 +347,7 @@ std::vector<std::uint8_t> ImageService::readFileRange(const std::string &path,
 std::string ImageService::listFiles(const std::string &path) const {
   std::string out;
   gea::platform::onInternalStack([&] {
-    if (path.empty() || !gea::platform::storage::ensureMounted())
+    if (path.empty() || !storageReadyFor(path))
       return;
 #ifdef GEA_HOST_HAS_DIRENT
     DIR *dir = opendir(path.c_str());
