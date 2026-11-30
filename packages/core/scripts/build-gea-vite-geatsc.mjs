@@ -2273,8 +2273,14 @@ function cssStaticPropertyValue(property, rawValue) {
       if (lower === 'capitalize') return direct('TextTransform', 3)
       return null
     case 'white-space':
-      if (lower === 'normal' || lower === 'pre-line') return direct('WhiteSpace', 0)
-      if (lower === 'nowrap' || lower === 'pre') return direct('WhiteSpace', 1)
+      // The engine's codes (ui/style.cpp `whiteSpaceValue`): `pre` keeps its
+      // spaces and line breaks; it is not a single-line `nowrap`.
+      if (lower === 'normal') return direct('WhiteSpace', 0)
+      if (lower === 'nowrap') return direct('WhiteSpace', 1)
+      if (lower === 'pre') return direct('WhiteSpace', 2)
+      if (lower === 'pre-wrap') return direct('WhiteSpace', 3)
+      if (lower === 'pre-line') return direct('WhiteSpace', 4)
+      if (lower === 'break-spaces') return direct('WhiteSpace', 5)
       return null
     case 'text-overflow':
       if (lower === 'clip') return direct('TextOverflow', 0)
