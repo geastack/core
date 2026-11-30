@@ -10268,8 +10268,42 @@ bool applyBorderWidthBox(NodeHandle node, const CssCompiledValue &compiled, Styl
 	return true;
 }
 
+Property borderSideColorProperty(int side);
+
+// border: inherit takes the parent's computed style, width and colour per
+// side; a currentColor border inherits the parent's colour, not this node's.
+void applyInheritedBorder(NodeHandle node, StyleApplicationSource source)
+{
+	const int parent = Tree::instance().node(node.id()).parent;
+	if (parent < 0) return;
+	const ComputedStyle &from = Tree::instance().node(parent).computedStyle();
+	for (int side = 0; side < 4; ++side)
+		setStyleValue(node, static_cast<Property>(static_cast<int>(Property::BorderTopRelief) + side), rstyle(from).border_relief[side], source);
+	setStyleValue(node, Property::BorderWidth, kInheritedBorderWidth, source);
+	auto styleValue = [](style_color_t native, std::uint8_t alpha) {
+		ParsedCssColor color;
+		int a = 0;
+		gea::framework::graphics::pixel::unpackNative8(native, &color.r, &color.g, &color.b, &a);
+		color.a = alpha;
+		color.valid = true;
+		return static_cast<int>(cssColorStyleValue(color));
+	};
+	setStyleValue(node, Property::BorderColor, styleValue(borderPaintColor(from, 0), borderPaintAlpha(from, 0)), source);
+#if GEA_CSS_BORDER_ALPHA
+	setStyleValue(node, Property::BorderAlpha, borderPaintAlpha(from, 0), source);
+#endif
+#if GEA_CSS_SIDE_BORDERS
+	for (int side = 0; side < 4; ++side) {
+		setStyleValue(node, borderSideColorProperty(side), styleValue(borderPaintColor(from, side), borderPaintAlpha(from, side)), source);
+		setStyleValue(node, static_cast<Property>(static_cast<int>(Property::BorderTopAlpha) + side), borderPaintAlpha(from, side), source);
+	}
+#endif
+	markNodeDisplayCommandsDirtyForStyleApply(node.id());
+}
+
 void applyBorderShorthand(NodeHandle node, const std::string &value, StyleApplicationSource source)
 {
+	if (toLowerAscii(trimCssValue(value)) == "inherit") return applyInheritedBorder(node, source);
 	CssCompiledValue compiled;
 	if (!compileBorderShorthandValue(value, compiled)) return;
 	const auto parts = splitFunctionAwareWords(value);
