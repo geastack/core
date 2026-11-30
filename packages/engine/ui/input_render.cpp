@@ -265,6 +265,7 @@ void InputRenderer::record(int id)
 			cmd->text.firstLineIndent = 0;
 			cmd->text.alignLast = -1;
 			cmd->text.lineLimit = 0;
+			cmd->text.wrapDrop = cmd->text.lastLineDrop = 0;
 			cmd->text.blockEllipsis = 0;
 			cmd->text.ellipsisWidth = 0;
 			cmd->text.ellipsisStyle = {};

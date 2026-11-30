@@ -213,6 +213,7 @@ constexpr ComputedStyle makeDefaultStyle()
 	style.text_align = 0;
 #endif
 	style.text_align_last = 0;
+	style.text_wrap_style = 0;
 #if GEA_CSS_TEXT_EMPHASIS
 	style.text_emphasis = 0;
 	style.text_emphasis_color = 0;

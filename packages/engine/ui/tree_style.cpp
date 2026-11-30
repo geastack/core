@@ -207,6 +207,7 @@ bool isLayoutProperty(Property prop)
 	case Property::LineHeightMultiplier:
 	case Property::Visibility:
 	case Property::WhiteSpace:
+	case Property::TextWrapStyle:
 	case Property::TextOverflow:
 	case Property::LetterSpacing:
 #if GEA_UI_IMAGE_NODES
@@ -1092,6 +1093,7 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 	case Property::TextAlign:       if (style.text_align != value) { style.text_align = value; changed = 1; } break;
 #endif
 	case Property::TextAlignLast:   if (style.text_align_last != value) { style.text_align_last = value; changed = 1; } break;
+	case Property::TextWrapStyle:   if (style.text_wrap_style != value) { style.text_wrap_style = value; changed = 1; } break;
 #if GEA_CSS_TEXT_EMPHASIS
 	case Property::TextEmphasisStyle:
 	case Property::TextEmphasisPosition:
