@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "canvas.h"
+#include "gradient_space.h"
 #include <image.h>
 #include "canvas_element.h"
 #include "display.h"
@@ -4054,12 +4055,18 @@ int gLastScrollUiFrame = -1000;
 		// Interpolate in 8-bit channels before the target-specific packing step.
 		using GradientKeyWord = std::conditional_t<GEA_PIXEL_FORMAT_IS_8888, std::uint32_t, std::uint16_t>;
 
-		void tgPremulRgb888(gea::framework::graphics::pixel::native_t fromColor, uint8_t fromAlpha, gea::framework::graphics::pixel::native_t toColor, uint8_t toAlpha, int permille, int *outR, int *outG, int *outB)
+		void tgPremulRgb888(gea::framework::graphics::pixel::native_t fromColor, uint8_t fromAlpha, gea::framework::graphics::pixel::native_t toColor, uint8_t toAlpha, int permille, int *outR, int *outG, int *outB, uint8_t space = 0)
 		{
 			// Unpack the native gradient endpoints to 8-bit channels (5/6-bit expand on
 			// RGB565 — byte-identical; direct bytes on RGBA8888 — true colour).
 			int fr = 0, fg = 0, fb = 0, tr = 0, tg = 0, tb = 0;
 			unpackRgb565To888(fromColor, &fr, &fg, &fb);
+			if (space != 0)
+			{
+				unpackRgb565To888(toColor, &tr, &tg, &tb);
+				gradient_space::interpolate(space, fr, fg, fb, fromAlpha, tr, tg, tb, toAlpha, permille / 1000.0, *outR, *outG, *outB);
+				return;
+			}
 			unpackRgb565To888(toColor, &tr, &tg, &tb);
 			if (permille <= 0)
 			{
@@ -4336,7 +4343,7 @@ int gLastScrollUiFrame = -1000;
 #endif
 			const GradientKeyWord key[5] = {g.fromColor, g.midColor, g.toColor,
 																		static_cast<std::uint16_t>(midStop), static_cast<std::uint16_t>(toStop)};
-			const std::uint8_t keyA[4] = {g.fromAlpha, g.midAlpha, g.toAlpha, g.hasMid};
+			const std::uint8_t keyA[4] = {g.fromAlpha, g.midAlpha, g.toAlpha, static_cast<std::uint8_t>(g.hasMid | (g.space << 1))};
 			FaceLutSlot *slot = nullptr;
 			for (auto &s : slots)
 				if (s.valid && std::memcmp(s.key, key, sizeof key) == 0 && std::memcmp(s.keyA, keyA, sizeof keyA) == 0)
@@ -4387,20 +4394,20 @@ int gLastScrollUiFrame = -1000;
 						if (permille <= midStop)
 						{
 							const int t = tgStopRange(permille, 0, midStop);
-							tgPremulRgb888(g.fromColor, g.fromAlpha, g.midColor, g.midAlpha, t, &rr, &gg, &bb);
+							tgPremulRgb888(g.fromColor, g.fromAlpha, g.midColor, g.midAlpha, t, &rr, &gg, &bb, g.space);
 							al = tgLerpAlpha(g.fromAlpha, g.midAlpha, t);
 						}
 						else
 						{
 							const int t = tgStopRange(permille, midStop, toStop);
-							tgPremulRgb888(g.midColor, g.midAlpha, g.toColor, g.toAlpha, t, &rr, &gg, &bb);
+							tgPremulRgb888(g.midColor, g.midAlpha, g.toColor, g.toAlpha, t, &rr, &gg, &bb, g.space);
 							al = tgLerpAlpha(g.midAlpha, g.toAlpha, t);
 						}
 					}
 					else
 					{
 						const int t = tgStopRange(permille, 0, toStop);
-						tgPremulRgb888(g.fromColor, g.fromAlpha, g.toColor, g.toAlpha, t, &rr, &gg, &bb);
+						tgPremulRgb888(g.fromColor, g.fromAlpha, g.toColor, g.toAlpha, t, &rr, &gg, &bb, g.space);
 						al = tgLerpAlpha(g.fromAlpha, g.toAlpha, t);
 					}
 					split(rr, 31, &slot->e[b].qR, &slot->e[b].remR);
@@ -6901,6 +6908,14 @@ int gLastScrollUiFrame = -1000;
 				{
 					localPermille = stopRangePermille(permille, 0, toStop);
 				}
+				if (c.gradient.space != 0)
+				{
+					int fr, fg, fb, tr, tg, tb;
+					unpackRgb888(from, &fr, &fg, &fb);
+					unpackRgb888(to, &tr, &tg, &tb);
+					gradient_space::interpolate(c.gradient.space, fr, fg, fb, fromAlpha, tr, tg, tb, toAlpha, localPermille / 1000.0, *r, *g, *b);
+					return;
+				}
 				interpolatePremultipliedRgb888(from, fromAlpha, to, toAlpha, localPermille, r, g, b);
 			}
 
@@ -7182,7 +7197,7 @@ int gLastScrollUiFrame = -1000;
 				const GradientKeyWord bgKeyNow[14] = {
 						c.gradient.fromColor, c.gradient.midColor, c.gradient.toColor, c.gradient.midStop,
 						c.gradient.toStop, static_cast<std::uint16_t>(c.gradient.angle), c.gradient.fromAlpha,
-						c.gradient.midAlpha, c.gradient.toAlpha, c.gradient.hasMid,
+						c.gradient.midAlpha, c.gradient.toAlpha, static_cast<std::uint16_t>(c.gradient.hasMid | (c.gradient.space << 8)),
 						static_cast<std::uint16_t>(c.gradient.x), static_cast<std::uint16_t>(c.gradient.y),
 						static_cast<std::uint16_t>(c.gradient.w), static_cast<std::uint16_t>(c.gradient.h)};
 				static GradientKeyWord bgKey[14];
@@ -7222,7 +7237,7 @@ int gLastScrollUiFrame = -1000;
 				const GradientKeyWord transKey[14] = {
 						c.gradient.fromColor, c.gradient.midColor, c.gradient.toColor, c.gradient.midStop, c.gradient.toStop,
 						static_cast<std::uint16_t>(c.gradient.angle), c.gradient.fromAlpha, c.gradient.midAlpha, c.gradient.toAlpha,
-						c.gradient.hasMid, static_cast<std::uint16_t>(c.gradient.x), static_cast<std::uint16_t>(c.gradient.y),
+						static_cast<std::uint16_t>(c.gradient.hasMid | (c.gradient.space << 8)), static_cast<std::uint16_t>(c.gradient.x), static_cast<std::uint16_t>(c.gradient.y),
 						static_cast<std::uint16_t>(c.gradient.w), static_cast<std::uint16_t>(c.gradient.h)};
 				static StaticGradientCache transCache;
 				auto transSpan = [&](int y, int *a, int *b)
@@ -7308,7 +7323,7 @@ int gLastScrollUiFrame = -1000;
 							slot.key[2] == c.gradient.toColor && slot.key[3] == c.gradient.midStop &&
 							slot.key[4] == c.gradient.toStop && slot.keyA[0] == c.gradient.fromAlpha &&
 							slot.keyA[1] == c.gradient.midAlpha && slot.keyA[2] == c.gradient.toAlpha &&
-							slot.keyA[3] == c.gradient.hasMid)
+							slot.keyA[3] == (c.gradient.hasMid | (c.gradient.space << 1)))
 					{
 						lutSlot = &slot;
 						break;
@@ -7341,7 +7356,7 @@ int gLastScrollUiFrame = -1000;
 					lutKeyA[0] = c.gradient.fromAlpha;
 					lutKeyA[1] = c.gradient.midAlpha;
 					lutKeyA[2] = c.gradient.toAlpha;
-					lutKeyA[3] = c.gradient.hasMid;
+					lutKeyA[3] = static_cast<std::uint8_t>(c.gradient.hasMid | (c.gradient.space << 1));
 				}
 #else
 				struct UncachedLut {
@@ -7924,7 +7939,7 @@ int gLastScrollUiFrame = -1000;
 				if (node.computedStyle().display == 1 || (id != owner && isOutOfFlowPosition(node.computedStyle().position))) return;
 				opaque = opaque && node.computedStyle().opacity == 255;
 				if (state.hasNodeScratchFor(id) && node.computedStyle().visibility == 0) {
-					const bool hidesBackground = opaque && node.type == NodeType::Text && node.computedStyle().text_alpha == 255;
+					const bool hidesBackground = opaque && node.type == NodeType::Text && glyphFillAlpha(node.computedStyle()) == 255;
 					const int begin = state.nodeDrawStart[id] + copyOffset, end = state.nodeDrawEnd[id] + copyOffset;
 					for (int ci = std::max(0, begin); ci < end && ci < state.commandCount; ++ci) {
 						const auto &c = state.commands[ci];
@@ -8543,7 +8558,7 @@ int gLastScrollUiFrame = -1000;
 				// scope at 255 and its glyph command at zero avoids a whole-list
 				// rebuild whenever a label begins or ends a fade.
 				const bool retainedTextAlpha = n->type == NodeType::Text && n->first_child < 0 &&
-				                               !n->text.empty() && n->computedStyle().text_alpha == 255 &&
+				                               !n->text.empty() && glyphFillAlpha(n->computedStyle()) == 255 &&
 				                               n->layout.height >= std::max(16, static_cast<int>(n->computedStyle().font_size)) &&
 				                               n->layout.height >= n->computedStyle().line_height;
 				if (n->computedStyle().display == 1 || (n->layout.line_clamp_hidden & 1) || isCollapsedFlexSubtree(*n) || ViewRenderer::backfaceSubtreeHidden(*n))
@@ -9933,7 +9948,7 @@ int gLastScrollUiFrame = -1000;
 				const int start = state.nodeDrawStart[id];
 				const int end = state.nodeDrawEnd[id];
 				return node.type == NodeType::Text && node.first_child < 0 &&
-				       node.computedStyle().text_alpha == 255 &&
+				       glyphFillAlpha(node.computedStyle()) == 255 &&
 				       node.layout.height >= std::max(16, static_cast<int>(node.computedStyle().font_size)) &&
 				       node.layout.height >= node.computedStyle().line_height &&
 				       start >= 0 && end == start + 1 && end <= state.commandCount &&

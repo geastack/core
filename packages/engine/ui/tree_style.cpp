@@ -1107,6 +1107,15 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 		break;
 	}
 #endif
+#if GEA_CSS_TEXT_FILL_COLOR
+	case Property::TextFillMode: if (style.text_fill_set != value) { style.text_fill_set = static_cast<uint8_t>(value); changed = 1; } break;
+	case Property::TextFillColor: {
+		const auto color = StyleValues::pixelFromStyleValue(value);
+		if (style.text_fill_color != color) { style.text_fill_color = color; changed = 1; }
+		break;
+	}
+	case Property::TextFillAlpha: if (style.text_fill_alpha != value) { style.text_fill_alpha = static_cast<uint8_t>(value); changed = 1; } break;
+#endif
 	case Property::VerticalAlign:   if (style.vertical_align != value) { style.vertical_align = value; changed = 1; } break;
 #if GEA_CSS_TEXT_DECORATION
 	case Property::TextDecoration:  if (style.text_decoration != value) { style.text_decoration = value; changed = 1; } break;

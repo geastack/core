@@ -561,6 +561,7 @@ struct RareStyle {
 	uint16_t bg_gradient_to_stop = 1000;
 	uint8_t bg_gradient_has_mid = 0;
 	int16_t bg_gradient_angle = 1800;
+	uint8_t bg_gradient_space = 0;  // gradient_space::pack, 0 for sRGB
 	uint8_t bg_overlay_gradient = 0;
 	style_color_t bg_overlay_gradient_from_color = 0;
 	style_color_t bg_overlay_gradient_mid_color = 0;
@@ -572,6 +573,7 @@ struct RareStyle {
 	uint16_t bg_overlay_gradient_to_stop = 1000;
 	uint8_t bg_overlay_gradient_has_mid = 0;
 	int16_t bg_overlay_gradient_angle = 1800;
+	uint8_t bg_overlay_gradient_space = 0;
 	uint8_t bg_radial_gradient = 0;
 	style_color_t bg_radial_gradient_from_color = 0;
 	style_color_t bg_radial_gradient_to_color = 0;
@@ -606,6 +608,7 @@ struct RareStyle {
 	static constexpr uint16_t bg_gradient_to_stop = 1000;
 	static constexpr uint8_t bg_gradient_has_mid = 0;
 	static constexpr int16_t bg_gradient_angle = 1800;
+	static constexpr uint8_t bg_gradient_space = 0;
 	static constexpr uint8_t bg_overlay_gradient = 0;
 	static constexpr style_color_t bg_overlay_gradient_from_color = 0;
 	static constexpr style_color_t bg_overlay_gradient_mid_color = 0;
@@ -617,6 +620,7 @@ struct RareStyle {
 	static constexpr uint16_t bg_overlay_gradient_to_stop = 1000;
 	static constexpr uint8_t bg_overlay_gradient_has_mid = 0;
 	static constexpr int16_t bg_overlay_gradient_angle = 1800;
+	static constexpr uint8_t bg_overlay_gradient_space = 0;
 	static constexpr uint8_t bg_radial_gradient = 0;
 	static constexpr style_color_t bg_radial_gradient_from_color = 0;
 	static constexpr style_color_t bg_radial_gradient_to_color = 0;
@@ -769,6 +773,17 @@ struct ComputedStyle {
 	style_color_t text_emphasis_color;
 #else
 	static constexpr style_color_t text_emphasis_color = 0;
+#endif
+	// -webkit-text-fill-color (inherited): text_fill_set 0 is currentColor,
+	// 1 fills glyphs with text_fill_color at text_fill_alpha.
+#if GEA_CSS_TEXT_FILL_COLOR
+	style_color_t text_fill_color;
+	uint8_t text_fill_alpha;
+	uint8_t text_fill_set;
+#else
+	static constexpr style_color_t text_fill_color = 0;
+	static constexpr uint8_t text_fill_alpha = 255;
+	static constexpr uint8_t text_fill_set = 0;
 #endif
 #if GEA_CSS_BOX_SIZING
 	int8_t box_sizing; // 0: content-box (CSS initial), 1: border-box
@@ -1689,6 +1704,18 @@ inline bool hasSideBorder(const ComputedStyle &style)
 }
 
 // How far an outer box-shadow can paint outside the border box.
+// The colour and alpha glyphs are filled with: -webkit-text-fill-color when
+// set, else `color`.
+inline style_color_t glyphFillColor(const ComputedStyle &style)
+{
+	return style.text_fill_set ? style.text_fill_color : style.text_color;
+}
+
+inline uint8_t glyphFillAlpha(const ComputedStyle &style)
+{
+	return style.text_fill_set ? style.text_fill_alpha : style.text_alpha;
+}
+
 inline int boxShadowExtent(const ComputedStyle &style)
 {
 	const RareStyle &r = rstyle(style);

@@ -10,6 +10,7 @@
 #include "tree_state.h"
 #include "tree_internal.h"
 #include "internal.h"
+#include "gradient_space.h"
 #include <image.h>
 #include "css/engine.h"
 #include "refresh_perf.h"
@@ -542,6 +543,7 @@ bool styleEqualExceptTextPaint(const ComputedStyle &a, const ComputedStyle &b)
 	    ar.bg_gradient_to_stop != br.bg_gradient_to_stop ||
 	    ar.bg_gradient_has_mid != br.bg_gradient_has_mid ||
 	    ar.bg_gradient_angle != br.bg_gradient_angle ||
+	    ar.bg_gradient_space != br.bg_gradient_space ||
 	    ar.bg_overlay_gradient != br.bg_overlay_gradient ||
 	    ar.bg_overlay_gradient_from_color != br.bg_overlay_gradient_from_color ||
 	    ar.bg_overlay_gradient_mid_color != br.bg_overlay_gradient_mid_color ||
@@ -553,6 +555,7 @@ bool styleEqualExceptTextPaint(const ComputedStyle &a, const ComputedStyle &b)
 	    ar.bg_overlay_gradient_to_stop != br.bg_overlay_gradient_to_stop ||
 	    ar.bg_overlay_gradient_has_mid != br.bg_overlay_gradient_has_mid ||
 	    ar.bg_overlay_gradient_angle != br.bg_overlay_gradient_angle ||
+	    ar.bg_overlay_gradient_space != br.bg_overlay_gradient_space ||
 	    ar.bg_radial_gradient != br.bg_radial_gradient ||
 	    ar.bg_radial_gradient_from_color != br.bg_radial_gradient_from_color ||
 	    ar.bg_radial_gradient_to_color != br.bg_radial_gradient_to_color ||
@@ -634,6 +637,9 @@ bool styleEqualExceptTextPaint(const ComputedStyle &a, const ComputedStyle &b)
 #if GEA_CSS_TEXT_EMPHASIS
 	    a.text_emphasis != b.text_emphasis ||
 	    a.text_emphasis_color != b.text_emphasis_color ||
+#endif
+#if GEA_CSS_TEXT_FILL_COLOR
+	    a.text_fill_set != b.text_fill_set || a.text_fill_color != b.text_fill_color || a.text_fill_alpha != b.text_fill_alpha ||
 #endif
 	    a.vertical_align != b.vertical_align ||
 	    a.overflow != b.overflow ||
@@ -769,6 +775,9 @@ bool styleEqualExceptLocalDisplayCommands(const ComputedStyle &a, const Computed
 #if GEA_CSS_TEXT_EMPHASIS
 	    a.text_emphasis != b.text_emphasis ||
 	    a.text_emphasis_color != b.text_emphasis_color ||
+#endif
+#if GEA_CSS_TEXT_FILL_COLOR
+	    a.text_fill_set != b.text_fill_set || a.text_fill_color != b.text_fill_color || a.text_fill_alpha != b.text_fill_alpha ||
 #endif
 	    a.vertical_align != b.vertical_align ||
 	    a.overflow != b.overflow ||
@@ -1492,6 +1501,9 @@ CssDeclarationId classifyDeclaration(const char *property)
 	if (std::strcmp(property, "text-emphasis-color") == 0) return CssDeclarationId::TextEmphasisColorDeclaration;
 	if (std::strcmp(property, "text-emphasis-position") == 0) return CssDeclarationId::TextEmphasisPositionDeclaration;
 #endif
+#if GEA_CSS_TEXT_FILL_COLOR
+	if (std::strcmp(property, "-webkit-text-fill-color") == 0) return CssDeclarationId::WebkitTextFillColor;
+#endif
 	if (std::strcmp(property, "vertical-align") == 0) return CssDeclarationId::VerticalAlign;
 #if GEA_CSS_TABLES
 	if (std::strcmp(property, "border-spacing") == 0) return CssDeclarationId::BorderSpacing;
@@ -1761,6 +1773,8 @@ struct CssCompiledLinearGradient {
 	std::uint8_t midColorHasFallback = 0;
 	std::uint8_t toColorHasFallback = 0;
 	std::int16_t angleTenths = 1800;
+	// Interpolation space (gradient_space::pack), 0 for sRGB.
+	std::uint8_t space = 0;
 };
 
 struct CssCompiledRadialGradient {
@@ -4958,6 +4972,7 @@ struct ParsedLinearGradient {
 	int midStopPermille = 500;
 	int toStopPermille = 1000;
 	bool hasMid = false;
+	std::uint8_t space = 0;
 };
 
 struct ParsedRadialGradient {
@@ -5128,6 +5143,48 @@ ParsedGradientLineLayer parseGradientLineLayer(const std::string &value, int nod
 	return layer;
 }
 
+// A linear-gradient()'s first argument: an angle or `to` direction and an
+// interpolation space, `in <colorspace> [<hue-interpolation-method> hue]`, in
+// either order (CSS Images 4). 1 when it is that prelude, 0 when it is a color
+// stop instead, -1 when it is an invalid prelude.
+int linearGradientPrelude(const std::string &argument, int &angleTenths, int &space)
+{
+	const auto words = splitWords(toLowerAscii(trimCssValue(argument)));
+	std::string direction;
+	bool interpolation = false;
+	for (std::size_t i = 0; i < words.size(); ++i) {
+		if (words[i] != "in") {
+			direction += (direction.empty() ? "" : " ") + words[i];
+			continue;
+		}
+		if (interpolation || i + 1 >= words.size()) return -1;
+		const int named = gradient_space::spaceFromKeyword(words[++i]);
+		if (named < 0) return -1;
+		int hue = gradient_space::kShorter;
+		if (i + 2 < words.size() && words[i + 2] == "hue") {
+			hue = gradient_space::hueFromKeyword(words[i + 1]);
+			if (hue < 0 || !gradient_space::polar(named)) return -1;
+			i += 2;
+		}
+		space = gradient_space::pack(named, hue);
+		interpolation = true;
+	}
+	if (direction.find("deg") != std::string::npos || direction.find("turn") != std::string::npos ||
+	    direction.find("rad") != std::string::npos) {
+		angleTenths = numericRotateTenths(parseAngleDegrees(direction));
+		return 1;
+	}
+	if (direction.rfind("to ", 0) == 0) {
+		if (direction.find("right") != std::string::npos) angleTenths = 900;
+		else if (direction.find("left") != std::string::npos) angleTenths = 2700;
+		else if (direction.find("top") != std::string::npos) angleTenths = 0;
+		else angleTenths = 1800;
+		return 1;
+	}
+	if (!interpolation) return 0;
+	return direction.empty() ? 1 : -1;
+}
+
 ParsedLinearGradient parseLinearGradient(const std::string &value)
 {
 	ParsedLinearGradient gradient;
@@ -5138,18 +5195,13 @@ ParsedLinearGradient parseLinearGradient(const std::string &value)
 	if (parts.size() < 2) return gradient;
 
 	std::size_t colorStart = 0;
-	const std::string first = trimCssValue(parts[0]);
-	if (first.find("deg") != std::string::npos || first.find("turn") != std::string::npos || first.find("rad") != std::string::npos) {
-		gradient.angleTenths = numericRotateTenths(parseAngleDegrees(first));
-		colorStart = 1;
-	} else if (first.rfind("to ", 0) == 0) {
-		const std::string direction = toLowerAscii(first);
-		if (direction.find("right") != std::string::npos) gradient.angleTenths = 900;
-		else if (direction.find("left") != std::string::npos) gradient.angleTenths = 2700;
-		else if (direction.find("top") != std::string::npos) gradient.angleTenths = 0;
-		else gradient.angleTenths = 1800;
-		colorStart = 1;
+	int space = 0;
+	switch (linearGradientPrelude(parts[0], gradient.angleTenths, space)) {
+	case -1: return gradient;
+	case 1: colorStart = 1; break;
+	default: break;
 	}
+	gradient.space = static_cast<std::uint8_t>(space);
 	if (colorStart >= parts.size()) return gradient;
 
 	gradient.from = parseGradientColorStop(parts[colorStart]);
@@ -7217,6 +7269,7 @@ CssCompiledLinearGradient compileLinearGradientLayer(const ParsedLinearGradient 
 	out.toStopPermille = static_cast<std::uint16_t>(gradient.toStopPermille);
 	out.hasMid = gradient.hasMid ? 1 : 0;
 	out.angleTenths = static_cast<std::int16_t>(gradient.angleTenths);
+	out.space = gradient.space;
 	return out;
 }
 
@@ -7230,18 +7283,16 @@ bool compileLinearGradientLayerValue(const std::string &value, CssCompiledLinear
 
 	std::size_t colorStart = 0;
 	int angleTenths = 1800;
-	const std::string first = trimCssValue(parts[0]);
-	if (first.find("deg") != std::string::npos || first.find("turn") != std::string::npos || first.find("rad") != std::string::npos) {
-		angleTenths = numericRotateTenths(parseAngleDegrees(first));
-		colorStart = 1;
-	} else if (first.rfind("to ", 0) == 0) {
-		const std::string direction = toLowerAscii(first);
-		if (direction.find("right") != std::string::npos) angleTenths = 900;
-		else if (direction.find("left") != std::string::npos) angleTenths = 2700;
-		else if (direction.find("top") != std::string::npos) angleTenths = 0;
-		else angleTenths = 1800;
-		colorStart = 1;
+	int space = 0;
+	switch (linearGradientPrelude(parts[0], angleTenths, space)) {
+	case -1: return false;
+	case 1: colorStart = 1; break;
+	default: break;
 	}
+	// A variable in the angle or interpolation space is substituted when the
+	// rule applies (parseLinearGradient), not compiled here.
+	if (colorStart == 1 && parts[0].find("var(") != std::string::npos) return false;
+	out.space = static_cast<std::uint8_t>(space);
 	if (colorStart >= parts.size()) return false;
 
 	CompiledCssColorRef from;
@@ -7789,6 +7840,26 @@ int textEmphasisWrites(CssDeclarationId declaration, const std::string &value, S
 		if (colorMode == 0x20) out[count++] = {Property::TextEmphasisColor, color};
 	}
 	return count;
+}
+#endif
+
+#if GEA_CSS_TEXT_FILL_COLOR
+// -webkit-text-fill-color as TextFillMode, TextFillColor and TextFillAlpha
+// writes; currentcolor follows `color` again.
+int textFillWrites(CssDeclarationId declaration, const std::string &value, StaticStylePropertyValue out[4])
+{
+	if (declaration != CssDeclarationId::WebkitTextFillColor) return -1;
+	const std::string trimmed = trimCssValue(value);
+	if (toLowerAscii(trimmed) == "currentcolor") {
+		out[0] = {Property::TextFillMode, 0};
+		return 1;
+	}
+	const ParsedCssColor parsed = parseCssColor(trimmed);
+	if (!parsed.valid) return 0;
+	out[0] = {Property::TextFillMode, 1};
+	out[1] = {Property::TextFillColor, static_cast<int>(cssColorStyleValue(parsed))};
+	out[2] = {Property::TextFillAlpha, parsed.a};
+	return 3;
 }
 #endif
 
@@ -8508,6 +8579,9 @@ std::uint16_t compileCssValue(CssDeclarationId declaration, const CssText &rawVa
 	if (clampCount < 0 && !hasVar) clampCount = multicolWrites(declaration, value, clampWrites);
 #if GEA_CSS_TEXT_EMPHASIS
 	if (clampCount < 0 && !hasVar) clampCount = textEmphasisWrites(declaration, value, clampWrites);
+#endif
+#if GEA_CSS_TEXT_FILL_COLOR
+	if (clampCount < 0 && !hasVar) clampCount = textFillWrites(declaration, value, clampWrites);
 #endif
 #if GEA_CSS_BORDER_IMAGE
 	if (clampCount < 0 && !hasVar) clampCount = borderImageWrites(declaration, value, clampWrites);
@@ -9526,6 +9600,11 @@ bool setClassRuleValueFastUnchecked(Node &target, Property property, int value)
 	case Property::TextEmphasisPosition: style.text_emphasis = static_cast<uint8_t>((style.text_emphasis & ~0x10) | (value & 0x10)); return true;
 	case Property::TextEmphasisColorMode: style.text_emphasis = static_cast<uint8_t>((style.text_emphasis & ~0x60) | (value & 0x60)); return true;
 	case Property::TextEmphasisColor: style.text_emphasis_color = StyleValues::pixelFromStyleValue(value); return true;
+#endif
+#if GEA_CSS_TEXT_FILL_COLOR
+	case Property::TextFillMode: style.text_fill_set = static_cast<uint8_t>(value); return true;
+	case Property::TextFillColor: style.text_fill_color = StyleValues::pixelFromStyleValue(value); return true;
+	case Property::TextFillAlpha: style.text_fill_alpha = static_cast<uint8_t>(value); return true;
 #endif
 	case Property::VerticalAlign: style.vertical_align = value; return true;
 #if GEA_CSS_TEXT_DECORATION
@@ -10650,6 +10729,9 @@ bool propertyAffectsDescendantStyle(Property property)
 	       property == Property::TextEmphasisStyle || property == Property::TextEmphasisPosition ||
 	       property == Property::TextEmphasisColorMode || property == Property::TextEmphasisColor ||
 #endif
+#if GEA_CSS_TEXT_FILL_COLOR
+	       property == Property::TextFillMode || property == Property::TextFillColor || property == Property::TextFillAlpha ||
+#endif
 	       property == Property::TextTransform ||
 	       property == Property::LetterSpacing ||
 	       property == Property::WhiteSpace || property == Property::Visibility || property == Property::BorderWidth ||
@@ -10692,6 +10774,11 @@ void applyInheritedStyleDefaults(int node)
 #if GEA_CSS_TEXT_EMPHASIS
 	style.text_emphasis = parentStyle.text_emphasis;
 	style.text_emphasis_color = parentStyle.text_emphasis_color;
+#endif
+#if GEA_CSS_TEXT_FILL_COLOR
+	style.text_fill_set = parentStyle.text_fill_set;
+	style.text_fill_color = parentStyle.text_fill_color;
+	style.text_fill_alpha = parentStyle.text_fill_alpha;
 #endif
 #if GEA_CSS_TEXT_TRANSFORM
 	style.text_transform = parentStyle.text_transform;
@@ -11043,6 +11130,7 @@ bool applyKnownResolvedPropertyWithSource(NodeHandle node, CssDeclarationId decl
 	case CssDeclarationId::TextEmphasisStyleDeclaration:
 	case CssDeclarationId::TextEmphasisColorDeclaration:
 	case CssDeclarationId::TextEmphasisPositionDeclaration:
+	case CssDeclarationId::WebkitTextFillColor:
 	// The border-image ids are never classified without the family; the labels
 	// stay so the switch covers the enum.
 	case CssDeclarationId::BorderImage:
@@ -11056,6 +11144,9 @@ bool applyKnownResolvedPropertyWithSource(NodeHandle node, CssDeclarationId decl
 		if (count < 0) count = multicolWrites(declaration, value, writes);
 #if GEA_CSS_TEXT_EMPHASIS
 		if (count < 0) count = textEmphasisWrites(declaration, value, writes);
+#endif
+#if GEA_CSS_TEXT_FILL_COLOR
+		if (count < 0) count = textFillWrites(declaration, value, writes);
 #endif
 #if GEA_CSS_BORDER_IMAGE
 		if (count < 0) count = borderImageWrites(declaration, value, writes);
@@ -11963,6 +12054,7 @@ void applyCompiledLinearGradient(RareStyle &rs, const CssCompiledLinearGradient 
 	rs.bg_gradient_to_stop = gradient.toStopPermille;
 	rs.bg_gradient_has_mid = gradient.hasMid;
 	rs.bg_gradient_angle = gradient.angleTenths;
+	rs.bg_gradient_space = gradient.space;
 #endif
 }
 
@@ -11980,6 +12072,7 @@ void applyCompiledOverlayGradient(RareStyle &rs, const CssCompiledLinearGradient
 	rs.bg_overlay_gradient_to_stop = gradient.toStopPermille;
 	rs.bg_overlay_gradient_has_mid = gradient.hasMid;
 	rs.bg_overlay_gradient_angle = gradient.angleTenths;
+	rs.bg_overlay_gradient_space = gradient.space;
 #endif
 }
 
@@ -12012,7 +12105,8 @@ bool compiledLinearGradientMatches(const RareStyle &rs, const CssCompiledLinearG
 	       rs.bg_gradient_mid_stop == gradient.midStopPermille &&
 	       rs.bg_gradient_to_stop == gradient.toStopPermille &&
 	       rs.bg_gradient_has_mid == gradient.hasMid &&
-	       rs.bg_gradient_angle == gradient.angleTenths;
+	       rs.bg_gradient_angle == gradient.angleTenths &&
+	       rs.bg_gradient_space == gradient.space;
 }
 
 bool compiledOverlayGradientMatches(const RareStyle &rs,
@@ -12030,7 +12124,8 @@ bool compiledOverlayGradientMatches(const RareStyle &rs,
 	       rs.bg_overlay_gradient_mid_stop == gradient.midStopPermille &&
 	       rs.bg_overlay_gradient_to_stop == gradient.toStopPermille &&
 	       rs.bg_overlay_gradient_has_mid == gradient.hasMid &&
-	       rs.bg_overlay_gradient_angle == gradient.angleTenths;
+	       rs.bg_overlay_gradient_angle == gradient.angleTenths &&
+	       rs.bg_overlay_gradient_space == gradient.space;
 }
 
 bool compiledRadialGradientMatches(const RareStyle &rs,
@@ -13350,6 +13445,9 @@ bool removeInlineStyleProperty(NodeHandle node, const std::string &property)
 	if (property == "text-emphasis-style") return removeInlineStyleProperties(id, {Property::TextEmphasisStyle});
 	if (property == "text-emphasis-color") return removeInlineStyleProperties(id, {Property::TextEmphasisColorMode, Property::TextEmphasisColor});
 	if (property == "text-emphasis-position") return removeInlineStyleProperties(id, {Property::TextEmphasisPosition});
+#endif
+#if GEA_CSS_TEXT_FILL_COLOR
+	if (property == "-webkit-text-fill-color") return removeInlineStyleProperties(id, {Property::TextFillMode, Property::TextFillColor, Property::TextFillAlpha});
 #endif
 	if (property == "vertical-align") return removeInlineStyleProperties(id, {Property::VerticalAlign});
 	if (property == "text-decoration" || property == "text-decoration-line")
@@ -18304,6 +18402,10 @@ struct ParentStyleSnapshot {
 #endif
 	std::uint8_t text_align_last;
 	std::uint8_t text_wrap_style;
+#if GEA_CSS_TEXT_FILL_COLOR
+	std::uint8_t text_fill_set, text_fill_alpha;
+	style_color_t text_fill_color;
+#endif
 #if GEA_CSS_TEXT_EMPHASIS
 	std::uint8_t text_emphasis;
 	style_color_t text_emphasis_color;
@@ -18361,6 +18463,11 @@ ParentStyleSnapshot snapshotParentStyle(const ComputedStyle &s)
 #endif
 	out.text_align_last = s.text_align_last;
 	out.text_wrap_style = s.text_wrap_style;
+#if GEA_CSS_TEXT_FILL_COLOR
+	out.text_fill_set = s.text_fill_set;
+	out.text_fill_alpha = s.text_fill_alpha;
+	out.text_fill_color = s.text_fill_color;
+#endif
 #if GEA_CSS_TEXT_EMPHASIS
 	out.text_emphasis = s.text_emphasis;
 	out.text_emphasis_color = s.text_emphasis_color;
@@ -18394,6 +18501,9 @@ bool parentStylesDiffer(const ParentStyleSnapshot &a, const ParentStyleSnapshot 
 	    a.font_stretch != b.font_stretch || a.line_height != b.line_height || a.line_height_multiplier != b.line_height_multiplier ||
 	       a.text_align != b.text_align || a.text_align_last != b.text_align_last || a.text_wrap_style != b.text_wrap_style || a.text_transform != b.text_transform ||
 	       a.letter_spacing != b.letter_spacing ||
+#if GEA_CSS_TEXT_FILL_COLOR
+	       a.text_fill_set != b.text_fill_set || a.text_fill_alpha != b.text_fill_alpha || a.text_fill_color != b.text_fill_color ||
+#endif
 #if GEA_CSS_TEXT_EMPHASIS
 	       a.text_emphasis != b.text_emphasis || a.text_emphasis_color != b.text_emphasis_color ||
 #endif

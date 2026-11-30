@@ -177,6 +177,8 @@ void rootScrollImageHoldTick();
 				uint8_t hasMid;
 				// background-blend-mode of the layer; 0 is normal (see BlendMode).
 				uint8_t blend;
+				// Interpolation space (gradient_space::pack); 0 is sRGB.
+				uint8_t space;
 #if GEA_GRADIENT_BOUNDS_CLIP
 				// 1: the replay also clips the fill to the command bounds. A
 				// border-image tile's gradient box is the whole scaled image; its
@@ -310,6 +312,7 @@ void rootScrollImageHoldTick();
 				uint16_t midStop, toStop;																								// permille
 				int16_t angle;																													// gradient angle, tenths of degree
 				uint8_t fromAlpha, midAlpha, toAlpha, hasMid;
+				uint8_t space;  // interpolation space (gradient_space::pack); 0 is sRGB
 				// CSS backface-visibility:hidden — drop this face when its projected winding
 				// points away from the viewer (a closed opaque solid occludes its back faces
 				// anyway, so culling them removes the wasted overdraw). 0 => always drawn.
