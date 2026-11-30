@@ -70,6 +70,8 @@ struct State {
   std::string url, protocols, headers;
   std::mutex mutex;
   std::deque<std::string> outgoing;
+  // Parallel to `outgoing`: true where the entry goes out as a binary frame.
+  std::deque<bool> outgoingBinary;
   std::size_t bytes = 0, entries = 0;
   TextProducer producer;
   std::atomic<bool> stop{false}, closing{false}, opened{false}, finished{false};
@@ -87,7 +89,7 @@ struct State {
       transport_close(handle, 1006, "WebSocket transport failed");
     }
   }
-  bool enqueue(std::string text) {
+  bool enqueue(std::string text, bool binary = false) {
     std::lock_guard lock(mutex);
     if (!opened.load() || closing.load() || stop.load())
       return false;
@@ -96,6 +98,7 @@ struct State {
     bytes += text.size();
     ++entries;
     outgoing.push_back(std::move(text));
+    outgoingBinary.push_back(binary);
     return true;
   }
   void run();
@@ -140,6 +143,7 @@ void State::run() {
       {
         std::lock_guard lock(s.mutex);
         s.outgoing.clear();
+        s.outgoingBinary.clear();
         retired = std::move(s.producer);
         s.bytes = s.entries = 0;
       }
@@ -240,7 +244,7 @@ void State::run() {
     }
     std::string active, message, control;
     std::size_t sentAt = 0, frameAt = 0;
-    bool haveActive = false, messageOpen = false;
+    bool haveActive = false, messageOpen = false, activeBinary = false;
     int messageType = 0;
     bool closeSent = false;
     auto sendDeadline = Clock::now(), closeDeadline = Clock::time_point::max();
@@ -297,20 +301,22 @@ void State::run() {
         if (!outgoing.empty()) {
           active = std::move(outgoing.front());
           outgoing.pop_front();
+          activeBinary = outgoingBinary.front();
+          outgoingBinary.pop_front();
           sentAt = 0;
           haveActive = true;
           sendDeadline = Clock::now() + std::chrono::seconds(10);
         }
       }
       if (haveActive) {
-        if (!utf8(active)) {
+        if (!activeBinary && !utf8(active)) {
           fail("WebSocket text must be valid UTF-8");
           return;
         }
         std::size_t sent = 0;
         const auto rc =
             curl_ws_send(c.easy, active.data() + sentAt, active.size() - sentAt,
-                         &sent, 0, CURLWS_TEXT);
+                         &sent, 0, activeBinary ? CURLWS_BINARY : CURLWS_TEXT);
         if (rc != CURLE_OK && rc != CURLE_AGAIN) {
           fail("WebSocket send failed");
           return;
@@ -517,6 +523,11 @@ std::size_t platform_buffered(NativeWebSocketHandle h) {
 void platform_send(NativeWebSocketHandle h, const std::string &text) {
   auto s = curl_transport::find(h);
   if (!s || !s->enqueue(text))
+    throw std::runtime_error("WebSocket is not open");
+}
+void platform_send_binary(NativeWebSocketHandle h, const std::string &bytes) {
+  auto s = curl_transport::find(h);
+  if (!s || !s->enqueue(bytes, true))
     throw std::runtime_error("WebSocket is not open");
 }
 void platform_close(NativeWebSocketHandle h) {

@@ -48,6 +48,15 @@ enum class ImageFormat {
 	Svg = 4,
 };
 
+// A still resampled once to one destination size (ImageStore::scaledPixels).
+struct ImageScaledVariant {
+	int width = 0;
+	int height = 0;
+	pixel::native_t *pixels = nullptr;
+	std::uint8_t *alpha = nullptr;
+};
+constexpr int kImageScaledVariants = 2;
+
 struct ImageSlot {
 	int width = 0;
 	int height = 0;
@@ -88,6 +97,10 @@ struct ImageSlot {
 	const std::uint8_t *sourceData = nullptr;
 	int sourceLength = 0;
 	bool sourceOpaque = false;
+
+	// Copies of the still resampled to the sizes it is drawn at. A retained
+	// command may point into one, so a variant lives as long as the base pixels.
+	ImageScaledVariant scaled[kImageScaledVariants]{};
 };
 
 class ImageStore {
@@ -141,7 +154,14 @@ public:
 	// Pins keep decoded pixels alive for nodes and retained render commands.
 	bool retain(int id);
 	void release(int id);
+	// Matches the base pixels and any scaled variant of a slot.
 	int idForPixels(const pixel::native_t *pixels) const;
+	// The still `id` resampled to w x h, made on first use with the exact
+	// bilinear filter Canvas::drawImage applies when magnifying, so a magnified
+	// image costs a plain blit per frame instead of a filter pass. False (draw
+	// scaled instead) for animated or app-written images, minification, a size
+	// over the budget, or when the slot already holds its variants.
+	bool scaledPixels(int id, int w, int h, const pixel::native_t **pixels, const std::uint8_t **alpha);
 	void dispose(int id);
 	void disposeAll();
 	// Every slot, pinned or not: for an app being torn down whole, whose tree
@@ -164,6 +184,7 @@ private:
 	int decodeNextGifFrame(ImageSlot &image);
 	// dispose() body without taking slotMutex_ (callers hold it).
 	void disposeLocked(int id);
+	static void releaseScaledVariants(ImageSlot &image);
 
  public:
 	// Rotate a SQUARE opaque image 90deg so its pixels match the portrait

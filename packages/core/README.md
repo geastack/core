@@ -75,6 +75,67 @@ Use it when a service requires bearer authentication in the WebSocket
 handshake. Header names and values are validated before the
 connection starts. This native option is unavailable in browser WebSockets.
 
+Native WebSockets also send binary frames: pass a `Uint8Array` to `send()`.
+
+```ts
+socket.send(pcm); // Uint8Array -> one binary frame
+```
+
+## Bluetooth LE central
+
+`BLE.central` connects to any BLE peripheral (a voice recorder, a sensor, a
+heart-rate strap) and talks to its GATT services directly. It is polled from
+the frame loop like the rest of the BLE API. macOS and iOS implement it with
+CoreBluetooth; elsewhere `state()` reports `"unsupported"`. An Apple app that
+uses it needs `NSBluetoothAlwaysUsageDescription` in its Info.plist (the
+target's `macos.json` `infoPlist`).
+
+```ts
+import { BLE } from "@geastack/core";
+
+const SERVICE = "180D";
+const MEASUREMENT = "2A37";
+
+BLE.central.startScan(SERVICE);
+
+function frame() {
+  if (BLE.central.link() === "idle" && BLE.central.scanCount() > 0) {
+    BLE.central.stopScan();
+    BLE.central.connect(BLE.central.scanIdAt(0), SERVICE);
+  }
+  if (BLE.central.link() === "ready" && !BLE.central.subscribed(SERVICE, MEASUREMENT)) {
+    BLE.central.subscribe(SERVICE, MEASUREMENT);
+  }
+  const bytes = BLE.central.read(SERVICE, MEASUREMENT); // notifications since the last frame
+  requestAnimationFrame(frame);
+}
+```
+
+Scan results stay one entry per peripheral (`scanIdAt`, `scanNameAt`,
+`scanRssiAt`, `scanServicesAt`, `scanManufacturerDataAt`) until `clearScan()`.
+`write()` splits a long value into consecutive ATT writes. `link()` reports
+`"closed"` with the reason in `linkError()` when the peripheral goes away.
+
+## Cryptography, Opus, files and menu bar mode
+
+- `Cryptography`: `sha256`, `hmacSha256`, `hkdfSha256`, `aesCtr` and
+  `randomBytes` everywhere; P-256 ECDH (`p256GenerateKey`, `p256SharedSecret`)
+  where `p256Supported()` is true (macOS, iOS). All bytes are `Uint8Array`.
+- `Opus`: `createDecoder(sampleRate, channels)` and `decode(decoder, packets)`
+  turn 48 kHz Opus packets, each prefixed with its 16-bit little-endian length,
+  into 16-bit PCM. A decoder keeps its state between calls. macOS and iOS;
+  check `Opus.supported()`.
+- `Files`: `dataDirectory()` (the app's own writable directory),
+  `makeDirectory`, `exists`, `size`, `read(path, offset, length)`, `append`,
+  `writeAt`, `truncate`, `remove`, `rename`.
+- `MenuBar` (macOS): `install("waveform")` makes the app a menu bar extra with
+  an SF Symbol icon and no Dock icon; the window drops down under the icon and
+  frames keep running while it is hidden. `setSymbol`, `show`, `hide`,
+  `shown`. Elsewhere `MenuBar.supported()` is false and the calls do nothing.
+
+`navigator.platform` names the host a build runs on: `"macos"`, `"ios"`,
+`"web"`, `"windows"`, `"linux"` or `"embedded"`.
+
 ## File-backed native assets
 
 Native apps can keep images and baked font atlases on a mounted volume instead

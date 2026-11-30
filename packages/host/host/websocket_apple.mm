@@ -23,6 +23,8 @@ struct State : std::enable_shared_from_this<State> {
   NativeWebSocketHandle handle;
   std::mutex mutex;
   std::deque<std::string> outgoing;
+  // Parallel to `outgoing`: true where the entry goes out as a binary frame.
+  std::deque<bool> outgoingBinary;
   std::size_t bytes = 0;
   bool sending = false;
   bool opened = false;
@@ -45,6 +47,7 @@ struct State : std::enable_shared_from_this<State> {
       stopped = true;
       retired = std::move(producer);
       outgoing.clear();
+      outgoingBinary.clear();
       bytes = 0;
       oldTimer = timer;
       timer = nil;
@@ -65,6 +68,7 @@ struct State : std::enable_shared_from_this<State> {
         stopped = true;
         retired = std::move(producer);
         outgoing.clear();
+        outgoingBinary.clear();
         bytes = 0;
       }
       retired = {};
@@ -85,6 +89,7 @@ struct State : std::enable_shared_from_this<State> {
       stopped = true;
       retired = std::move(producer);
       outgoing.clear();
+      outgoingBinary.clear();
       bytes = 0;
     }
     retired = {};
@@ -100,7 +105,7 @@ struct State : std::enable_shared_from_this<State> {
     transport_close(handle, 1006, "WebSocket transport failed");
     shutdown();
   }
-  bool enqueue(std::string text) {
+  bool enqueue(std::string text, bool binary = false) {
     bool overflow = false;
     {
       std::lock_guard lock(mutex);
@@ -111,6 +116,7 @@ struct State : std::enable_shared_from_this<State> {
       if (!overflow) {
         bytes += text.size();
         outgoing.push_back(std::move(text));
+        outgoingBinary.push_back(binary);
       }
     }
     if (overflow) {
@@ -122,6 +128,7 @@ struct State : std::enable_shared_from_this<State> {
   }
   void pump() {
     std::string text;
+    bool binary = false;
     {
       std::lock_guard lock(mutex);
       if (stopped || sending || !opened || outgoing.empty())
@@ -129,18 +136,26 @@ struct State : std::enable_shared_from_this<State> {
       sending = true;
       text = std::move(outgoing.front());
       outgoing.pop_front();
+      binary = outgoingBinary.front();
+      outgoingBinary.pop_front();
     }
-    NSString *value = [[NSString alloc] initWithBytes:text.data()
-                                               length:text.size()
-                                             encoding:NSUTF8StringEncoding];
-    if (!value) {
-      failed("WebSocket text must be valid UTF-8");
-      return;
+    NSURLSessionWebSocketMessage *message = nil;
+    if (binary) {
+      message = [[NSURLSessionWebSocketMessage alloc]
+          initWithData:[NSData dataWithBytes:text.data() length:text.size()]];
+    } else {
+      NSString *value = [[NSString alloc] initWithBytes:text.data()
+                                                 length:text.size()
+                                               encoding:NSUTF8StringEncoding];
+      if (!value) {
+        failed("WebSocket text must be valid UTF-8");
+        return;
+      }
+      message = [[NSURLSessionWebSocketMessage alloc] initWithString:value];
     }
     const auto length = text.size();
     std::weak_ptr<State> weak = shared_from_this();
-    [task sendMessage:[[NSURLSessionWebSocketMessage alloc]
-                          initWithString:value]
+    [task sendMessage:message
         completionHandler:^(NSError *error) {
           if (auto state = weak.lock()) {
             if (error) {
@@ -246,6 +261,7 @@ std::shared_ptr<State> find(NativeWebSocketHandle handle) {
       state->stopped = true;
       retired = std::move(state->producer);
       state->outgoing.clear();
+      state->outgoingBinary.clear();
       state->bytes = 0;
     }
     retired = {};
@@ -370,6 +386,11 @@ std::size_t platform_buffered(NativeWebSocketHandle handle) {
 void platform_send(NativeWebSocketHandle handle, const std::string &text) {
   auto state = apple::find(handle);
   if (!state || !state->enqueue(text))
+    throw std::runtime_error("WebSocket is not open or send queue is full");
+}
+void platform_send_binary(NativeWebSocketHandle handle, const std::string &bytes) {
+  auto state = apple::find(handle);
+  if (!state || !state->enqueue(bytes, true))
     throw std::runtime_error("WebSocket is not open or send queue is full");
 }
 void platform_close(NativeWebSocketHandle handle) {

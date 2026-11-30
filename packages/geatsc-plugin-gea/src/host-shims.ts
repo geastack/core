@@ -593,6 +593,14 @@ export function createGeaHostShims(): HostShimDefinitions {
           Buttons: "gea::host::Buttons",
           Led: "gea::host::Led",
           Clock: "gea::host::Clock",
+          Cryptography: "gea::host::Cryptography",
+          __gea_Cryptography: "gea::host::Cryptography",
+          Opus: "gea::host::Opus",
+          __gea_Opus: "gea::host::Opus",
+          Files: "gea::host::Files",
+          __gea_Files: "gea::host::Files",
+          MenuBar: "gea::host::MenuBar",
+          __gea_MenuBar: "gea::host::MenuBar",
           Haptics: "gea::host::Haptics",
           Profiler: "gea::host::Profiler",
           Battery: "gea::host::Battery",
@@ -1021,6 +1029,74 @@ export function createGeaHostShims(): HostShimDefinitions {
             dismissPairing:
               "gea::host::navigator.bluetooth.config.dismissPairing",
             pushActivity: "gea::host::navigator.bluetooth.config.pushActivity",
+          },
+          // Generic GATT central (navigator.bluetooth.central): any peripheral,
+          // any service. See BluetoothCentral in core index.d.ts.
+          "BLE.central": {
+            state: "gea::host::navigator.bluetooth.central.state",
+            startScan: "gea::host::navigator.bluetooth.central.startScan",
+            stopScan: "gea::host::navigator.bluetooth.central.stopScan",
+            scanning: "gea::host::navigator.bluetooth.central.scanning",
+            scanCount: "gea::host::navigator.bluetooth.central.scanCount",
+            scanIdAt: "gea::host::navigator.bluetooth.central.scanIdAt",
+            scanNameAt: "gea::host::navigator.bluetooth.central.scanNameAt",
+            scanRssiAt: "gea::host::navigator.bluetooth.central.scanRssiAt",
+            scanServicesAt: "gea::host::navigator.bluetooth.central.scanServicesAt",
+            scanManufacturerDataAt: "gea::host::navigator.bluetooth.central.scanManufacturerDataAt",
+            clearScan: "gea::host::navigator.bluetooth.central.clearScan",
+            connect: "gea::host::navigator.bluetooth.central.connect",
+            link: "gea::host::navigator.bluetooth.central.link",
+            linkError: "gea::host::navigator.bluetooth.central.linkError",
+            subscribe: "gea::host::navigator.bluetooth.central.subscribe",
+            subscribed: "gea::host::navigator.bluetooth.central.subscribed",
+            write: "gea::host::navigator.bluetooth.central.write",
+            read: "gea::host::navigator.bluetooth.central.read",
+            requestRead: "gea::host::navigator.bluetooth.central.requestRead",
+            disconnect: "gea::host::navigator.bluetooth.central.disconnect",
+          },
+          "bluetooth.central": {
+            state: "gea::host::navigator.bluetooth.central.state",
+            startScan: "gea::host::navigator.bluetooth.central.startScan",
+            stopScan: "gea::host::navigator.bluetooth.central.stopScan",
+            scanning: "gea::host::navigator.bluetooth.central.scanning",
+            scanCount: "gea::host::navigator.bluetooth.central.scanCount",
+            scanIdAt: "gea::host::navigator.bluetooth.central.scanIdAt",
+            scanNameAt: "gea::host::navigator.bluetooth.central.scanNameAt",
+            scanRssiAt: "gea::host::navigator.bluetooth.central.scanRssiAt",
+            scanServicesAt: "gea::host::navigator.bluetooth.central.scanServicesAt",
+            scanManufacturerDataAt: "gea::host::navigator.bluetooth.central.scanManufacturerDataAt",
+            clearScan: "gea::host::navigator.bluetooth.central.clearScan",
+            connect: "gea::host::navigator.bluetooth.central.connect",
+            link: "gea::host::navigator.bluetooth.central.link",
+            linkError: "gea::host::navigator.bluetooth.central.linkError",
+            subscribe: "gea::host::navigator.bluetooth.central.subscribe",
+            subscribed: "gea::host::navigator.bluetooth.central.subscribed",
+            write: "gea::host::navigator.bluetooth.central.write",
+            read: "gea::host::navigator.bluetooth.central.read",
+            requestRead: "gea::host::navigator.bluetooth.central.requestRead",
+            disconnect: "gea::host::navigator.bluetooth.central.disconnect",
+          },
+          "navigator.bluetooth.central": {
+            state: "gea::host::navigator.bluetooth.central.state",
+            startScan: "gea::host::navigator.bluetooth.central.startScan",
+            stopScan: "gea::host::navigator.bluetooth.central.stopScan",
+            scanning: "gea::host::navigator.bluetooth.central.scanning",
+            scanCount: "gea::host::navigator.bluetooth.central.scanCount",
+            scanIdAt: "gea::host::navigator.bluetooth.central.scanIdAt",
+            scanNameAt: "gea::host::navigator.bluetooth.central.scanNameAt",
+            scanRssiAt: "gea::host::navigator.bluetooth.central.scanRssiAt",
+            scanServicesAt: "gea::host::navigator.bluetooth.central.scanServicesAt",
+            scanManufacturerDataAt: "gea::host::navigator.bluetooth.central.scanManufacturerDataAt",
+            clearScan: "gea::host::navigator.bluetooth.central.clearScan",
+            connect: "gea::host::navigator.bluetooth.central.connect",
+            link: "gea::host::navigator.bluetooth.central.link",
+            linkError: "gea::host::navigator.bluetooth.central.linkError",
+            subscribe: "gea::host::navigator.bluetooth.central.subscribe",
+            subscribed: "gea::host::navigator.bluetooth.central.subscribed",
+            write: "gea::host::navigator.bluetooth.central.write",
+            read: "gea::host::navigator.bluetooth.central.read",
+            requestRead: "gea::host::navigator.bluetooth.central.requestRead",
+            disconnect: "gea::host::navigator.bluetooth.central.disconnect",
           },
           "bluetooth.mouse": {
             move: "gea::host::navigator.bluetooth.mouse.move",
@@ -1506,6 +1582,78 @@ export function createGeaHostShims(): HostShimDefinitions {
             clear: "gea::host::Storage.clear",
             key: "gea::host::Storage.key",
           },
+          Cryptography: {
+            sha256: "gea::host::Cryptography.sha256",
+            hmacSha256: "gea::host::Cryptography.hmacSha256",
+            hkdfSha256: "gea::host::Cryptography.hkdfSha256",
+            aesCtr: "gea::host::Cryptography.aesCtr",
+            randomBytes: "gea::host::Cryptography.randomBytes",
+            p256GenerateKey: "gea::host::Cryptography.p256GenerateKey",
+            p256SharedSecret: "gea::host::Cryptography.p256SharedSecret",
+            p256Supported: "gea::host::Cryptography.p256Supported",
+          },
+          __gea_Cryptography: {
+            sha256: "gea::host::Cryptography.sha256",
+            hmacSha256: "gea::host::Cryptography.hmacSha256",
+            hkdfSha256: "gea::host::Cryptography.hkdfSha256",
+            aesCtr: "gea::host::Cryptography.aesCtr",
+            randomBytes: "gea::host::Cryptography.randomBytes",
+            p256GenerateKey: "gea::host::Cryptography.p256GenerateKey",
+            p256SharedSecret: "gea::host::Cryptography.p256SharedSecret",
+            p256Supported: "gea::host::Cryptography.p256Supported",
+          },
+          Opus: {
+            supported: "gea::host::Opus.supported",
+            createDecoder: "gea::host::Opus.createDecoder",
+            decode: "gea::host::Opus.decode",
+            destroyDecoder: "gea::host::Opus.destroyDecoder",
+          },
+          __gea_Opus: {
+            supported: "gea::host::Opus.supported",
+            createDecoder: "gea::host::Opus.createDecoder",
+            decode: "gea::host::Opus.decode",
+            destroyDecoder: "gea::host::Opus.destroyDecoder",
+          },
+          Files: {
+            dataDirectory: "gea::host::Files.dataDirectory",
+            makeDirectory: "gea::host::Files.makeDirectory",
+            exists: "gea::host::Files.exists",
+            size: "gea::host::Files.size",
+            read: "gea::host::Files.read",
+            append: "gea::host::Files.append",
+            writeAt: "gea::host::Files.writeAt",
+            truncate: "gea::host::Files.truncate",
+            remove: "gea::host::Files.remove",
+            rename: "gea::host::Files.rename",
+          },
+          __gea_Files: {
+            dataDirectory: "gea::host::Files.dataDirectory",
+            makeDirectory: "gea::host::Files.makeDirectory",
+            exists: "gea::host::Files.exists",
+            size: "gea::host::Files.size",
+            read: "gea::host::Files.read",
+            append: "gea::host::Files.append",
+            writeAt: "gea::host::Files.writeAt",
+            truncate: "gea::host::Files.truncate",
+            remove: "gea::host::Files.remove",
+            rename: "gea::host::Files.rename",
+          },
+          MenuBar: {
+            supported: "gea::host::MenuBar.supported",
+            install: "gea::host::MenuBar.install",
+            setSymbol: "gea::host::MenuBar.setSymbol",
+            shown: "gea::host::MenuBar.shown",
+            show: "gea::host::MenuBar.show",
+            hide: "gea::host::MenuBar.hide",
+          },
+          __gea_MenuBar: {
+            supported: "gea::host::MenuBar.supported",
+            install: "gea::host::MenuBar.install",
+            setSymbol: "gea::host::MenuBar.setSymbol",
+            shown: "gea::host::MenuBar.shown",
+            show: "gea::host::MenuBar.show",
+            hide: "gea::host::MenuBar.hide",
+          },
           Haptics: {
             vibrate: "gea::host::Haptics.vibrate",
           },
@@ -1593,9 +1741,11 @@ export function createGeaHostShims(): HostShimDefinitions {
             scrollY: "gea::host::window.scrollY",
           },
           navigator: {
-            userAgent: "gea::host::navigator.userAgent",
-            language: "gea::host::navigator.language",
-            platform: "gea::host::navigator.platform",
+            // The C++ fields are `const char *`; JS strings compare by value,
+            // so they surface as std::string (never a pointer compare).
+            userAgent: "std::string(gea::host::navigator.userAgent)",
+            language: "std::string(gea::host::navigator.language)",
+            platform: "std::string(gea::host::navigator.platform)",
             onLine: "gea::host::navigator.onLine",
             connection: "gea::Optional<gea::host::NetworkInformation>{}",
           },
@@ -3112,6 +3262,37 @@ export function createGeaHostShims(): HostShimDefinitions {
               returnType: "std::vector<gea::host::ResourceTiming>",
             },
           },
+          // BLE central byte reads come back as native byte vectors, never boxed.
+          "BLE.central": {
+            scanManufacturerDataAt: {
+              emit: "gea::host::navigator.bluetooth.central.scanManufacturerDataAt({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            read: {
+              emit: "gea::host::navigator.bluetooth.central.read({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+          },
+          "bluetooth.central": {
+            scanManufacturerDataAt: {
+              emit: "gea::host::navigator.bluetooth.central.scanManufacturerDataAt({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            read: {
+              emit: "gea::host::navigator.bluetooth.central.read({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+          },
+          "navigator.bluetooth.central": {
+            scanManufacturerDataAt: {
+              emit: "gea::host::navigator.bluetooth.central.scanManufacturerDataAt({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            read: {
+              emit: "gea::host::navigator.bluetooth.central.read({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+          },
           "navigator.mediaDevices": {
             getUserMedia: {
               emit: "gea::host::MediaStream(gea::host::media::get_user_media_audio({args}))",
@@ -3140,6 +3321,246 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "gea::host::navigator.geolocation.coords({args})",
               returnType: "gea::host::GeolocationCoordinates",
               noThrow: true,
+            },
+          },
+          Cryptography: {
+            sha256: {
+              emit: "gea::host::Cryptography.sha256({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            hmacSha256: {
+              emit: "gea::host::Cryptography.hmacSha256({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            hkdfSha256: {
+              emit: "gea::host::Cryptography.hkdfSha256({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            aesCtr: {
+              emit: "gea::host::Cryptography.aesCtr({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            randomBytes: {
+              emit: "gea::host::Cryptography.randomBytes({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            p256GenerateKey: {
+              emit: "gea::host::Cryptography.p256GenerateKey({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            p256SharedSecret: {
+              emit: "gea::host::Cryptography.p256SharedSecret({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            p256Supported: {
+              emit: "gea::host::Cryptography.p256Supported({args})",
+              returnType: "bool",
+            },
+          },
+          __gea_Cryptography: {
+            sha256: {
+              emit: "gea::host::Cryptography.sha256({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            hmacSha256: {
+              emit: "gea::host::Cryptography.hmacSha256({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            hkdfSha256: {
+              emit: "gea::host::Cryptography.hkdfSha256({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            aesCtr: {
+              emit: "gea::host::Cryptography.aesCtr({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            randomBytes: {
+              emit: "gea::host::Cryptography.randomBytes({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            p256GenerateKey: {
+              emit: "gea::host::Cryptography.p256GenerateKey({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            p256SharedSecret: {
+              emit: "gea::host::Cryptography.p256SharedSecret({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            p256Supported: {
+              emit: "gea::host::Cryptography.p256Supported({args})",
+              returnType: "bool",
+            },
+          },
+          Opus: {
+            supported: {
+              emit: "gea::host::Opus.supported({args})",
+              returnType: "bool",
+            },
+            createDecoder: {
+              emit: "gea::host::Opus.createDecoder({args})",
+              returnType: "double",
+            },
+            decode: {
+              emit: "gea::host::Opus.decode({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            destroyDecoder: {
+              emit: "gea::host::Opus.destroyDecoder({args})",
+              returnType: "void",
+            },
+          },
+          __gea_Opus: {
+            supported: {
+              emit: "gea::host::Opus.supported({args})",
+              returnType: "bool",
+            },
+            createDecoder: {
+              emit: "gea::host::Opus.createDecoder({args})",
+              returnType: "double",
+            },
+            decode: {
+              emit: "gea::host::Opus.decode({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            destroyDecoder: {
+              emit: "gea::host::Opus.destroyDecoder({args})",
+              returnType: "void",
+            },
+          },
+          Files: {
+            dataDirectory: {
+              emit: "gea::host::Files.dataDirectory({args})",
+              returnType: "std::string",
+            },
+            makeDirectory: {
+              emit: "gea::host::Files.makeDirectory({args})",
+              returnType: "bool",
+            },
+            exists: {
+              emit: "gea::host::Files.exists({args})",
+              returnType: "bool",
+            },
+            size: {
+              emit: "gea::host::Files.size({args})",
+              returnType: "double",
+            },
+            read: {
+              emit: "gea::host::Files.read({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            append: {
+              emit: "gea::host::Files.append({args})",
+              returnType: "bool",
+            },
+            writeAt: {
+              emit: "gea::host::Files.writeAt({args})",
+              returnType: "bool",
+            },
+            truncate: {
+              emit: "gea::host::Files.truncate({args})",
+              returnType: "bool",
+            },
+            remove: {
+              emit: "gea::host::Files.remove({args})",
+              returnType: "bool",
+            },
+            rename: {
+              emit: "gea::host::Files.rename({args})",
+              returnType: "bool",
+            },
+          },
+          __gea_Files: {
+            dataDirectory: {
+              emit: "gea::host::Files.dataDirectory({args})",
+              returnType: "std::string",
+            },
+            makeDirectory: {
+              emit: "gea::host::Files.makeDirectory({args})",
+              returnType: "bool",
+            },
+            exists: {
+              emit: "gea::host::Files.exists({args})",
+              returnType: "bool",
+            },
+            size: {
+              emit: "gea::host::Files.size({args})",
+              returnType: "double",
+            },
+            read: {
+              emit: "gea::host::Files.read({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            append: {
+              emit: "gea::host::Files.append({args})",
+              returnType: "bool",
+            },
+            writeAt: {
+              emit: "gea::host::Files.writeAt({args})",
+              returnType: "bool",
+            },
+            truncate: {
+              emit: "gea::host::Files.truncate({args})",
+              returnType: "bool",
+            },
+            remove: {
+              emit: "gea::host::Files.remove({args})",
+              returnType: "bool",
+            },
+            rename: {
+              emit: "gea::host::Files.rename({args})",
+              returnType: "bool",
+            },
+          },
+          MenuBar: {
+            supported: {
+              emit: "gea::host::MenuBar.supported({args})",
+              returnType: "bool",
+            },
+            install: {
+              emit: "gea::host::MenuBar.install({args})",
+              returnType: "bool",
+            },
+            setSymbol: {
+              emit: "gea::host::MenuBar.setSymbol({args})",
+              returnType: "void",
+            },
+            shown: {
+              emit: "gea::host::MenuBar.shown({args})",
+              returnType: "bool",
+            },
+            show: {
+              emit: "gea::host::MenuBar.show({args})",
+              returnType: "void",
+            },
+            hide: {
+              emit: "gea::host::MenuBar.hide({args})",
+              returnType: "void",
+            },
+          },
+          __gea_MenuBar: {
+            supported: {
+              emit: "gea::host::MenuBar.supported({args})",
+              returnType: "bool",
+            },
+            install: {
+              emit: "gea::host::MenuBar.install({args})",
+              returnType: "bool",
+            },
+            setSymbol: {
+              emit: "gea::host::MenuBar.setSymbol({args})",
+              returnType: "void",
+            },
+            shown: {
+              emit: "gea::host::MenuBar.shown({args})",
+              returnType: "bool",
+            },
+            show: {
+              emit: "gea::host::MenuBar.show({args})",
+              returnType: "void",
+            },
+            hide: {
+              emit: "gea::host::MenuBar.hide({args})",
+              returnType: "void",
             },
           },
           Haptics: {

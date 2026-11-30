@@ -95,7 +95,7 @@ export function cxxSources(env = process.env) {
     ...cpp(join(host, 'host'), [
       'timers', 'worker', 'input', 'device', 'display', 'fetch', 'media', 'rtc', 'websocket', 'http', 'wifi',
       'ble', 'audio', 'audio_worklet', 'audio_buffer_runtime', 'video', 'mjpeg', 'image', 'touch', 'imu', 'memory', 'camera', 'geolocation',
-      'tile_loader',
+      'tile_loader', 'crypto', 'opus', 'files', 'menu_bar',
       // The no-GPIO backend; empty on ESP32, which builds host/gpio.cpp.
       'gpio_unavailable'
     ]),
@@ -129,7 +129,15 @@ export function geaosCxxSources(env = process.env) {
 // framework transport provider at the same source authority as C/C++ inputs.
 export function objcxxSources(env = process.env) {
   const { host } = packageDirs(env)
-  return [join(host, 'host/websocket_apple.mm')]
+  return [
+    join(host, 'host/websocket_apple.mm'),
+    // CoreBluetooth central, Security P-256, AudioToolbox Opus, the app's data
+    // directory and (macOS only) menu bar mode. Each file links its own system
+    // framework through a Mach-O linker option.
+    ...['bluetooth_central_apple', 'crypto_apple', 'opus_apple', 'files_apple', 'menu_bar_apple'].map((name) =>
+      join(host, `host/${name}.mm`)
+    )
+  ]
 }
 
 const queries = {

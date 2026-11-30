@@ -43,6 +43,7 @@ NATIVE_TESTS=(
   run-canvas-overlay.sh
   run-native-jpeg.sh
   run-image-lifetime.sh
+  run-scaled-image-cache.sh
   run-gea-retained-absolute-subtree.sh
   run-node-pool-exhausted.sh
   run-svg.sh

@@ -47,6 +47,18 @@ NullBluetoothHidDriver &nullDriver()
 	return driver;
 }
 
+BluetoothCentralDriver &unsupportedCentral()
+{
+	static BluetoothCentralDriver driver;
+	return driver;
+}
+
+BluetoothCentralDriver *&centralSlot()
+{
+	static BluetoothCentralDriver *driver = &unsupportedCentral();
+	return driver;
+}
+
 BluetoothHidDriver *&driverSlot()
 {
 	static BluetoothHidDriver *driver = &nullDriver();
@@ -63,6 +75,16 @@ void BluetoothHidDevice::setDriver(BluetoothHidDriver *driver)
 BluetoothHidDriver *BluetoothHidDevice::driver()
 {
 	return driverSlot();
+}
+
+void BluetoothCentralDevice::setDriver(BluetoothCentralDriver *driver)
+{
+	centralSlot() = driver ? driver : &unsupportedCentral();
+}
+
+BluetoothCentralDriver *BluetoothCentralDevice::driver()
+{
+	return centralSlot();
 }
 
 void BluetoothHidDevice::preinit() const { driver()->preinit(); }

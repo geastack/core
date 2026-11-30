@@ -154,6 +154,28 @@ declare const navigator: {
       dismissPairing(): void
       pushActivity(index: number): void
     }
+    central: {
+      state(): string
+      startScan(services: string): void
+      stopScan(): void
+      scanning(): boolean
+      scanCount(): number
+      scanIdAt(index: number): string
+      scanNameAt(index: number): string
+      scanRssiAt(index: number): number
+      scanServicesAt(index: number): string
+      scanManufacturerDataAt(index: number): Uint8Array
+      clearScan(): void
+      connect(id: string, services: string): void
+      link(): string
+      linkError(): string
+      subscribe(service: string, characteristic: string): void
+      subscribed(service: string, characteristic: string): boolean
+      write(service: string, characteristic: string, bytes: Uint8Array): boolean
+      read(service: string, characteristic: string): Uint8Array
+      requestRead(service: string, characteristic: string): void
+      disconnect(): void
+    }
     enabled(): boolean
     setEnabled(enabled: boolean): void
     connected(): boolean
@@ -410,6 +432,42 @@ declare const __gea_Profiler: {
   // Hardware cycle count on ESP32; nanoseconds on desktop hosts.
   nowCycles(): number
 }
+declare const __gea_Cryptography: {
+  sha256(data: Uint8Array): Uint8Array
+  hmacSha256(key: Uint8Array, data: Uint8Array): Uint8Array
+  hkdfSha256(keyMaterial: Uint8Array, salt: Uint8Array, info: Uint8Array, length: number): Uint8Array
+  aesCtr(key: Uint8Array, counter: Uint8Array, data: Uint8Array): Uint8Array
+  randomBytes(length: number): Uint8Array
+  p256GenerateKey(): Uint8Array
+  p256SharedSecret(privateKey: Uint8Array, peerPublicKey: Uint8Array): Uint8Array
+  p256Supported(): boolean
+}
+declare const __gea_Opus: {
+  supported(): boolean
+  createDecoder(sampleRate: number, channels: number): number
+  decode(decoder: number, packets: Uint8Array): Uint8Array
+  destroyDecoder(decoder: number): void
+}
+declare const __gea_Files: {
+  dataDirectory(): string
+  makeDirectory(path: string): boolean
+  exists(path: string): boolean
+  size(path: string): number
+  read(path: string, offset: number, length: number): Uint8Array
+  append(path: string, bytes: Uint8Array): boolean
+  writeAt(path: string, offset: number, bytes: Uint8Array): boolean
+  truncate(path: string, size: number): boolean
+  remove(path: string): boolean
+  rename(from: string, to: string): boolean
+}
+declare const __gea_MenuBar: {
+  supported(): boolean
+  install(symbol: string): boolean
+  setSymbol(symbol: string): void
+  shown(): boolean
+  show(): void
+  hide(): void
+}
 declare const __gea_Haptics: {
   vibrate(durationMs: number, strength: number): boolean
 }
@@ -625,6 +683,71 @@ export const BLE: typeof navigator.bluetooth = {
     // highlight it live. No-op on the device when no portal is subscribed.
     pushActivity(index: number): void {
       navigator.bluetooth.config.pushActivity(index)
+    },
+  },
+  // Generic GATT central: this device connects to any BLE peripheral and
+  // talks to its services directly (CoreBluetooth on macOS/iOS). Scan results,
+  // the link state and queued notifications are polled each frame.
+  central: {
+    state(): string {
+      return navigator.bluetooth.central.state()
+    },
+    startScan(services: string): void {
+      navigator.bluetooth.central.startScan(services)
+    },
+    stopScan(): void {
+      navigator.bluetooth.central.stopScan()
+    },
+    scanning(): boolean {
+      return navigator.bluetooth.central.scanning()
+    },
+    scanCount(): number {
+      return navigator.bluetooth.central.scanCount()
+    },
+    scanIdAt(index: number): string {
+      return navigator.bluetooth.central.scanIdAt(index)
+    },
+    scanNameAt(index: number): string {
+      return navigator.bluetooth.central.scanNameAt(index)
+    },
+    scanRssiAt(index: number): number {
+      return navigator.bluetooth.central.scanRssiAt(index)
+    },
+    scanServicesAt(index: number): string {
+      return navigator.bluetooth.central.scanServicesAt(index)
+    },
+    scanManufacturerDataAt(index: number): Uint8Array {
+      return navigator.bluetooth.central.scanManufacturerDataAt(index)
+    },
+    clearScan(): void {
+      navigator.bluetooth.central.clearScan()
+    },
+    connect(id: string, services: string): void {
+      navigator.bluetooth.central.connect(id, services)
+    },
+    link(): string {
+      return navigator.bluetooth.central.link()
+    },
+    linkError(): string {
+      return navigator.bluetooth.central.linkError()
+    },
+    subscribe(service: string, characteristic: string): void {
+      navigator.bluetooth.central.subscribe(service, characteristic)
+    },
+    subscribed(service: string, characteristic: string): boolean {
+      return navigator.bluetooth.central.subscribed(service, characteristic)
+    },
+    write(service: string, characteristic: string, bytes: Uint8Array): boolean {
+      return navigator.bluetooth.central.write(service, characteristic, bytes)
+    },
+    read(service: string, characteristic: string): Uint8Array {
+      return navigator.bluetooth.central.read(service, characteristic)
+    },
+    requestRead(service: string, characteristic: string): void {
+      navigator.bluetooth.central.requestRead(service, characteristic)
+    },
+    disconnect(): void {
+      navigator.bluetooth.central.disconnect()
     },
   },
   enabled(): boolean {
@@ -1194,6 +1317,98 @@ export const Profiler = {
     // Desktop native hosts also expose nanoseconds instead of CPU cycles.
     if (typeof __gea_Profiler === 'undefined') return Date.now() * 1000000
     return __gea_Profiler.nowCycles()
+  },
+}
+export const Cryptography = {
+  sha256(data: Uint8Array): Uint8Array {
+    return __gea_Cryptography.sha256(data)
+  },
+  hmacSha256(key: Uint8Array, data: Uint8Array): Uint8Array {
+    return __gea_Cryptography.hmacSha256(key, data)
+  },
+  hkdfSha256(keyMaterial: Uint8Array, salt: Uint8Array, info: Uint8Array, length: number): Uint8Array {
+    return __gea_Cryptography.hkdfSha256(keyMaterial, salt, info, length)
+  },
+  aesCtr(key: Uint8Array, counter: Uint8Array, data: Uint8Array): Uint8Array {
+    return __gea_Cryptography.aesCtr(key, counter, data)
+  },
+  randomBytes(length: number): Uint8Array {
+    return __gea_Cryptography.randomBytes(length)
+  },
+  p256GenerateKey(): Uint8Array {
+    return __gea_Cryptography.p256GenerateKey()
+  },
+  p256SharedSecret(privateKey: Uint8Array, peerPublicKey: Uint8Array): Uint8Array {
+    return __gea_Cryptography.p256SharedSecret(privateKey, peerPublicKey)
+  },
+  p256Supported(): boolean {
+    return __gea_Cryptography.p256Supported()
+  },
+}
+export const Opus = {
+  supported(): boolean {
+    return __gea_Opus.supported()
+  },
+  createDecoder(sampleRate: number, channels: number): number {
+    return __gea_Opus.createDecoder(sampleRate, channels)
+  },
+  decode(decoder: number, packets: Uint8Array): Uint8Array {
+    return __gea_Opus.decode(decoder, packets)
+  },
+  destroyDecoder(decoder: number): void {
+    __gea_Opus.destroyDecoder(decoder)
+  },
+}
+export const Files = {
+  dataDirectory(): string {
+    return __gea_Files.dataDirectory()
+  },
+  makeDirectory(path: string): boolean {
+    return __gea_Files.makeDirectory(path)
+  },
+  exists(path: string): boolean {
+    return __gea_Files.exists(path)
+  },
+  size(path: string): number {
+    return __gea_Files.size(path)
+  },
+  read(path: string, offset: number, length: number): Uint8Array {
+    return __gea_Files.read(path, offset, length)
+  },
+  append(path: string, bytes: Uint8Array): boolean {
+    return __gea_Files.append(path, bytes)
+  },
+  writeAt(path: string, offset: number, bytes: Uint8Array): boolean {
+    return __gea_Files.writeAt(path, offset, bytes)
+  },
+  truncate(path: string, size: number): boolean {
+    return __gea_Files.truncate(path, size)
+  },
+  remove(path: string): boolean {
+    return __gea_Files.remove(path)
+  },
+  rename(from: string, to: string): boolean {
+    return __gea_Files.rename(from, to)
+  },
+}
+export const MenuBar = {
+  supported(): boolean {
+    return __gea_MenuBar.supported()
+  },
+  install(symbol: string): boolean {
+    return __gea_MenuBar.install(symbol)
+  },
+  setSymbol(symbol: string): void {
+    __gea_MenuBar.setSymbol(symbol)
+  },
+  shown(): boolean {
+    return __gea_MenuBar.shown()
+  },
+  show(): void {
+    __gea_MenuBar.show()
+  },
+  hide(): void {
+    __gea_MenuBar.hide()
   },
 }
 export const Haptics = {
