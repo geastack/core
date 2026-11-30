@@ -15,10 +15,10 @@ struct Owned {
   explicit Owned(bool isProcessor = false) : isProcessor(isProcessor) {}
   bool isProcessor;
   std::thread::id owner = std::this_thread::get_id();
-  std::uint64_t realm = gea::detail::currentRuntimeRealm().identity();
+  const gea::detail::RuntimeRealm* realm = &gea::detail::currentRuntimeRealm();
   ~Owned() {
     assert(owner == std::this_thread::get_id());
-    assert(realm == gea::detail::currentRuntimeRealm().identity());
+    assert(realm == &gea::detail::currentRuntimeRealm());
     ++typedDestroyed;
     if (isProcessor) ++processorDestroyed; else ++factoryDestroyed;
   }
