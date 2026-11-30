@@ -272,6 +272,11 @@ void rootScrollImageHoldTick();
 				// left to right from x (1) or right to left from x (2), with the
 				// glyphs turned clockwise; maxWidth is then the content height.
 				uint8_t vertical;
+				// How far the run's lines after the first (wrapDrop) and its last line
+				// besides (lastLineDrop) sit below where its line advance puts them:
+				// the line boxes it shares are taller (NodeRareData).
+				uint8_t wrapDrop;
+				uint8_t lastLineDrop;
 			} text;
 			struct
 			{

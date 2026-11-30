@@ -1015,6 +1015,8 @@ struct ComputedStyle {
 	// CSS `text-align-last`: 0 = auto (follow text-align), otherwise a text_align
 	// value plus one. Inherited. Sits in padding, so ComputedStyle keeps its size.
 	int8_t text_align_last;
+	// CSS `text-wrap-style`: 0 = auto, 1 = balance. Inherited.
+	int8_t text_wrap_style;
 
 #if GEA_CSS_BORDER_WIDTHS && !GEA_CSS_U8_BORDER
 	int16_t border_width;

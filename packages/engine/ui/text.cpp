@@ -1319,7 +1319,7 @@ public:
 					drawRasterizedSingleLine(text, x, y, maxWidth, color, singleLineAlign, containerWidth, fontId, fontSize, lineHeight, overflowEllipsis, clipX0, clipY0, clipX1, clipY1, coverageSink, fontWeight, fontStretch);
 				else
 					drawRasterizedWrapped(text, textBytes, x, y, maxWidth, color, textAlign, containerWidth, fontId, fontSize, lineHeight, clipX0, clipY0, clipX1, clipY1,
-					                      overflowEllipsis ? maxHeight : 0, firstLineIndent, alignLast, hangSpaces, lineLimit, ellipsis, coverageSink, fontWeight, fontStretch);
+					                      overflowEllipsis ? maxHeight : 0, firstLineIndent, alignLast, hangSpaces, lineLimit, ellipsis, coverageSink, fontWeight, fontStretch, command.text.wrapDrop, command.text.lastLineDrop);
 				return;
 			}
 		}
@@ -1331,7 +1331,7 @@ public:
 		if (noWrap)
 			drawBitmapSingleLine(text, x, y, maxWidth, color, scale, singleLineAlign, containerWidth, lineHeight, overflowEllipsis, clipX0, clipY0, clipX1, clipY1, coverageSink, fontWeight, fontStretch);
 		else
-			drawBitmapWrapped(text, x, y, maxWidth, color, scale, textAlign, containerWidth, lineHeight, clipX0, clipY0, clipX1, clipY1, firstLineIndent, alignLast, hangSpaces, lineLimit, ellipsis, coverageSink, fontWeight, fontStretch);
+			drawBitmapWrapped(text, x, y, maxWidth, color, scale, textAlign, containerWidth, lineHeight, clipX0, clipY0, clipX1, clipY1, firstLineIndent, alignLast, hangSpaces, lineLimit, ellipsis, coverageSink, fontWeight, fontStretch, command.text.wrapDrop, command.text.lastLineDrop);
 	}
 
 #if GEA_CSS_WRITING_MODE
@@ -1524,7 +1524,7 @@ private:
 		else gea::platform::display::Display::drawTextFontFamily(text, ex, ey, own.color, own.fontId, own.fontSize);
 	}
 
-	static void drawRasterizedWrapped(const char *text, int textBytes, int x, int y, int maxWidth, gea::framework::graphics::pixel::native_t color, int textAlign, int containerWidth, int fontId, int fontSize, int lineHeight, int clipX0, int clipY0, int clipX1, int clipY1, int ellipsisMaxHeight = 0, int firstLineIndent = 0, int alignLast = -1, bool hangSpaces = false, int lineLimit = 0, const BlockEllipsis &ellipsis = {}, const TextCoverageSink *coverageSink = nullptr, int fontWeight = 400, int fontStretch = 1000)
+	static void drawRasterizedWrapped(const char *text, int textBytes, int x, int y, int maxWidth, gea::framework::graphics::pixel::native_t color, int textAlign, int containerWidth, int fontId, int fontSize, int lineHeight, int clipX0, int clipY0, int clipX1, int clipY1, int ellipsisMaxHeight = 0, int firstLineIndent = 0, int alignLast = -1, bool hangSpaces = false, int lineLimit = 0, const BlockEllipsis &ellipsis = {}, const TextCoverageSink *coverageSink = nullptr, int fontWeight = 400, int fontStretch = 1000, int wrapDrop = 0, int lastLineDrop = 0)
 	{
 		// Inline continuation: the run's first line starts `firstLineIndent` px in
 		// from the box's left edge (the pen position it inherited from the box
@@ -1582,6 +1582,8 @@ private:
 			const char *lineStart = text;
 			const int lastLine = (lineLimit > 0 && lineLimit < entry.lineCount ? lineLimit : entry.lineCount) - 1;
 			for (int li = 0; li < entry.lineCount; li++) {
+				if (li == 1) penY += wrapDrop;
+				if (li > 0 && li == entry.lineCount - 1) penY += lastLineDrop;
 				if (penY + lineBoxOffset - markAbove > clipY1 || (lineLimit > 0 && li >= lineLimit)) break;
 				if (ellipsis.text && li == lastLine) {
 					if (penY + lineBoxOffset + glyphHeight - 1 >= clipY0)
@@ -1640,6 +1642,8 @@ private:
 
 			const WrappedLine line = nextWrappedLine(lineStart, lineBudget_(lineIndex),
 													 [&](int cp, int nextCp) { return font.advance(cp, nextCp); });
+			if (lineIndex == 1) penY += wrapDrop;
+			if (lineIndex > 0 && !lineStart[line.consumedBytes]) penY += lastLineDrop;
 
 			const int lineBoxY = penY + lineBoxOffset;
 			if (ellipsis.text && (li == lineLimit || !lineStart[line.consumedBytes])) {
@@ -1787,7 +1791,7 @@ private:
 		}
 	}
 
-	static void drawBitmapWrapped(const char *text, int x, int y, int maxWidth, gea::framework::graphics::pixel::native_t color, float scale, int textAlign, int containerWidth, int lineHeight, int clipX0, int clipY0, int clipX1, int clipY1, int firstLineIndent = 0, int alignLast = -1, bool hangSpaces = false, int lineLimit = 0, const BlockEllipsis &ellipsis = {}, const TextCoverageSink *coverageSink = nullptr, int fontWeight = 400, int fontStretch = 1000)
+	static void drawBitmapWrapped(const char *text, int x, int y, int maxWidth, gea::framework::graphics::pixel::native_t color, float scale, int textAlign, int containerWidth, int lineHeight, int clipX0, int clipY0, int clipX1, int clipY1, int firstLineIndent = 0, int alignLast = -1, bool hangSpaces = false, int lineLimit = 0, const BlockEllipsis &ellipsis = {}, const TextCoverageSink *coverageSink = nullptr, int fontWeight = 400, int fontStretch = 1000, int wrapDrop = 0, int lastLineDrop = 0)
 	{
 		if (scale < 0.1f) scale = 1.0f;
 		int glyphWidth = static_cast<int>(kBitmapFontWidth * scale + 0.5f);
@@ -1809,6 +1813,8 @@ private:
 			const int trimmedIndent = lineIndex == 0 && firstLineIndent < 0 ? -firstLineIndent : 0;
 			const WrappedLine line =
 				nextWrappedLine(lineStart, budget < 1 ? 1 : budget, [&](int, int) { return glyphWidth; });
+			if (lineIndex == 1) penY += wrapDrop;
+			if (lineIndex > 0 && !lineStart[line.consumedBytes]) penY += lastLineDrop;
 			lineIndex++;
 			if (ellipsis.text && (lineIndex == lineLimit || !lineStart[line.consumedBytes])) {
 				if (penY + glyphHeight - 1 >= clipY0)
@@ -2196,6 +2202,8 @@ int TextRenderer::baselineOffset(const Node &node, bool last)
 		    ? 32767 : std::max(1, node.layout.width - boxInsets(node.computedStyle(), true));
 		const auto measured = TextMetrics::measure(text, width, node.computedStyle().font_id, fontSize, node.computedStyle().line_height, node.computedStyle().font_weight, node.computedStyle().font_stretch, node.computedStyle().letter_spacing);
 		offset += std::max(0, measured.height - lineAdvance);
+		if (measured.height > lineAdvance)
+			if (const NodeRareData *rare = rareDataFor(static_cast<int>(&node - Tree::instance().nodes()))) offset += rare->wrapDrop + rare->lastLineDrop;
 	}
 	return offset;
 }
@@ -2466,6 +2474,7 @@ void TextRenderer::drawWrapped(const char *text, int x, int y, int maxWidth, gea
 	command.text.firstLineIndent = static_cast<int16_t>(firstLineIndent);
 	command.text.alignLast = static_cast<int8_t>(alignLast);
 	command.text.lineLimit = static_cast<int16_t>(lineLimit);
+	command.text.wrapDrop = command.text.lastLineDrop = 0;
 	command.text.blockEllipsis = static_cast<uint16_t>(blockEllipsis);
 	command.text.ellipsisWidth = static_cast<int16_t>(ellipsisWidth);
 	command.text.emphasis = static_cast<uint8_t>(emphasis);
@@ -3028,6 +3037,11 @@ void GEA_TEXT_HOT_SRAM TextRenderer::record(const Node &node, uint8_t parentAlph
 	cmd->text.firstLineIndent = static_cast<int16_t>(inlineIndent);
 	cmd->text.alignLast = alignLast;
 	cmd->text.lineLimit = n->layout.line_clamp_lines;
+	{
+		const NodeRareData *rare = rareDataFor(static_cast<int>(n - Tree::instance().nodes()));
+		cmd->text.wrapDrop = static_cast<uint8_t>(rare ? std::clamp<int>(rare->wrapDrop, 0, 255) : 0);
+		cmd->text.lastLineDrop = static_cast<uint8_t>(rare ? std::clamp<int>(rare->lastLineDrop, 0, 255) : 0);
+	}
 	cmd->text.blockEllipsis = blockEllipsis;
 	cmd->text.ellipsisWidth = static_cast<int16_t>(ellipsisWidth);
 	cmd->text.ellipsisStyle = ellipsisStyle;
@@ -3109,6 +3123,7 @@ __attribute__((noinline)) void TextRenderer::recordVertical(const Node &node, ui
 		cmd->text.firstLineIndent = node.layout.inline_indent;
 		cmd->text.alignLast = -1;
 		cmd->text.lineLimit = 0;
+		cmd->text.wrapDrop = cmd->text.lastLineDrop = 0;
 		cmd->text.blockEllipsis = 0;
 		cmd->text.ellipsisWidth = 0;
 		cmd->text.ellipsisStyle = {};

@@ -630,6 +630,7 @@ bool styleEqualExceptTextPaint(const ComputedStyle &a, const ComputedStyle &b)
 	    a.line_height != b.line_height ||
 	    a.text_align != b.text_align ||
 	    a.text_align_last != b.text_align_last ||
+	    a.text_wrap_style != b.text_wrap_style ||
 #if GEA_CSS_TEXT_EMPHASIS
 	    a.text_emphasis != b.text_emphasis ||
 	    a.text_emphasis_color != b.text_emphasis_color ||
@@ -764,6 +765,7 @@ bool styleEqualExceptLocalDisplayCommands(const ComputedStyle &a, const Computed
 	    a.line_height != b.line_height ||
 	    a.text_align != b.text_align ||
 	    a.text_align_last != b.text_align_last ||
+	    a.text_wrap_style != b.text_wrap_style ||
 #if GEA_CSS_TEXT_EMPHASIS
 	    a.text_emphasis != b.text_emphasis ||
 	    a.text_emphasis_color != b.text_emphasis_color ||
@@ -1482,6 +1484,8 @@ CssDeclarationId classifyDeclaration(const char *property)
 	if (std::strcmp(property, "line-height") == 0) return CssDeclarationId::LineHeight;
 	if (std::strcmp(property, "text-align") == 0) return CssDeclarationId::TextAlign;
 	if (std::strcmp(property, "text-align-last") == 0) return CssDeclarationId::TextAlignLast;
+	if (std::strcmp(property, "text-wrap") == 0) return CssDeclarationId::TextWrap;
+	if (std::strcmp(property, "text-wrap-style") == 0) return CssDeclarationId::TextWrapStyle;
 #if GEA_CSS_TEXT_EMPHASIS
 	if (std::strcmp(property, "text-emphasis") == 0) return CssDeclarationId::TextEmphasis;
 	if (std::strcmp(property, "text-emphasis-style") == 0) return CssDeclarationId::TextEmphasisStyleDeclaration;
@@ -5470,6 +5474,20 @@ int verticalAlignValue(const std::string &value)
 
 // 0 = auto, else the physical alignment plus one: 1 left, 2 center, 3 right.
 // start and end map as in ltr. Justification is unsupported and starts.
+// CSS Text 4 `text-wrap-style` (1 = balance), or the style keyword of the
+// `text-wrap` shorthand. pretty and stable lay out like auto here. -1 when the
+// value is not one of them.
+int textWrapStyleValue(const std::string &value, bool shorthand)
+{
+	int style = shorthand ? 0 : -1;
+	for (const std::string &word : splitWords(toLowerAscii(trimCssValue(value)))) {
+		if (word == "balance") style = 1;
+		else if (word == "auto" || word == "pretty" || word == "stable") style = 0;
+		else if (!shorthand || (word != "wrap" && word != "nowrap")) return -1;
+	}
+	return style;
+}
+
 int textAlignLastValue(const std::string &value)
 {
 	if (value == "left" || value == "start" || value == "justify") return 1;
@@ -7491,7 +7509,8 @@ int lineClampWrites(CssDeclarationId declaration, const std::string &value, Stat
 		else if (word != "-webkit-legacy") return 0;
 	}
 	// A line count, auto, or both: then the block size clamps too, wherever
-	// it comes first.
+	// it comes first. A block ellipsis alone means auto too (css-overflow-4).
+	if (lines == 0 && !automatic && declaration == CssDeclarationId::LineClamp && (quoted || !ellipsis)) automatic = true;
 	if ((lines == 0 && !automatic) || (!ellipsis && quoted)) return 0;
 	// -webkit-line-clamp is the legacy form, which clamps only display:
 	// -webkit-box. Gea has no such display, so it never collapses here.
@@ -8220,6 +8239,10 @@ bool compileKeywordValue(CssDeclarationId declaration, const std::string &value,
 	case CssDeclarationId::TextAlignLast:
 		compiled.values[0] = textAlignLastValue(value);
 		return true;
+	case CssDeclarationId::TextWrap:
+	case CssDeclarationId::TextWrapStyle:
+		compiled.values[0] = textWrapStyleValue(value, declaration == CssDeclarationId::TextWrap);
+		return compiled.values[0] >= 0;
 	case CssDeclarationId::VerticalAlign:
 		compiled.values[0] = verticalAlignValue(value);
 		return compiled.values[0] >= 0;
@@ -9497,6 +9520,7 @@ bool setClassRuleValueFastUnchecked(Node &target, Property property, int value)
 	case Property::TextAlign: style.text_align = value; return true;
 #endif
 	case Property::TextAlignLast: style.text_align_last = value; return true;
+	case Property::TextWrapStyle: style.text_wrap_style = static_cast<std::int8_t>(value); return true;
 #if GEA_CSS_TEXT_EMPHASIS
 	case Property::TextEmphasisStyle: style.text_emphasis = static_cast<uint8_t>((style.text_emphasis & ~0x0f) | (value & 0x0f)); return true;
 	case Property::TextEmphasisPosition: style.text_emphasis = static_cast<uint8_t>((style.text_emphasis & ~0x10) | (value & 0x10)); return true;
@@ -10621,7 +10645,7 @@ bool propertyAffectsDescendantStyle(Property property)
 	       property == Property::FontSize ||
 	       property == Property::FontWeight ||
 	       property == Property::LineHeight || property == Property::LineHeightExpression || property == Property::LineHeightMultiplier ||
-	       property == Property::TextAlign || property == Property::TextAlignLast ||
+	       property == Property::TextAlign || property == Property::TextAlignLast || property == Property::TextWrapStyle ||
 #if GEA_CSS_TEXT_EMPHASIS
 	       property == Property::TextEmphasisStyle || property == Property::TextEmphasisPosition ||
 	       property == Property::TextEmphasisColorMode || property == Property::TextEmphasisColor ||
@@ -10664,6 +10688,7 @@ void applyInheritedStyleDefaults(int node)
 	style.text_align = parentStyle.text_align;
 #endif
 	style.text_align_last = parentStyle.text_align_last;
+	style.text_wrap_style = parentStyle.text_wrap_style;
 #if GEA_CSS_TEXT_EMPHASIS
 	style.text_emphasis = parentStyle.text_emphasis;
 	style.text_emphasis_color = parentStyle.text_emphasis_color;
@@ -11484,6 +11509,11 @@ bool applyKnownResolvedPropertyWithSource(NodeHandle node, CssDeclarationId decl
 		return true;
 	case CssDeclarationId::TextAlignLast:
 		setStyleValue(node, Property::TextAlignLast, textAlignLastValue(value), source);
+		return true;
+	case CssDeclarationId::TextWrap:
+	case CssDeclarationId::TextWrapStyle:
+		if (const int style = textWrapStyleValue(value, declaration == CssDeclarationId::TextWrap); style >= 0)
+			setStyleValue(node, Property::TextWrapStyle, style, source);
 		return true;
 	case CssDeclarationId::VerticalAlign:
 		if (const int align = verticalAlignValue(value); align >= 0) setStyleValue(node, Property::VerticalAlign, align, source);
@@ -12665,6 +12695,8 @@ bool applyCompiledCssValueWithSource(NodeHandle node, const CssCompiledValue &co
 		case CssDeclarationId::Position: setStyleValue(node, Property::Position, compiled.values[0], source); return true;
 		case CssDeclarationId::TextAlign: setStyleValue(node, Property::TextAlign, compiled.values[0], source); return true;
 		case CssDeclarationId::TextAlignLast: setStyleValue(node, Property::TextAlignLast, compiled.values[0], source); return true;
+		case CssDeclarationId::TextWrap:
+		case CssDeclarationId::TextWrapStyle: setStyleValue(node, Property::TextWrapStyle, compiled.values[0], source); return true;
 		case CssDeclarationId::VerticalAlign: setStyleValue(node, Property::VerticalAlign, compiled.values[0], source); return true;
 		case CssDeclarationId::TextDecoration: setStyleValue(node, Property::TextDecoration, compiled.values[0], source); return true;
 		case CssDeclarationId::TextTransform: setStyleValue(node, Property::TextTransform, compiled.values[0], source); return true;
@@ -13312,6 +13344,7 @@ bool removeInlineStyleProperty(NodeHandle node, const std::string &property)
 	if (property == "line-height") return removeInlineStyleProperties(id, {Property::LineHeight, Property::LineHeightExpression, Property::LineHeightMultiplier});
 	if (property == "text-align") return removeInlineStyleProperties(id, {Property::TextAlign});
 	if (property == "text-align-last") return removeInlineStyleProperties(id, {Property::TextAlignLast});
+	if (property == "text-wrap" || property == "text-wrap-style") return removeInlineStyleProperties(id, {Property::TextWrapStyle});
 #if GEA_CSS_TEXT_EMPHASIS
 	if (property == "text-emphasis") return removeInlineStyleProperties(id, {Property::TextEmphasisStyle, Property::TextEmphasisColorMode, Property::TextEmphasisColor});
 	if (property == "text-emphasis-style") return removeInlineStyleProperties(id, {Property::TextEmphasisStyle});
@@ -15944,6 +15977,8 @@ bool addCachedKeywordDeclaration(CachedStyleApplyOp &op, CssDeclarationId declar
 	case CssDeclarationId::Position: return addCachedStyleApplyProperty(op, Property::Position, value);
 	case CssDeclarationId::TextAlign: return addCachedStyleApplyProperty(op, Property::TextAlign, value);
 	case CssDeclarationId::TextAlignLast: return addCachedStyleApplyProperty(op, Property::TextAlignLast, value);
+	case CssDeclarationId::TextWrap:
+	case CssDeclarationId::TextWrapStyle: return addCachedStyleApplyProperty(op, Property::TextWrapStyle, value);
 	case CssDeclarationId::VerticalAlign: return addCachedStyleApplyProperty(op, Property::VerticalAlign, value);
 	case CssDeclarationId::TextDecoration: return addCachedStyleApplyProperty(op, Property::TextDecoration, value);
 	case CssDeclarationId::TextTransform: return addCachedStyleApplyProperty(op, Property::TextTransform, value);
@@ -16956,6 +16991,8 @@ bool addCompiledValueWrites(const CssCompiledValue &compiled, PropertyWriteMask 
 		case CssDeclarationId::Position: addPropertyWrite(mask, Property::Position); return true;
 		case CssDeclarationId::TextAlign: addPropertyWrite(mask, Property::TextAlign); return true;
 		case CssDeclarationId::TextAlignLast: addPropertyWrite(mask, Property::TextAlignLast); return true;
+		case CssDeclarationId::TextWrap:
+		case CssDeclarationId::TextWrapStyle: addPropertyWrite(mask, Property::TextWrapStyle); return true;
 		case CssDeclarationId::VerticalAlign: addPropertyWrite(mask, Property::VerticalAlign); return true;
 		case CssDeclarationId::TextDecoration: addPropertyWrite(mask, Property::TextDecoration); return true;
 		case CssDeclarationId::TextTransform: addPropertyWrite(mask, Property::TextTransform); return true;
@@ -18229,6 +18266,7 @@ struct ParentStyleSnapshot {
 	static constexpr std::uint8_t text_align = 0;
 #endif
 	std::uint8_t text_align_last;
+	std::uint8_t text_wrap_style;
 #if GEA_CSS_TEXT_EMPHASIS
 	std::uint8_t text_emphasis;
 	style_color_t text_emphasis_color;
@@ -18285,6 +18323,7 @@ ParentStyleSnapshot snapshotParentStyle(const ComputedStyle &s)
 	out.text_align = s.text_align;
 #endif
 	out.text_align_last = s.text_align_last;
+	out.text_wrap_style = s.text_wrap_style;
 #if GEA_CSS_TEXT_EMPHASIS
 	out.text_emphasis = s.text_emphasis;
 	out.text_emphasis_color = s.text_emphasis_color;
@@ -18316,7 +18355,7 @@ bool parentStylesDiffer(const ParentStyleSnapshot &a, const ParentStyleSnapshot 
 	return a.text_color != b.text_color || a.text_alpha != b.text_alpha || a.font_id != b.font_id || a.font_size != b.font_size ||
 	       a.font_weight != b.font_weight ||
 	    a.font_stretch != b.font_stretch || a.line_height != b.line_height || a.line_height_multiplier != b.line_height_multiplier ||
-	       a.text_align != b.text_align || a.text_align_last != b.text_align_last || a.text_transform != b.text_transform ||
+	       a.text_align != b.text_align || a.text_align_last != b.text_align_last || a.text_wrap_style != b.text_wrap_style || a.text_transform != b.text_transform ||
 	       a.letter_spacing != b.letter_spacing ||
 #if GEA_CSS_TEXT_EMPHASIS
 	       a.text_emphasis != b.text_emphasis || a.text_emphasis_color != b.text_emphasis_color ||

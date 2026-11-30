@@ -258,6 +258,7 @@ enum class Property : int {
 	BorderImageOutset,
 	BorderImageRepeat,
 	LineClampAuto,
+	TextWrapStyle,
 	BorderSpacing,  // horizontal px in the low 16 bits, vertical above
 	BorderCollapse,
 	Count
@@ -420,6 +421,8 @@ enum class StyleDeclaration : std::uint8_t {
 	BorderBottomStyle,
 	BorderLeftStyle,
 	TextAlignLast,
+	TextWrap,
+	TextWrapStyle,
 	LineClamp,
 	WebkitLineClamp,
 	MaxLines,

@@ -291,6 +291,13 @@ struct NodeRareData {
 	inline static constexpr MulticolLayout multicol{};
 #endif
 	std::vector<InlinePart> inlineParts;
+	// A wrapped text run whose first line box is deeper than the run's own
+	// line (wrapDrop), or whose last line shares a taller line box with what
+	// follows it (lastLineDrop): its lines after the first, and its last line
+	// besides, sit that much lower than its line advance puts them, and its
+	// box is that much taller.
+	int16_t wrapDrop = 0;
+	int16_t lastLineDrop = 0;
 #if GEA_CSS_TABLES
 	// A table's captions sit above its rows inside its box; its overflow clip
 	// starts below them (CSS 2.2 17.4: the table wrapper box holds the caption,
@@ -329,6 +336,8 @@ struct NodeRareData {
 	multicol = MulticolLayout{};
 #endif
 	inlineParts.clear();
+	wrapDrop = 0;
+	lastLineDrop = 0;
 #if GEA_CSS_TABLES
 	tableCaptionBlock = 0;
 #endif

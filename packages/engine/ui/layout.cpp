@@ -19,6 +19,7 @@
 #include <memory>
 #include <cstdlib>
 #include <type_traits>
+#include <unordered_map>
 #if defined(ESP_PLATFORM)
 #include "esp_heap_caps.h"
 #endif
@@ -538,7 +539,80 @@ bool clampsLines(const Node &node)
 	       !(LayoutEngine::isCssInlineLevelBox(node) && LayoutEngine::isInlineLevelNode(node));
 }
 
+// A block the clamp walk descends into: its lines are the clamp container's.
+bool lineClampEnters(const Node *nodes, int parent, int id)
+{
+	const Node &child = nodes[id];
+	return child.computedStyle().display == kDisplayBlock && !overflowEstablishesContext(child.computedStyle()) &&
+	       !isFlowRoot(child.computedStyle()) && child.computedStyle().align_content == 0 && !clampsLines(child) &&
+	       writingMode(child) == writingMode(nodes[parent]);
+}
+
 #if GEA_CSS_LINE_CLAMP
+// text-wrap: balance under line-clamp (css-overflow-4): the clamp point is
+// found on unbalanced lines, then only the lines before it are balanced, and
+// the clamp is found again. Per balanced flow: the first item at or after the
+// clamp point (-1: none), and whether the clamp point falls inside it. Lines
+// are only cut between items, so a clamp point inside one keeps the decision
+// the flow was laid out with, and found first leaves the flow unbalanced.
+struct ClampBalance { int boundary = -1; bool partial = false; };
+std::unordered_map<int, ClampBalance> gClampBalance;
+
+// Whether the lines `id` lays out belong to a clamp container's walk.
+bool underLineClamp(const Node *nodes, int id)
+{
+	for (int n = id; n >= 0; n = nodes[n].parent) {
+		if (clampsLines(nodes[n])) return true;
+		if (nodes[n].parent < 0 || !lineClampEnters(nodes, nodes[n].parent, n)) return false;
+	}
+	return false;
+}
+
+bool hidesAfterClamp(const Node *nodes, int id)
+{
+	if (nodes[id].layout.line_clamp_hidden & 1) return true;
+	for (int c = nodes[id].first_child; c >= 0; c = nodes[c].next_sibling)
+		if (hidesAfterClamp(nodes, c)) return true;
+	return false;
+}
+
+// Records where the clamp point now falls in each balanced flow the walk of
+// `container` enters. Returns whether any changed: they need laying out again.
+bool recordClampBalance(Node *nodes, int container, int flow, LayoutEngine &engine)
+{
+	bool changed = false;
+	// Inline boxes take their lines from the flow around them.
+	const bool inlineBox = LayoutEngine::isCssInlineLevelBox(nodes[flow]) && LayoutEngine::isInlineLevelNode(nodes[flow]);
+	{
+		ClampBalance next;
+		if (nodes[flow].computedStyle().text_wrap_style == 1 && !inlineBox) {
+			for (int c = nodes[flow].first_child; c >= 0; c = nodes[c].next_sibling) {
+				if (nodes[c].layout.line_clamp_hidden & 1) { next.boundary = c; break; }
+				if (nodes[c].layout.line_clamp_lines > 0 || hidesAfterClamp(nodes, c)) { next.boundary = c; next.partial = true; break; }
+			}
+			const auto found = gClampBalance.find(flow);
+			if (found == gClampBalance.end() ? true : !next.partial && (found->second.boundary != next.boundary || found->second.partial)) {
+				gClampBalance[flow] = next;
+				for (int n = flow; n >= 0; n = nodes[n].parent) {
+					engine.invalidateMemo(n);
+					if (n == container) break;
+				}
+				changed = true;
+			}
+		}
+	}
+	for (int c = nodes[flow].first_child; c >= 0; c = nodes[c].next_sibling)
+		if (nodes[c].first_child >= 0 && lineClampEnters(nodes, flow, c) && recordClampBalance(nodes, container, c, engine)) changed = true;
+	return changed;
+}
+
+void forgetClampBalance(const Node *nodes, int flow)
+{
+	gClampBalance.erase(flow);
+	for (int c = nodes[flow].first_child; c >= 0; c = nodes[c].next_sibling)
+		if (nodes[c].first_child >= 0 && lineClampEnters(nodes, flow, c)) forgetClampBalance(nodes, c);
+}
+
 // Marks the fragment applyLineClamp gives an inline box it cuts.
 constexpr std::uint8_t kLineClampPart = 16;
 
@@ -601,10 +675,13 @@ void walkLineClamp(LineClampWalk &walk, int parent, int originY)
 		};
 		if (child.type == NodeType::Text) {
 			const int advance = TextRenderer::measureHeight("X", child.computedStyle().font_id, child.computedStyle().font_size, 0, child.computedStyle().line_height);
-			const int inner = child.layout.height - boxInsets(child.computedStyle(), false);
+			const NodeRareData *rare = rareDataFor(id);
+			const int wrapDrop = rare ? rare->wrapDrop : 0, drop = rare ? rare->lastLineDrop : 0;
+			const int inner = child.layout.height - boxInsets(child.computedStyle(), false) - wrapDrop - drop;
 			const int count = advance > 0 ? std::max(1, (inner + advance - 1) / advance) : 1;
 			for (int line = 0; line < count; ++line) {
-				const int lineTop = top + boxInset(child.computedStyle(), 0) + line * advance;
+				const int lineTop = top + boxInset(child.computedStyle(), 0) + line * advance +
+				                    (line > 0 ? wrapDrop : 0) + (line > 0 && line == count - 1 ? drop : 0);
 				const bool newLine = lineTop > walk.lastLineTop;
 				const int end = walk.endAfter(lineTop + advance, 0);
 				if ((walk.maxLines && newLine && walk.lines >= walk.maxLines) || (walk.byHeight && end > walk.limit)) {
@@ -623,9 +700,7 @@ void walkLineClamp(LineClampWalk &walk, int parent, int originY)
 			}
 			continue;
 		}
-		const bool plainBlock = child.computedStyle().display == kDisplayBlock && !overflowEstablishesContext(child.computedStyle()) &&
-		    !isFlowRoot(child.computedStyle()) && child.computedStyle().align_content == 0 && !clampsLines(child) &&
-		    writingMode(child) == writingMode(nodes[parent]);
+		const bool plainBlock = lineClampEnters(nodes, parent, id);
 		if (child.first_child >= 0 && (inlineWrapper || plainBlock)) {
 			// A block between the last line box and the clamp point takes the
 			// ellipsis away from that line; its own lines may take it instead.
@@ -684,7 +759,8 @@ int ellipsisEmptiedLineDrop(Node *nodes, int container, int runId)
 	const ComputedStyle &style = run.computedStyle();
 	const int advance = TextRenderer::measureHeight("X", style.font_id, style.font_size, 0, style.line_height);
 	if (advance <= 0) return 0;
-	const int inner = run.layout.height - boxInsets(style, false);
+	const NodeRareData *runRare = rareDataFor(runId);
+	const int inner = run.layout.height - boxInsets(style, false) - (runRare ? runRare->wrapDrop + runRare->lastLineDrop : 0);
 	const int lines = run.layout.line_clamp_lines > 0 ? run.layout.line_clamp_lines : std::max(1, (inner + advance - 1) / advance);
 	// The run's text origin and the container's content end, in the
 	// container's coordinates (still parent-relative during layout).
@@ -1284,9 +1360,72 @@ public:
 	// One forward walk. Per line box it first SCANS ahead to learn which items
 	// share it — and therefore the line's ascent, and so its baseline — then
 	// places them. The scans partition the item list, so the pass is linear.
+	// text-wrap: balance (CSS Text 4). Lines break as if the box were as narrow
+	// as it can be without needing more lines, found by bisection; alignment and
+	// the box's own size still use the full width. Like Chrome, only paragraphs
+	// of up to six lines are balanced.
 	InlineFlowExtent layoutInlineFlow(bool autosize, bool anonymous = false)
 	{
+		const int full = mainAvail_ < 0 ? 0 : mainAvail_;
+		if (node_.computedStyle().text_wrap_style != 1 || intrinsicWidthConstraint(node_) == 1 || full <= 0 ||
+		    (LayoutEngine::isCssInlineLevelBox(node_) && LayoutEngine::isInlineLevelNode(node_)))
+			return layoutInlineFlowAt(autosize, anonymous, -1);
+		// Under line-clamp only the items before the clamp point are balanced,
+		// once the clamp container has found it (recordClampBalance), and a
+		// line breaks before the first item after it.
+		int items = childCount_;
+		bool forcedBreak = false;
+#if GEA_CSS_LINE_CLAMP
 		Node *nodes = Tree::instance().nodes();
+		const int self = static_cast<int>(&node_ - nodes);
+		if (underLineClamp(nodes, self)) {
+			const auto found = gClampBalance.find(self);
+			if (found == gClampBalance.end() || found->second.partial) return layoutInlineFlowAt(autosize, anonymous, -1);
+			if (found->second.boundary >= 0) {
+				items = -1;
+				for (int k = 0; k < childCount_ && items < 0; ++k)
+					for (int n = found->second.boundary; n >= 0 && n != self; n = nodes[n].parent)
+						if (children_[k] == n) { items = k; break; }
+				if (items <= 0) return layoutInlineFlowAt(autosize, anonymous, -1);
+				forcedBreak = !found->second.partial;
+			}
+		}
+#endif
+		const int width = node_.layout.width, height = node_.layout.height;
+		const int count = childCount_;
+		auto restore = [&] { node_.layout.width = width; node_.layout.height = height; };
+		childCount_ = items;
+		layoutInlineFlowAt(autosize, anonymous, -1);
+		const int lines = flowLineCount_;
+		int lo = 0, hi = full;  // lo needs more lines; hi keeps them
+		if (lines >= 2 && lines <= 6) {
+			while (hi - lo > 1) {
+				const int mid = lo + (hi - lo) / 2;
+				restore();
+				layoutInlineFlowAt(autosize, anonymous, mid);
+				(flowLineCount_ > lines ? lo : hi) = mid;
+			}
+		}
+		childCount_ = count;
+		restore();
+		const InlineFlowExtent natural = layoutInlineFlowAt(autosize, anonymous, -1);
+		if (hi == full && !forcedBreak) return natural;
+		const int naturalWidth = node_.layout.width;
+		restore();
+		InlineFlowExtent extent = layoutInlineFlowAt(autosize, anonymous, hi, items, forcedBreak);
+		// The box keeps the size its unbalanced lines gave it.
+		extent.width = natural.width;
+		if (autosize) node_.layout.width = naturalWidth;
+		return extent;
+	}
+
+	// breakWidth: the line breaking width (-1: the content width) for the lines
+	// that start before item balanceItems (-1: all); forcedBreak also ends a
+	// line before that item.
+	InlineFlowExtent layoutInlineFlowAt(bool autosize, bool anonymous, int breakWidth, int balanceItems = -1, bool forcedBreak = false)
+	{
+		Node *nodes = Tree::instance().nodes();
+		flowLineCount_ = 0;
 		const int parentId = static_cast<int>(&node_ - nodes);
 		widenedRuns_.clear();
 		int firstLineStyleOwner = -1;
@@ -1372,6 +1511,8 @@ public:
 				}
 			}
 		}
+		// Line breaking budgets; alignment still uses contentW.
+		int breakW = contentW;
 		const int contentLeft = boxInset(node_.computedStyle(), 3);
 		const int contentTop = boxInset(node_.computedStyle(), 0);
 		const int gapStyle = mainGap_;
@@ -1393,6 +1534,14 @@ public:
 		    ? node_.layout.inline_indent : 0;
 		bool continuing = false;
 		int continuedBaseline = 0;
+		// The wrapped run (and the item holding it) whose last line opens the
+		// current continuation line.
+		int continuedRun = -1, continuedItem = -1;
+		for (int k = 0; k < childCount_; ++k) {
+			const int run = transparentInlineRun(nodes[children_[k]]);
+			for (const int id : {children_[k], run})
+				if (id >= 0) if (NodeRareData *rare = rareDataFor(id)) rare->wrapDrop = rare->lastLineDrop = 0;
+		}
 		int inheritedAscent = 0;
 		int inheritedDescent = 0;
 		std::vector<bool> staticCaptured(staticBoundaries.size(), false);
@@ -1418,11 +1567,13 @@ public:
 			// A line box that opens as the tail of a wrapped run already has content
 			// even if no further item joins it.
 			const bool lineIsContinuation = continuing;
+			breakW = breakWidth >= 0 && (balanceItems < 0 || i < balanceItems) ? std::min(contentW, breakWidth) : contentW;
 			int pen = penStart;
 			int lineAscent = inheritedAscent;
 			int lineDescent = inheritedDescent;
 			int j = i;
 			int wrapIdx = -1;
+			int wrapRun = -1;
 			int wrapSpans = 0;
 			int wrapAdvance = 0;
 			int wrapLastWidth = 0;
@@ -1432,6 +1583,7 @@ public:
 			std::vector<int> lineStaticChildren;
 
 			for (; j < childCount_; j++) {
+				if (forcedBreak && j == balanceItems && (j > i || lineIsContinuation)) break;
 				captureStaticBoundary(j, pen, lineStaticChildren, lineIsContinuation || i > 0);
 				const int child = children_[j];
 				Node &cn = nodes[child];
@@ -1461,7 +1613,7 @@ public:
 					const int padV = boxInset(subject.computedStyle(), 0) + boxInset(subject.computedStyle(), 2);
 					// Budgets are TEXT widths: the run's own padding is part of its box,
 					// not of the line it can fill.
-					const int rest = contentW - marginL - marginR - padH;
+					const int rest = breakW - marginL - marginR - padH;
 					const int firstAvail = rest - pen - gap;
 					// A leading space also collapses into one that ends the item before it.
 					const bool atLineStart = pen == 0 ? j > 0 || blockOpensItsFirstLine : j > 0 && endsWithCollapsibleSpace(nodes[children_[j - 1]]);
@@ -1518,6 +1670,7 @@ public:
 							pen += gap + marginL + m.firstLineWidth + marginR + padH;
 							if (m.maxLineWidth + padH > maxLineWidth) maxLineWidth = m.maxLineWidth + padH;
 							wrapIdx = j;
+							wrapRun = innerRun >= 0 ? innerRun : child;
 							wrapSpans = m.lineCount;
 							wrapAdvance = m.lineAdvance;
 							wrapLastWidth = m.lastLineWidth + padH;
@@ -1542,10 +1695,10 @@ public:
 				// together. Collapsible spaces hang instead.
 				if (pen > 0 && !collapsibleSpaceOnly(cn) &&
 				    (j == 0 || trailingSoftWrap(nodes[children_[j - 1]]) || leadingSoftWrap(cn)) &&
-				    pen + gap + (isFragmentableRun(subject) ? itemMain : gluedWidth(nodes, j, false)) > contentW) break;
+				    pen + gap + (isFragmentableRun(subject) ? itemMain : gluedWidth(nodes, j, false)) > breakW) break;
 				if (isFragmentableRun(subject) && captureFirstLine && i == 0) {
 					const int padH = boxInset(subject.computedStyle(), 1) + boxInset(subject.computedStyle(), 3);
-					const int rest = contentW - marginL - marginR - padH;
+					const int rest = breakW - marginL - marginR - padH;
 					const InlineFlowMeasure m = TextRenderer::measureInlineFlow(
 					    subject, rest - pen - gap, rest,
 					    pen == 0 ? j > 0 || blockOpensItsFirstLine : j > 0 && endsWithCollapsibleSpace(nodes[children_[j - 1]]));
@@ -1606,7 +1759,17 @@ public:
 
 			if (pen > maxLineWidth) maxLineWidth = pen;
 
-			const int baseline = continuing ? continuedBaseline : lineTop + lineAscent;
+			int baseline = continuing ? continuedBaseline : lineTop + lineAscent;
+			// A continuation line with taller items than the run's last line
+			// lowers its baseline, and that line of the run with it.
+			if (continuing && continuedRun >= 0 && lineAscent > inheritedAscent) {
+				const int drop = lineAscent - inheritedAscent;
+				baseline += drop;
+				ensureRareData(continuedRun).lastLineDrop = clampInt16(drop);
+				nodes[continuedRun].layout.height = clampLayoutExtent(nodes[continuedRun].layout.height + drop);
+				if (continuedItem != continuedRun)
+					nodes[continuedItem].layout.height = clampLayoutExtent(nodes[continuedItem].layout.height + drop);
+			}
 			lineTop = baseline - lineAscent;
 			int lineCross = lineAscent + lineDescent;
 			if (lineCross < 0) lineCross = 0;
@@ -1686,14 +1849,27 @@ public:
 			if (baseline + lineDescent > flowBottom) flowBottom = baseline + lineDescent;
 			if (lineTop + lineCross > flowBottom) flowBottom = lineTop + lineCross;
 
+			// This line box, and the ones a wrapped run fills before the line its
+			// last line shares with what follows (or, after a forced break, keeps).
+			flowLineCount_ += 1 + (wrapIdx >= 0 ? wrapSpans - 2 + (wrapEndsWithBreak ? 1 : 0) : 0);
 			if (wrapIdx >= 0) {
 				Node &run = nodes[children_[wrapIdx]];
 				const int runBaseline = run.layout.y + childBaseline(run);
-				continuedBaseline = runBaseline + (wrapSpans - 1) * wrapAdvance;
 				inheritedAscent = run.computedStyle().margin[0] + childBaseline(run);
 				inheritedDescent = runLineDescent(run, wrapAdvance);
+				// The run's next line starts below this whole line box, which items
+				// deeper than the run's own line make deeper.
+				const int wrapDrop = std::max(0, lineDescent - inheritedDescent);
+				if (wrapDrop > 0 && wrapRun >= 0) {
+					ensureRareData(wrapRun).wrapDrop = clampInt16(wrapDrop);
+					nodes[wrapRun].layout.height = clampLayoutExtent(nodes[wrapRun].layout.height + wrapDrop);
+					if (children_[wrapIdx] != wrapRun) run.layout.height = clampLayoutExtent(run.layout.height + wrapDrop);
+				}
+				continuedBaseline = runBaseline + (wrapSpans - 1) * wrapAdvance + wrapDrop;
 				penStart = run.computedStyle().margin[3] + wrapLastWidth + run.computedStyle().margin[1];
 				continuing = true;
+				continuedRun = wrapRun;
+				continuedItem = children_[wrapIdx];
 				if (trailingWrappedStaticBoundary) {
 					std::vector<int> trailingStaticChildren;
 					captureStaticBoundary(childCount_, penStart, trailingStaticChildren, true);
@@ -1740,6 +1916,8 @@ public:
 			if (j == i && !lineIsContinuation) j = i + 1;
 			i = j;
 		}
+		// A run wrapped by the last item ends in a line no item opens.
+		if (continuing) ++flowLineCount_;
 		if (childCount_ == 0 && !staticBoundaries.empty()) {
 			std::vector<int> emptyStaticChildren;
 			captureStaticBoundary(0, 0, emptyStaticChildren);
@@ -3234,6 +3412,7 @@ private:
 	// width, and its widened width less the line's.
 	struct WidenedRun { int id, natural, extra; };
 	std::vector<WidenedRun> widenedRuns_;
+	int flowLineCount_ = 0;  // line boxes the last layoutInlineFlowAt formed
 	int mainGap_ = 0;
 	int crossGap_ = 0;
 	static constexpr int kUnresolvedBasis = INT_MIN;
@@ -7342,6 +7521,15 @@ void LayoutEngine::layoutNode(int id, int avail_w, int avail_h, bool intrinsicBo
 	if (clampsLines(node)) {
 		applyLineClamp(id);
 		node.layout.line_clamp_owner = 1;
+		// Balance the lines kept, then clamp again, until the clamp point stays.
+		Node *nodes = Tree::instance().nodes();
+		for (int round = 0; round < 4 && recordClampBalance(nodes, id, id, *this); ++round) {
+			LayoutNodePass again(*this, id, avail_w, avail_h);
+			if (assignedWidth) again.markAssignedWidth();
+			again.run();
+			applyLineClamp(id);
+		}
+		forgetClampBalance(nodes, id);
 	} else if (node.layout.line_clamp_owner) {
 		// The container stopped clamping: lift the state its last clamp left.
 		clearLineClamp(Tree::instance().nodes(), id);
