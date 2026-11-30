@@ -167,6 +167,15 @@ void ImageRenderer::record(const Node &node)
 		return;
 	}
 
+	// A magnified still is resampled once and kept (ImageStore::scaledPixels):
+	// filtering it again on every frame cost a photo carousel ~30 ms per frame.
+	// Rounded images keep their own scaled path.
+	if ((iw != fit.width || ih != fit.height) && !hasImageRadius(*n) &&
+	    images.scaledPixels(n->image_id, fit.width, fit.height, &pixels, &alpha)) {
+		iw = fit.width;
+		ih = fit.height;
+	}
+
 	if (iw == fit.width && ih == fit.height && !hasImageRadius(*n)) {
 		DisplayCommand *cmd = DisplayList::instance().append();
 		if (!cmd) return;

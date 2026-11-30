@@ -1397,6 +1397,54 @@ export interface BluetoothConfig {
   pushActivity(index: number): void
 }
 
+export interface BluetoothCentral {
+  /**
+   * Generic GATT central: connect to any BLE peripheral (a voice recorder, a
+   * sensor, a heart-rate strap) and talk to its services directly. Polled from
+   * the frame loop like the rest of the BLE surface. Supported on macOS/iOS
+   * (CoreBluetooth); elsewhere state() is "unsupported" and calls are no-ops.
+   *
+   * "on", "off", "unauthorized", "unsupported", "resetting" or "unknown".
+   */
+  state(): string
+  /** Scan for peripherals advertising any of these comma-separated service UUIDs; "" scans for all. */
+  startScan(services: string): void
+  stopScan(): void
+  scanning(): boolean
+  /** Peripherals seen since the last clearScan(), one entry each; the latest advert wins. */
+  scanCount(): number
+  /** The platform's id for the peripheral; pass it to connect(). It can change between launches. */
+  scanIdAt(index: number): string
+  scanNameAt(index: number): string
+  scanRssiAt(index: number): number
+  /** Advertised service UUIDs, comma-separated. */
+  scanServicesAt(index: number): string
+  /** Manufacturer-specific advertising data, company id first (little endian). */
+  scanManufacturerDataAt(index: number): Uint8Array
+  clearScan(): void
+  /**
+   * Connect to a scanned peripheral (one link at a time) and discover the given
+   * comma-separated services with all their characteristics; link() turns
+   * "ready" once they are known.
+   */
+  connect(id: string, services: string): void
+  /** "idle", "connecting", "discovering", "ready" or "closed". */
+  link(): string
+  /** Why the last link closed; "" while it is up. */
+  linkError(): string
+  /** Turn on notifications for a characteristic; they queue until read(). */
+  subscribe(service: string, characteristic: string): void
+  /** True once the peripheral confirmed notifications are on. */
+  subscribed(service: string, characteristic: string): boolean
+  /** Write to a characteristic; anything longer than one ATT write goes out as consecutive writes. */
+  write(service: string, characteristic: string, bytes: Uint8Array): boolean
+  /** Drain the notifications (and read responses) that arrived since the last call. */
+  read(service: string, characteristic: string): Uint8Array
+  /** Ask for the characteristic's current value; it arrives through read(). */
+  requestRead(service: string, characteristic: string): void
+  disconnect(): void
+}
+
 export interface BluetoothController {
   readonly keyboard: BluetoothKeyboard
   readonly mouse: BluetoothMouse
@@ -1404,6 +1452,7 @@ export interface BluetoothController {
   readonly hidHost: BluetoothHidHost
   readonly connections: BluetoothConnections
   readonly config: BluetoothConfig
+  readonly central: BluetoothCentral
   enabled(): boolean
   setEnabled(enabled: boolean): void
   connected(): boolean
@@ -1998,6 +2047,90 @@ export interface BatteryController {
 }
 
 export declare const Battery: BatteryController
+
+/**
+ * Cryptography for device protocols and end-to-end links. Hashing, HMAC, HKDF,
+ * AES-CTR and random bytes work everywhere; P-256 key agreement needs the
+ * platform (macOS/iOS) -- check p256Supported().
+ */
+export interface CryptographyController {
+  /** SHA-256 digest (32 bytes). */
+  sha256(data: Uint8Array): Uint8Array
+  /** HMAC-SHA-256 (32 bytes). */
+  hmacSha256(key: Uint8Array, data: Uint8Array): Uint8Array
+  /** HKDF-SHA-256 (RFC 5869), `length` bytes (at most 8160). */
+  hkdfSha256(keyMaterial: Uint8Array, salt: Uint8Array, info: Uint8Array, length: number): Uint8Array
+  /** AES-128/192/256 in counter mode with a 16-byte big-endian counter block. Encrypting and decrypting are the same call; empty on a bad key or counter. */
+  aesCtr(key: Uint8Array, counter: Uint8Array, data: Uint8Array): Uint8Array
+  /** Cryptographically secure random bytes. */
+  randomBytes(length: number): Uint8Array
+  /** A new P-256 key pair: the 65-byte uncompressed public key (0x04 || X || Y) followed by the 32-byte private scalar, 97 bytes in all. Send the first 65 to the peer. Empty where P-256 is unsupported. */
+  p256GenerateKey(): Uint8Array
+  /** ECDH: the 32-byte shared secret for our 97-byte key and the peer's 65-byte public key. */
+  p256SharedSecret(privateKey: Uint8Array, peerPublicKey: Uint8Array): Uint8Array
+  p256Supported(): boolean
+}
+
+export declare const Cryptography: CryptographyController
+
+/**
+ * Opus decoding: 48 kHz Opus packets (Bluetooth voice recorders, WebRTC) to
+ * 16-bit PCM. Supported on macOS/iOS; elsewhere supported() is false and
+ * createDecoder() returns 0.
+ */
+export interface OpusController {
+  supported(): boolean
+  /** A decoder producing PCM at `sampleRate` (8000-48000) with 1 or 2 channels; 0 when unsupported. It keeps its state between decode() calls, so a stream decoded batch by batch has no seams. */
+  createDecoder(sampleRate: number, channels: number): number
+  /** Decodes length-prefixed packets (each a 16-bit little-endian byte count, then the packet) to little-endian interleaved 16-bit PCM. */
+  decode(decoder: number, packets: Uint8Array): Uint8Array
+  destroyDecoder(decoder: number): void
+}
+
+export declare const Opus: OpusController
+
+/**
+ * Byte-level file access: appends, in-place writes and ranged reads for spools,
+ * resumable downloads and media files. Paths are plain filesystem paths.
+ */
+export interface FilesController {
+  /** The app's own writable directory, created on first use (Application Support/<app> on macOS, /sdcard on boards). */
+  dataDirectory(): string
+  /** mkdir -p. */
+  makeDirectory(path: string): boolean
+  exists(path: string): boolean
+  /** Size in bytes, or -1 when there is no such file. */
+  size(path: string): number
+  /** At most `length` bytes from `offset`. */
+  read(path: string, offset: number, length: number): Uint8Array
+  /** Appends, creating the file when missing. */
+  append(path: string, bytes: Uint8Array): boolean
+  /** Overwrites in place from `offset`, creating the file when missing. */
+  writeAt(path: string, offset: number, bytes: Uint8Array): boolean
+  truncate(path: string, size: number): boolean
+  remove(path: string): boolean
+  rename(from: string, to: string): boolean
+}
+
+export declare const Files: FilesController
+
+/**
+ * Menu bar mode (macOS): install() turns the app into a menu bar extra with an
+ * SF Symbol icon and no Dock icon; the app window becomes a panel that drops
+ * down under the icon. Frames keep running while it is hidden. Elsewhere
+ * supported() is false and the calls do nothing.
+ */
+export interface MenuBarController {
+  supported(): boolean
+  /** `symbol` is an SF Symbol name, e.g. "waveform". */
+  install(symbol: string): boolean
+  setSymbol(symbol: string): void
+  shown(): boolean
+  show(): void
+  hide(): void
+}
+
+export declare const MenuBar: MenuBarController
 
 export interface HapticsController {
   vibrate(durationMs: number, strength?: number): boolean
@@ -2620,6 +2753,8 @@ export interface WebSocketInstance {
   onerror: ((event: WebSocketErrorEvent) => void) | null
   /** @gea-host-no-property-writes */
   send(data: string): void
+  /** Sends a binary frame. */
+  send(data: Uint8Array): void
   close(code?: number, reason?: string): void
 }
 

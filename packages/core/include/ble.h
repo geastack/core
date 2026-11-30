@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 namespace gea::framework::bluetooth {
 
@@ -200,9 +201,75 @@ public:
 	void configPushActivity(int index) const;
 };
 
+// Generic GATT central: this device connects to any BLE peripheral (a voice
+// recorder, a sensor, a heart-rate strap) and talks to its services directly.
+// Separate from the HID/MIDI driver so a platform can offer the central role
+// alone (macOS/iOS via CoreBluetooth). The base class IS the unsupported
+// driver: every capability is a no-op and state() reports "unsupported".
+//
+// Polled from the frame loop like the rest of the BLE surface:
+//  - scan results are kept per peripheral (latest name/RSSI/adverts win);
+//  - one peripheral link at a time; connect() discovers the given services and
+//    all their characteristics, then link() reports "ready";
+//  - notifications queue per characteristic until read() drains them.
+class BluetoothCentralDriver {
+public:
+	virtual ~BluetoothCentralDriver() = default;
+
+	// "on", "off", "unauthorized", "unsupported", "resetting" or "unknown".
+	virtual const char *state() { return "unsupported"; }
+	// Comma-separated service UUIDs to look for; empty scans for everything.
+	virtual void startScan(const char *servicesCsv) { (void)servicesCsv; }
+	virtual void stopScan() {}
+	virtual bool scanning() { return false; }
+	virtual int scanCount() { return 0; }
+	virtual const char *scanIdAt(int index) { (void)index; return ""; }
+	virtual const char *scanNameAt(int index) { (void)index; return ""; }
+	virtual int scanRssiAt(int index) { (void)index; return 0; }
+	// Comma-separated advertised service UUIDs.
+	virtual const char *scanServicesAt(int index) { (void)index; return ""; }
+	// Manufacturer-specific advertising data (company id first, little endian).
+	virtual std::vector<std::uint8_t> scanManufacturerDataAt(int index) { (void)index; return {}; }
+	virtual void clearScan() {}
+
+	virtual void connect(const char *id, const char *servicesCsv) { (void)id; (void)servicesCsv; }
+	// "idle", "connecting", "discovering", "ready" or "closed".
+	virtual const char *link() { return "idle"; }
+	// Why the last link closed, "" while it is up.
+	virtual const char *linkError() { return ""; }
+	virtual void subscribe(const char *service, const char *characteristic) { (void)service; (void)characteristic; }
+	virtual bool subscribed(const char *service, const char *characteristic) { (void)service; (void)characteristic; return false; }
+	// Writes are split into consecutive ATT writes when longer than one fits.
+	virtual bool write(const char *service, const char *characteristic, const std::uint8_t *bytes, int length)
+	{
+		(void)service;
+		(void)characteristic;
+		(void)bytes;
+		(void)length;
+		return false;
+	}
+	// Drains the notifications (and read responses) received since the last call.
+	virtual std::vector<std::uint8_t> read(const char *service, const char *characteristic)
+	{
+		(void)service;
+		(void)characteristic;
+		return {};
+	}
+	// Asks for the characteristic's current value; it arrives through read().
+	virtual void requestRead(const char *service, const char *characteristic) { (void)service; (void)characteristic; }
+	virtual void disconnect() {}
+};
+
+class BluetoothCentralDevice {
+public:
+	static void setDriver(BluetoothCentralDriver *driver);
+	static BluetoothCentralDriver *driver();
+};
+
 class Bluetooth {
 public:
 	BluetoothHidDevice hid() const { return BluetoothHidDevice{}; }
+	BluetoothCentralDriver &central() const { return *BluetoothCentralDevice::driver(); }
 };
 
 inline Bluetooth bluetooth() {

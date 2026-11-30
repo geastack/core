@@ -150,6 +150,7 @@ static CallbackTable detachCallbacks(NativeWebSocketHandle handle) {
 void platform_open(NativeWebSocketHandle, const std::string &, const std::string &, const std::string &);
 std::size_t platform_buffered(NativeWebSocketHandle);
 void platform_send(NativeWebSocketHandle, const std::string &);
+void platform_send_binary(NativeWebSocketHandle, const std::string &);
 void platform_close(NativeWebSocketHandle);
 void platform_destroy(NativeWebSocketHandle);
 void platform_reap();
@@ -158,6 +159,7 @@ void platform_set_producer(NativeWebSocketHandle, TextProducer);
 __attribute__((weak)) void platform_open(NativeWebSocketHandle, const std::string &, const std::string &, const std::string &) {}
 __attribute__((weak)) std::size_t platform_buffered(NativeWebSocketHandle) { return 0; }
 __attribute__((weak)) void platform_send(NativeWebSocketHandle, const std::string &) {}
+__attribute__((weak)) void platform_send_binary(NativeWebSocketHandle, const std::string &) {}
 __attribute__((weak)) void platform_close(NativeWebSocketHandle) {}
 __attribute__((weak)) void platform_destroy(NativeWebSocketHandle) {}
 __attribute__((weak)) void platform_reap() {}
@@ -395,6 +397,10 @@ void WebSocket::send(const std::string &data) const {
   websocket::platform_send(nativeHandle, data);
 }
 
+void WebSocket::send(const std::vector<std::uint8_t> &data) const {
+  websocket::platform_send_binary(nativeHandle, std::string(data.begin(), data.end()));
+}
+
 void WebSocket::close() const {
   websocket::platform_close(nativeHandle);
 }
@@ -487,6 +493,8 @@ struct EspWsState {
   }
   std::mutex mutex;
   std::deque<std::string> outgoing;
+  // Parallel to `outgoing`: true where the entry goes out as a binary frame.
+  std::deque<bool> outgoingBinary;
   TextProducer producer;
   std::size_t bytes = 0;
   std::atomic<bool> closing{false};
@@ -748,11 +756,16 @@ void sendWorker(void *arg) {
     std::string message;
     TextProducer producer;
     bool queued = false;
+    bool binary = false;
     {
       std::lock_guard<std::mutex> lock(state->mutex);
       if (!state->outgoing.empty()) {
         message = std::move(state->outgoing.front());
         state->outgoing.pop_front();
+        if (!state->outgoingBinary.empty()) {
+          binary = state->outgoingBinary.front();
+          state->outgoingBinary.pop_front();
+        }
         queued = true;
       } else {
         producer = state->producer;
@@ -785,8 +798,11 @@ void sendWorker(void *arg) {
 #endif
     // TCP's initial retransmit timeout is 1.5 s. A 1 s application deadline
     // aborted healthy connections before TCP could recover a single lost packet.
-    const auto sent = esp_websocket_client_send_text(state->client, message.data(),
-        static_cast<int>(message.size()), pdMS_TO_TICKS(5000));
+    const auto sent = binary
+        ? esp_websocket_client_send_bin(state->client, message.data(),
+              static_cast<int>(message.size()), pdMS_TO_TICKS(5000))
+        : esp_websocket_client_send_text(state->client, message.data(),
+              static_cast<int>(message.size()), pdMS_TO_TICKS(5000));
     const auto sendMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - sendStarted).count();
 #if CONFIG_FREERTOS_USE_TRACE_FACILITY && CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS && CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER
@@ -958,7 +974,17 @@ void platform_set_producer(NativeWebSocketHandle handle, TextProducer producer) 
     vTaskPrioritySet(it->second->worker, configMAX_PRIORITIES - 2);
 }
 
+static void platformEnqueue(NativeWebSocketHandle handle, const std::string &data, bool binary);
+
 void platform_send(NativeWebSocketHandle handle, const std::string &data) {
+  platformEnqueue(handle, data, false);
+}
+
+void platform_send_binary(NativeWebSocketHandle handle, const std::string &data) {
+  platformEnqueue(handle, data, true);
+}
+
+static void platformEnqueue(NativeWebSocketHandle handle, const std::string &data, bool binary) {
   std::lock_guard platformLock(platformMutex);
   const auto it = espStateTable().find(handle);
   if (it == espStateTable().end() || it->second->closing.load()) return;
@@ -970,6 +996,7 @@ void platform_send(NativeWebSocketHandle handle, const std::string &data) {
     return;
   }
   state.outgoing.push_back(data);
+  state.outgoingBinary.push_back(binary);
   state.bytes += data.size();
 }
 

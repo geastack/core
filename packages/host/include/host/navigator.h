@@ -2,6 +2,9 @@
 #pragma once
 
 #include "backends.h"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 #include <string>
 
@@ -309,6 +312,52 @@ public:
   }
 };
 
+class BluetoothCentral {
+public:
+  // Generic GATT central role -- see BluetoothCentral in the TS API
+  // (index.d.ts) and BluetoothCentralDriver in ble.h.
+  std::string state() const { return gea::framework::bluetooth::CentralBackend::state(); }
+  void startScan() const { gea::framework::bluetooth::CentralBackend::startScan(std::string()); }
+  void startScan(const std::string &services) const {
+    gea::framework::bluetooth::CentralBackend::startScan(services);
+  }
+  void stopScan() const { gea::framework::bluetooth::CentralBackend::stopScan(); }
+  bool scanning() const { return gea::framework::bluetooth::CentralBackend::scanning(); }
+  double scanCount() const { return gea::framework::bluetooth::CentralBackend::scanCount(); }
+  std::string scanIdAt(double index) const { return gea::framework::bluetooth::CentralBackend::scanIdAt(index); }
+  std::string scanNameAt(double index) const { return gea::framework::bluetooth::CentralBackend::scanNameAt(index); }
+  double scanRssiAt(double index) const { return gea::framework::bluetooth::CentralBackend::scanRssiAt(index); }
+  std::string scanServicesAt(double index) const {
+    return gea::framework::bluetooth::CentralBackend::scanServicesAt(index);
+  }
+  std::vector<std::uint8_t> scanManufacturerDataAt(double index) const {
+    return gea::framework::bluetooth::CentralBackend::scanManufacturerDataAt(index);
+  }
+  void clearScan() const { gea::framework::bluetooth::CentralBackend::clearScan(); }
+  void connect(const std::string &id, const std::string &services) const {
+    gea::framework::bluetooth::CentralBackend::connect(id, services);
+  }
+  std::string link() const { return gea::framework::bluetooth::CentralBackend::link(); }
+  std::string linkError() const { return gea::framework::bluetooth::CentralBackend::linkError(); }
+  void subscribe(const std::string &service, const std::string &characteristic) const {
+    gea::framework::bluetooth::CentralBackend::subscribe(service, characteristic);
+  }
+  bool subscribed(const std::string &service, const std::string &characteristic) const {
+    return gea::framework::bluetooth::CentralBackend::subscribed(service, characteristic);
+  }
+  bool write(const std::string &service, const std::string &characteristic,
+             const std::vector<std::uint8_t> &bytes) const {
+    return gea::framework::bluetooth::CentralBackend::write(service, characteristic, bytes);
+  }
+  std::vector<std::uint8_t> read(const std::string &service, const std::string &characteristic) const {
+    return gea::framework::bluetooth::CentralBackend::read(service, characteristic);
+  }
+  void requestRead(const std::string &service, const std::string &characteristic) const {
+    gea::framework::bluetooth::CentralBackend::requestRead(service, characteristic);
+  }
+  void disconnect() const { gea::framework::bluetooth::CentralBackend::disconnect(); }
+};
+
 class Bluetooth {
 public:
   BluetoothKeyboard keyboard;
@@ -317,6 +366,7 @@ public:
   BluetoothHidHost hidHost;
   BluetoothConnections connections;
   BluetoothConfig config;
+  BluetoothCentral central;
 
   const Bluetooth &operator()() const { return *this; }
   bool enabled() const {
@@ -424,7 +474,23 @@ class Navigator {
 public:
   const char *userAgent = "gea-embedded";
   const char *language = "en-US";
-  const char *platform = "embedded";
+  // The host this build runs on: "macos", "ios", "web", "windows", "linux" or
+  // "embedded" (a board). Lets one app adapt where a feature only exists on
+  // some hosts (a menu bar, a Bluetooth central).
+  const char *platform =
+#if defined(__EMSCRIPTEN__)
+      "web";
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+      "ios";
+#elif defined(__APPLE__)
+      "macos";
+#elif defined(_WIN32)
+      "windows";
+#elif defined(__linux__) && !defined(ESP_PLATFORM) && !defined(GEA_GEAOS)
+      "linux";
+#else
+      "embedded";
+#endif
   bool onLine = true;
   WiFi wifi;
   Bluetooth bluetooth;

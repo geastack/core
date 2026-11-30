@@ -27,13 +27,15 @@ assert.equal(count(manifest.cxxSources(env), curl), 0, 'unrelated framework/brow
 assert.equal(count(manifest.cxxSources({ ...env, GEA_DESKTOP_WEBSOCKET_CURL: '1' }), curl), 1,
   'native Linux source selection must link the real curl provider exactly once')
 assert.equal(typeof manifest.objcxxSources, 'function', 'Apple has a shared framework provider manifest')
-assert.deepEqual(manifest.objcxxSources(env), [nativeApple])
+const appleSources = [nativeApple, ...['bluetooth_central_apple', 'crypto_apple', 'opus_apple', 'files_apple', 'menu_bar_apple']
+  .map((name) => `${env.GEA_HOST_DIR}/host/${name}.mm`)]
+assert.deepEqual(manifest.objcxxSources(env), appleSources)
 assert.ok(existsSync(nativeApple) && existsSync(curl))
 const shell = (body, extra = {}) => execFileSync('bash', ['-c', body], {
   encoding: 'utf8', timeout: 15000, env: { ...env, ...extra }
 }).trim().split('\n').filter(Boolean)
 const setup = '. "$GEA_CORE/gea_sources.sh"\n'
-assert.deepEqual(shell(setup + 'gea_fw_objcxx_sources'), [nativeApple], 'real shell consumer emits Apple source')
+assert.deepEqual(shell(setup + 'gea_fw_objcxx_sources'), appleSources, 'real shell consumer emits Apple sources')
 assert.equal(count(shell(setup + 'GEA_DESKTOP_WEBSOCKET_CURL=1 gea_fw_cxx_sources'), curl), 1)
 // Execute the actual target array-selection blocks, not an authored stand-in.
 if (!existsSync(resolve(apple, 'targets/macos/build-macos.sh'))) {

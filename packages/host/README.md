@@ -25,6 +25,18 @@ the `@geastack/core` WebSocket constructor (since host 0.1.16 and core 0.1.41).
 Headers are applied to both the ESP-IDF WebSocket client and its owned
 transport, so bearer authentication works on the actual HTTP upgrade request.
 Connections opened with only a URL and subprotocol keep their defaults.
+Every native transport (ESP-IDF, libcurl, NSURLSession) sends a `Uint8Array`
+as a binary frame.
+
+Apple builds also compile the Objective-C++ backends listed by the source
+manifest's `objcxxSources()`: the CoreBluetooth GATT central
+(`host/bluetooth_central_apple.mm`), Security.framework P-256
+(`host/crypto_apple.mm`), the AudioToolbox Opus decoder (`host/opus_apple.mm`),
+the app data directory (`host/files_apple.mm`) and macOS menu bar mode
+(`host/menu_bar_apple.mm`). Each links its system framework through a Mach-O
+linker option, so targets need no framework list. Other hosts fall back to the
+weak defaults in `host/crypto.cpp`, `host/opus.cpp`, `host/files.cpp` and
+`host/menu_bar.cpp`.
 
 ## License
 

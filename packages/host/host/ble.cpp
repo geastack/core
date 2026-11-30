@@ -236,4 +236,48 @@ void HidBackend::configPushActivity(double index) {
   bluetooth().hid().configPushActivity(HidValue::from(index));
 }
 
+// Generic GATT central (navigator.bluetooth.central).
+namespace {
+std::string text(const char *value) { return value ? value : ""; }
+}  // namespace
+
+std::string CentralBackend::state() { return text(bluetooth().central().state()); }
+void CentralBackend::startScan(const std::string &services) { bluetooth().central().startScan(services.c_str()); }
+void CentralBackend::stopScan() { bluetooth().central().stopScan(); }
+bool CentralBackend::scanning() { return bluetooth().central().scanning(); }
+double CentralBackend::scanCount() { return bluetooth().central().scanCount(); }
+std::string CentralBackend::scanIdAt(double index) { return text(bluetooth().central().scanIdAt(HidValue::from(index))); }
+std::string CentralBackend::scanNameAt(double index) { return text(bluetooth().central().scanNameAt(HidValue::from(index))); }
+double CentralBackend::scanRssiAt(double index) { return bluetooth().central().scanRssiAt(HidValue::from(index)); }
+std::string CentralBackend::scanServicesAt(double index) {
+  return text(bluetooth().central().scanServicesAt(HidValue::from(index)));
+}
+std::vector<std::uint8_t> CentralBackend::scanManufacturerDataAt(double index) {
+  return bluetooth().central().scanManufacturerDataAt(HidValue::from(index));
+}
+void CentralBackend::clearScan() { bluetooth().central().clearScan(); }
+void CentralBackend::connect(const std::string &id, const std::string &services) {
+  bluetooth().central().connect(id.c_str(), services.c_str());
+}
+std::string CentralBackend::link() { return text(bluetooth().central().link()); }
+std::string CentralBackend::linkError() { return text(bluetooth().central().linkError()); }
+void CentralBackend::subscribe(const std::string &service, const std::string &characteristic) {
+  bluetooth().central().subscribe(service.c_str(), characteristic.c_str());
+}
+bool CentralBackend::subscribed(const std::string &service, const std::string &characteristic) {
+  return bluetooth().central().subscribed(service.c_str(), characteristic.c_str());
+}
+bool CentralBackend::write(const std::string &service, const std::string &characteristic,
+                           const std::vector<std::uint8_t> &bytes) {
+  return bluetooth().central().write(service.c_str(), characteristic.c_str(), bytes.data(),
+                                     static_cast<int>(bytes.size()));
+}
+std::vector<std::uint8_t> CentralBackend::read(const std::string &service, const std::string &characteristic) {
+  return bluetooth().central().read(service.c_str(), characteristic.c_str());
+}
+void CentralBackend::requestRead(const std::string &service, const std::string &characteristic) {
+  bluetooth().central().requestRead(service.c_str(), characteristic.c_str());
+}
+void CentralBackend::disconnect() { bluetooth().central().disconnect(); }
+
 }  // namespace gea::framework::bluetooth

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <string>
 #include <string_view>
 #include <limits>
@@ -329,8 +330,13 @@ int convertRgbaToNative(const std::uint8_t *rgba, pixel::native_t *out, std::uin
 
 ImageStore &ImageStore::instance()
 {
-	GEA_EXT_BSS static ImageStore store;
-	return store;
+	// Constructed in place and never destroyed: a program's globals can still
+	// hold images when exit() runs the static destructors (a canvas app's
+	// ImageData565 slots dispose themselves then), and a destroyed store would
+	// lock a destroyed mutex -- std::system_error, terminate.
+	GEA_EXT_BSS alignas(ImageStore) static unsigned char storage[sizeof(ImageStore)];
+	static ImageStore *store = new (storage) ImageStore();
+	return *store;
 }
 
 ImageSlot *ImageStore::slot(int id)
@@ -1128,6 +1134,7 @@ void ImageStore::releaseIdleDecodes()
 		if (bytes < GEA_IMAGE_IDLE_DECODE_RELEASE_BYTES) continue;
 		ImageMemory::release(image.pixels);
 		ImageMemory::release(image.alpha);
+		releaseScaledVariants(image);
 		image.pixels = nullptr;
 		image.alpha = nullptr;
 		image.ownsPixels = false;
@@ -1255,6 +1262,7 @@ bool ImageStore::rotate90(int id)
 	}
 	std::memcpy(image->pixels, scratch, static_cast<std::size_t>(w) * h * sizeof(pixel::native_t));
 	ImageMemory::release(scratch);
+	releaseScaledVariants(*image);
 	return true;
 }
 
@@ -1279,9 +1287,171 @@ int ImageStore::idForPixels(const pixel::native_t *pixels) const
 {
 	if (!pixels) return -1;
 	ImageStoreLock lock(slotMutex_);
-	for (int id = 0; id < kImageMax; ++id)
-		if (used_[id] && images_[id].pixels == pixels) return id;
+	for (int id = 0; id < kImageMax; ++id) {
+		if (!used_[id]) continue;
+		const ImageSlot &image = images_[id];
+		if (image.pixels == pixels) return id;
+		for (const ImageScaledVariant &variant : image.scaled)
+			if (variant.pixels == pixels) return id;
+	}
 	return -1;
+}
+
+#ifndef GEA_IMAGE_SCALED_VARIANT_MAX_BYTES
+#define GEA_IMAGE_SCALED_VARIANT_MAX_BYTES (1024 * 1024)
+#endif
+
+void ImageStore::releaseScaledVariants(ImageSlot &image)
+{
+	for (ImageScaledVariant &variant : image.scaled) {
+		ImageMemory::release(variant.pixels);
+		ImageMemory::release(variant.alpha);
+		variant = ImageScaledVariant{};
+	}
+}
+
+namespace {
+
+// Canvas::drawImage's bilinear source mapping, verbatim: the cached variant must
+// hold the pixels that filter would have written.
+void scaledSourceAxis(int dest, int srcSize, int dstSize, int *i0, int *i1, int *frac)
+{
+	const int coord = (((dest * 2 + 1) * srcSize * 256) / (dstSize * 2)) - 128;
+	if (coord <= 0 || srcSize == 1) {
+		*i0 = 0;
+		*i1 = 0;
+		*frac = 0;
+		return;
+	}
+	const int last = srcSize - 1;
+	if (coord >= last * 256) {
+		*i0 = last;
+		*i1 = last;
+		*frac = 0;
+		return;
+	}
+	*i0 = coord / 256;
+	*i1 = *i0 + 1;
+	*frac = coord - *i0 * 256;
+}
+
+// The filter of Canvas::drawImage (scaled), writing into a w x h buffer instead
+// of the framebuffer. `dstAlpha` is null for an opaque source, which the canvas
+// also always writes opaque.
+void resampleBilinear(const pixel::native_t *src, const std::uint8_t *alpha, int srcW, int srcH,
+                      pixel::native_t *dst, std::uint8_t *dstAlpha, int w, int h)
+{
+	for (int y = 0; y < h; y++) {
+		int sy0 = 0, sy1 = 0, fy = 0;
+		scaledSourceAxis(y, srcH, h, &sy0, &sy1, &fy);
+		const int wy0 = 256 - fy;
+		const int wy1 = fy;
+		for (int x = 0; x < w; x++) {
+			int sx0 = 0, sx1 = 0, fx = 0;
+			scaledSourceAxis(x, srcW, w, &sx0, &sx1, &fx);
+			const int wx0 = 256 - fx;
+			const int wx1 = fx;
+			const std::size_t out = static_cast<std::size_t>(y) * w + x;
+#if GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565
+			if (!alpha) {
+				unsigned rSum = 0, gSum = 0, bSum = 0;
+				auto addOpaque = [&](int sx, int sy, unsigned weight) {
+					if (!weight) return;
+					int r = 0, g = 0, b = 0, unused = 0;
+					pixel::unpackNative8(src[sy * srcW + sx], &r, &g, &b, &unused);
+					rSum += static_cast<unsigned>(r) * weight;
+					gSum += static_cast<unsigned>(g) * weight;
+					bSum += static_cast<unsigned>(b) * weight;
+				};
+				addOpaque(sx0, sy0, wx0 * wy0);
+				addOpaque(sx1, sy0, wx1 * wy0);
+				addOpaque(sx0, sy1, wx0 * wy1);
+				addOpaque(sx1, sy1, wx1 * wy1);
+				dst[out] = pixel::packNative8((rSum + 32768) >> 16, (gSum + 32768) >> 16, (bSum + 32768) >> 16, 255);
+				continue;
+			}
+#endif
+			float rSum = 0.0f, gSum = 0.0f, bSum = 0.0f, alphaSum = 0.0f;
+			auto addSample = [&](int sx, int sy, int weight) {
+				if (weight <= 0) return;
+				const int index = sy * srcW + sx;
+				const int a = alpha ? alpha[index] : 255;
+				if (a <= 0) return;
+				int r = 0, g = 0, b = 0, sa = 0;
+				pixel::unpackNative8(src[index], &r, &g, &b, &sa);
+				const float aw = static_cast<float>(a * weight);
+				rSum += static_cast<float>(r) * aw;
+				gSum += static_cast<float>(g) * aw;
+				bSum += static_cast<float>(b) * aw;
+				alphaSum += aw;
+			};
+			addSample(sx0, sy0, wx0 * wy0);
+			addSample(sx1, sy0, wx1 * wy0);
+			addSample(sx0, sy1, wx0 * wy1);
+			addSample(sx1, sy1, wx1 * wy1);
+			if (alphaSum <= 0.0f) {
+				dst[out] = 0;
+				if (dstAlpha) dstAlpha[out] = 0;
+				continue;
+			}
+			const float invAlpha = 1.0f / alphaSum;
+			const int outA = static_cast<int>(alphaSum * (1.0f / 65536.0f) + 0.5f);
+			dst[out] = pixel::packNative8(static_cast<int>(rSum * invAlpha + 0.5f), static_cast<int>(gSum * invAlpha + 0.5f),
+			                              static_cast<int>(bSum * invAlpha + 0.5f), 255);
+			if (dstAlpha) dstAlpha[out] = static_cast<std::uint8_t>(outA >= 255 ? 255 : outA);
+		}
+	}
+}
+
+}  // namespace
+
+bool ImageStore::scaledPixels(int id, int w, int h, const pixel::native_t **pixels, const std::uint8_t **alpha)
+{
+	if (!pixels || !alpha || w <= 0 || h <= 0) return false;
+	const pixel::native_t *base = currentPixels(id);
+	const std::uint8_t *baseAlpha = currentAlpha(id);
+	ImageStoreLock lock(slotMutex_);
+	ImageSlot *image = slot(id);
+	if (!image || !base || image->pixels != base) return false;
+	if (image->frameCount > 1 || image->mutablePixels) return false;
+	const int srcW = image->width;
+	const int srcH = image->height;
+	// Minifying draws take the canvas's nearest path, already a plain indexed copy.
+	if (srcW <= 0 || srcH <= 0 || (w <= srcW && h <= srcH)) return false;
+	const std::size_t count = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+	if (count * sizeof(pixel::native_t) > GEA_IMAGE_SCALED_VARIANT_MAX_BYTES) return false;
+	for (const ImageScaledVariant &variant : image->scaled) {
+		if (variant.pixels && variant.width == w && variant.height == h) {
+			*pixels = variant.pixels;
+			*alpha = variant.alpha;
+			return true;
+		}
+	}
+	ImageScaledVariant *vacant = nullptr;
+	for (ImageScaledVariant &variant : image->scaled)
+		if (!variant.pixels) {
+			vacant = &variant;
+			break;
+		}
+	if (!vacant) return false;
+	pixel::native_t *dst = ImageMemory::allocate<pixel::native_t>(count);
+	if (!dst) return false;
+	std::uint8_t *dstAlpha = nullptr;
+	if (baseAlpha) {
+		dstAlpha = ImageMemory::allocate<std::uint8_t>(count);
+		if (!dstAlpha) {
+			ImageMemory::release(dst);
+			return false;
+		}
+	}
+	resampleBilinear(base, baseAlpha, srcW, srcH, dst, dstAlpha, w, h);
+	vacant->width = w;
+	vacant->height = h;
+	vacant->pixels = dst;
+	vacant->alpha = dstAlpha;
+	*pixels = dst;
+	*alpha = dstAlpha;
+	return true;
 }
 
 void ImageStore::dispose(int id)
@@ -1304,6 +1474,7 @@ void ImageStore::disposeLocked(int id)
 	ImageMemory::release(image->gifData);
 	if (image->ownsPixels) ImageMemory::release(image->pixels);
 	ImageMemory::release(image->alpha);
+	releaseScaledVariants(*image);
 	*image = ImageSlot{};
 	used_[id] = false;
 	references_[id] = 0;

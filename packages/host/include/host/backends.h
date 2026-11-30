@@ -341,6 +341,31 @@ public:
   static void configPushActivity(double index);
 };
 
+class CentralBackend {
+public:
+  static std::string state();
+  static void startScan(const std::string &services);
+  static void stopScan();
+  static bool scanning();
+  static double scanCount();
+  static std::string scanIdAt(double index);
+  static std::string scanNameAt(double index);
+  static double scanRssiAt(double index);
+  static std::string scanServicesAt(double index);
+  static std::vector<std::uint8_t> scanManufacturerDataAt(double index);
+  static void clearScan();
+  static void connect(const std::string &id, const std::string &services);
+  static std::string link();
+  static std::string linkError();
+  static void subscribe(const std::string &service, const std::string &characteristic);
+  static bool subscribed(const std::string &service, const std::string &characteristic);
+  static bool write(const std::string &service, const std::string &characteristic,
+                    const std::vector<std::uint8_t> &bytes);
+  static std::vector<std::uint8_t> read(const std::string &service, const std::string &characteristic);
+  static void requestRead(const std::string &service, const std::string &characteristic);
+  static void disconnect();
+};
+
 } // namespace gea::framework::bluetooth
 
 namespace gea::framework::audio {

@@ -97,6 +97,33 @@ std::string HidBackend::configPairCode() { return ""; }
 void HidBackend::configDismissPairing() {}
 void HidBackend::configPushActivity(double /*index*/) {}
 
+
+// Generic GATT central: no adapter, so the radio reports itself unsupported.
+std::string CentralBackend::state() { return "unsupported"; }
+void CentralBackend::startScan(const std::string & /*services*/) {}
+void CentralBackend::stopScan() {}
+bool CentralBackend::scanning() { return false; }
+double CentralBackend::scanCount() { return 0.0; }
+std::string CentralBackend::scanIdAt(double /*index*/) { return {}; }
+std::string CentralBackend::scanNameAt(double /*index*/) { return {}; }
+double CentralBackend::scanRssiAt(double /*index*/) { return 0.0; }
+std::string CentralBackend::scanServicesAt(double /*index*/) { return {}; }
+std::vector<std::uint8_t> CentralBackend::scanManufacturerDataAt(double /*index*/) { return {}; }
+void CentralBackend::clearScan() {}
+void CentralBackend::connect(const std::string & /*id*/, const std::string & /*services*/) {}
+std::string CentralBackend::link() { return "idle"; }
+std::string CentralBackend::linkError() { return {}; }
+void CentralBackend::subscribe(const std::string & /*service*/, const std::string & /*characteristic*/) {}
+bool CentralBackend::subscribed(const std::string & /*service*/, const std::string & /*characteristic*/) { return false; }
+bool CentralBackend::write(const std::string & /*service*/, const std::string & /*characteristic*/,
+                           const std::vector<std::uint8_t> & /*bytes*/) {
+  return false;
+}
+std::vector<std::uint8_t> CentralBackend::read(const std::string & /*service*/, const std::string & /*characteristic*/) {
+  return {};
+}
+void CentralBackend::requestRead(const std::string & /*service*/, const std::string & /*characteristic*/) {}
+void CentralBackend::disconnect() {}
 }  // namespace gea::framework::bluetooth
 
 namespace gea::framework::network {
