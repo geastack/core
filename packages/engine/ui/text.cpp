@@ -1485,7 +1485,8 @@ private:
 	__attribute__((noinline)) static void drawRasterizedEllipsis(const char *line, int bytes, int x, int lineBoxY, int budget, int align,
 	                                                             const BlockEllipsis &ellipsis, gea::framework::graphics::pixel::native_t color, int fontId, int fontSize,
 	                                                             const gea::framework::graphics::RasterizedFont &font,
-	                                                             const TextCoverageSink *coverageSink, int fontWeight = 400, int fontStretch = 1000)
+	                                                             const TextCoverageSink *coverageSink, int fontWeight = 400, int fontStretch = 1000,
+	                                                             int lineBoxOffset = 0)
 	{
 		const auto advanceOf = [&font](int cp) {
 			gea::framework::graphics::Glyph glyph{};
@@ -1514,9 +1515,11 @@ private:
 		if (coverageSink) rasterizedGlyphRun(buf, lineX, lineBoxY, fontId, fontSize, *coverageSink, fontWeight, fontStretch);
 		else drawStyledTextFontFamily(buf, lineX, lineBoxY, color, fontId, fontSize, fontWeight, fontStretch);
 		if (!apart) return;
-		// On the run's baseline.
+		// On the run's baseline. An ellipsis that took the whole line sits
+		// alone in it, on the root box's line (layout shortened it:
+		// ellipsisEmptiedLineDrop), from the line's top.
 		const int ex = lineX + kept + inset;
-		const int ey = lineBoxY + font.ascender() - ellipsisFont.ascender();
+		const int ey = kept == 0 ? lineBoxY - lineBoxOffset : lineBoxY + font.ascender() - ellipsisFont.ascender();
 		if (coverageSink) rasterizedGlyphRun(text, ex, ey, own.fontId, own.fontSize, *coverageSink);
 		else gea::platform::display::Display::drawTextFontFamily(text, ex, ey, own.color, own.fontId, own.fontSize);
 	}
@@ -1584,7 +1587,7 @@ private:
 					if (penY + lineBoxOffset + glyphHeight - 1 >= clipY0)
 						drawRasterizedEllipsis(lineStart, entry.renderBytes[li], lineOriginX_(li), penY + lineBoxOffset,
 						                       ellipsis.width - (li == 0 ? firstLineIndent : 0), textAlign, ellipsis,
-						                       color, fontId, fontSize, font, coverageSink, fontWeight, fontStretch);
+						                       color, fontId, fontSize, font, coverageSink, fontWeight, fontStretch, lineBoxOffset);
 					return;
 				}
 				if (li == lineBudget - 1 && li < entry.lineCount - 1) {
@@ -1643,7 +1646,7 @@ private:
 				if (lineBoxY + glyphHeight - 1 >= clipY0)
 					drawRasterizedEllipsis(lineStart, line.renderBytes, lineOriginX_(lineIndex), lineBoxY,
 					                       ellipsis.width - (lineIndex == 0 ? firstLineIndent : 0), textAlign, ellipsis,
-					                       color, fontId, fontSize, font, coverageSink, fontWeight, fontStretch);
+					                       color, fontId, fontSize, font, coverageSink, fontWeight, fontStretch, lineBoxOffset);
 				return;
 			}
 			if (lineBoxY + glyphHeight - 1 + markBelow >= clipY0) {
@@ -2286,6 +2289,36 @@ InlineFlowMeasure TextRenderer::measureInlineFlow(const Node &node, int firstAva
 	out.lineCount = lineIndex;
 	out.lineAdvance = advance.lineAdvance;
 	return out;
+}
+
+int TextRenderer::lineFirstWordWidth(const Node &node, int lineIndex, int firstLineWidth, int contentWidth)
+{
+	if (node.computedStyle().white_space == 1 || lineIndex < 0) return -1;
+	const GlyphAdvanceSource advance = advanceSourceForNode(node);
+	if (!advance.valid) return -1;
+	std::string transformed;
+	const char *text = textForNode(node, transformed);
+	if (!text || !text[0]) return -1;
+	const bool noSoftWrap = node.computedStyle().white_space == 2;
+	const char *p = text;
+	for (int line = 0; *p; ++line) {
+		const int budget = line == 0 ? firstLineWidth : contentWidth;
+		const WrappedLine wrapped = nextWrappedLine(p, noSoftWrap ? 32767 : std::max(1, budget), advance);
+		if (wrapped.consumedBytes <= 0) break;
+		if (line == lineIndex) {
+			const char *q = p, *end = p + wrapped.renderBytes;
+			while (q < end && isWrappingSpace(static_cast<unsigned char>(*q))) ++q;
+			int width = 0;
+			while (q < end) {
+				const int cp = nextUtf8Codepoint(q);
+				if (isWrappingSpace(cp)) break;
+				width += advance(cp, q < end ? followingTextCodepoint(q) : 0);
+			}
+			return width;
+		}
+		p += wrapped.consumedBytes;
+	}
+	return -1;
 }
 
 int TextRenderer::firstUnbreakableWidth(const Node &node)

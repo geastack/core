@@ -345,6 +345,8 @@ void rootScrollImageHoldTick();
 				// A background image tile: it also clips to bx/by/bw/bh, since
 				// dirty-region replays skip the layer's clip commands.
 				uint8_t boundsClip;
+				// background-blend-mode of a background tile (boundsClip set); 0 is normal.
+				uint8_t blend;
 			} blit;
 			struct
 			{
@@ -353,6 +355,7 @@ void rootScrollImageHoldTick();
 				int16_t sourceWidth, sourceHeight, dx, dy, dw, dh;
 				int16_t tl, tr, br, bl;
 				uint8_t boundsClip; // as blit.boundsClip
+				uint8_t blend;      // as blit.blend
 			} scaledBlit;
 			struct
 			{
@@ -769,6 +772,10 @@ void rootScrollImageHoldTick();
 		// — used by InputRenderer to position the caret at the end of the value.
 		static int measureWidth(const char *text, int fontId, int fontSize, int textTransform = 0);
 		static int firstUnbreakableWidth(const Node &node);
+		// The width of the first word on line `lineIndex` of `node` wrapped as
+		// it is drawn: `firstLineWidth` px on its first line, `contentWidth` on
+		// the others. -1 without such a line.
+		static int lineFirstWordWidth(const Node &node, int lineIndex, int firstLineWidth, int contentWidth);
 		static int minContentWidth(const Node &node, int *pendingWord = nullptr);
 		// The run laid out on one line (no soft wraps): CSS max-content width.
 		static int maxContentWidth(const Node &node);
