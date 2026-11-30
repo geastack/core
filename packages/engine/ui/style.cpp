@@ -17961,7 +17961,24 @@ void applyFirstLineBackground(int node, const ActiveRulePlan &plan)
 #if GEA_CSS_FIRST_LINE
 	NodeRareData *rare = rareDataFor(node);
 	const FirstLineBackground previous = rare ? rare->firstLineBackground : FirstLineBackground{};
-	if (rare) rare->firstLineBackground = FirstLineBackground{};
+	const FirstLineText previousText = rare ? rare->firstLineText : FirstLineText{};
+	if (rare) {
+		rare->firstLineBackground = FirstLineBackground{};
+		rare->firstLineText = FirstLineText{};
+	}
+	// The first line's text styles change its runs' sizes: lay out again.
+	struct TextChange {
+		int node;
+		const FirstLineText &previous;
+		~TextChange()
+		{
+			const NodeRareData *now = rareDataFor(node);
+			if (!(previous == (now ? now->firstLineText : FirstLineText{}))) {
+				Tree::instance().nodes()[node].render.layout_dirty = 1;
+				Tree::instance().markDisplayListDirty();
+			}
+		}
+	} textChange{node, previousText};
 	const Node &target = Tree::instance().node(node);
 	if (LayoutEngine::isCssInlineLevelBox(target)) return;
 	const DenseRuleBucketSpan bucket = activeRulePlanBucketSpan(plan, kActiveFirstLineRule);
@@ -17973,10 +17990,30 @@ void applyFirstLineBackground(int node, const ActiveRulePlan &plan)
 	auto applyRule = [&](int ri, std::uint16_t compiledHandle) {
 		if (ri < 0 || static_cast<std::size_t>(ri) >= rules().size()) return;
 		const CssRule &rule = rules()[static_cast<std::size_t>(ri)];
-		if (rule.declaration != CssDeclarationId::Background &&
-		    rule.declaration != CssDeclarationId::BackgroundColor) return;
 		const CssCompiledValue *compiled = compiledCssValueForHandle(compiledHandle);
 		if (!compiled) return;
+		// Text styles the first line's runs take (layout applies them).
+		FirstLineText &text = rare->firstLineText;
+		if (rule.declaration == CssDeclarationId::Color && compiled->kind == CssCompiledKind::Color) {
+			text.color = static_cast<style_color_t>(compiled->values[1]);
+			text.alpha = static_cast<std::uint8_t>(compiled->values[2]);
+			text.hasColor = true;
+			return;
+		}
+		if (rule.declaration == CssDeclarationId::FontWeight && compiled->kind == CssCompiledKind::Number) {
+			text.fontWeight = static_cast<std::int16_t>(compiled->values[0]);
+			return;
+		}
+		if (rule.declaration == CssDeclarationId::FontSize && compiled->kind == CssCompiledKind::Length) {
+			const CssLengthSpec &length = compiled->lengths[0];
+			const int own = Tree::instance().node(node).computedStyle().font_size;
+			const int size = length.unit == CssLengthUnit::Percent ? static_cast<int>(std::lround(own * length.value / 100.0))
+			                                                       : resolveCompiledLengthForNode(length, node, LengthAxis::None);
+			if (size > 0) text.fontSize = static_cast<std::int16_t>(std::min(size, 32767));
+			return;
+		}
+		if (rule.declaration != CssDeclarationId::Background &&
+		    rule.declaration != CssDeclarationId::BackgroundColor) return;
 		if (compiled->kind == CssCompiledKind::Color) {
 			rare->firstLineBackground.color = static_cast<style_color_t>(compiled->values[1]);
 			rare->firstLineBackground.alpha = static_cast<std::uint8_t>(compiled->values[2]);
