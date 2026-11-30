@@ -101,6 +101,27 @@ struct FirstLineBackground {
 	bool lineValid = false;
 };
 
+// ::first-line text styles of a block (0 / false: not set). fontSize is in
+// px, resolved against the block's own font size.
+struct FirstLineText {
+	style_color_t color = 0;
+	std::uint8_t alpha = 0;
+	bool hasColor = false;
+	std::int16_t fontSize = 0;
+	std::int16_t fontWeight = 0;
+	bool any() const { return hasColor || fontSize > 0 || fontWeight > 0; }
+	bool operator==(const FirstLineText &) const = default;
+};
+
+// A text run laid out on its block's first line in that line's styles keeps
+// the styles its cascade gave it here, to put back before the next layout.
+struct FirstLineSaved {
+	bool active = false;
+	style_color_t color = 0;
+	std::uint8_t alpha = 0;
+	std::int32_t fontSize = 0, fontWeight = 0, lineHeight = 0;
+};
+
 struct FirstLineFragment {
 	std::int16_t x = 0;
 	std::int16_t y = 0;
@@ -281,6 +302,8 @@ struct NodeRareData {
 #if GEA_CSS_FIRST_LINE
 	FirstLineBackground firstLineBackground;
 	FirstLineFragment firstLineFragment;
+	FirstLineText firstLineText;
+	FirstLineSaved firstLineSaved;
 #else
 	inline static constexpr FirstLineBackground firstLineBackground{};
 	inline static constexpr FirstLineFragment firstLineFragment{};
@@ -330,6 +353,8 @@ struct NodeRareData {
 #if GEA_CSS_FIRST_LINE
 	firstLineBackground = FirstLineBackground{};
 	firstLineFragment = FirstLineFragment{};
+	firstLineText = FirstLineText{};
+	firstLineSaved = FirstLineSaved{};
 #endif
 	inlineStaticPosition = InlineStaticPosition{};
 #if GEA_CSS_MULTICOL

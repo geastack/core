@@ -539,6 +539,97 @@ bool clampsLines(const Node &node)
 	       !(LayoutEngine::isCssInlineLevelBox(node) && LayoutEngine::isInlineLevelNode(node));
 }
 
+#if GEA_CSS_FIRST_LINE
+bool flowOpensBlock(const Node *nodes, int parent, int child);
+
+// The block whose ::first-line styles reach the inline flow of `id`: its own,
+// or an ancestor's through inline boxes and first in-flow block children.
+// text: text styles (FirstLineText) rather than a background.
+int firstLineOwner(const Node *nodes, int id, bool text)
+{
+	for (int ancestor = id; ancestor >= 0; ancestor = nodes[ancestor].parent) {
+		const NodeRareData *rare = rareDataFor(ancestor);
+		if (rare && (text ? rare->firstLineText.any() : rare->firstLineBackground.hasColor)) return ancestor;
+		// Inline boxes carry the rule down their descendants. A block child
+		// carries it only when it is the first in-flow formatted child of its
+		// parent; following block siblings start after the owner's first line.
+		if (!LayoutEngine::isCssInlineLevelBox(nodes[ancestor])) {
+			if (isOutOfFlowPosition(nodes[ancestor].computedStyle().position) || nodes[ancestor].computedStyle().float_side) return -1;
+			const int parent = nodes[ancestor].parent;
+			if (parent < 0) return -1;
+			if (nodes[parent].computedStyle().display == kDisplayFlex || isDisplayGrid(nodes[parent].computedStyle())) return -1;
+			if (!flowOpensBlock(nodes, parent, ancestor)) return -1;
+		}
+	}
+	return -1;
+}
+
+// Whether `child` is the first in-flow formatted child of `parent`.
+bool flowOpensBlock(const Node *nodes, int parent, int child)
+{
+	for (int sibling = nodes[parent].first_child; sibling >= 0 && sibling != child; sibling = nodes[sibling].next_sibling)
+		if (!isLayoutExcluded(nodes[sibling]) && !isOutOfFlowPosition(nodes[sibling].computedStyle().position) &&
+		    !nodes[sibling].computedStyle().float_side && !suppressAnonymousWhitespace(nodes, parent, sibling)) return false;
+	return true;
+}
+
+// Lays a text run out in its block's ::first-line text styles; the styles
+// the cascade gave it are kept to put back (restoreFirstLineRun).
+void applyFirstLineRun(Node *nodes, int id, const FirstLineText &text)
+{
+	ComputedStyle &style = nodes[id].mutableStyle();
+	FirstLineSaved &saved = ensureRareData(id).firstLineSaved;
+	if (!saved.active) {
+		saved.active = true;
+		saved.color = style.text_color;
+		saved.alpha = style.text_alpha;
+		saved.fontSize = style.font_size;
+		saved.fontWeight = style.font_weight;
+		saved.lineHeight = style.line_height;
+	}
+	if (text.hasColor) {
+		style.text_color = text.color;
+#if GEA_CSS_TEXT_ALPHA
+		style.text_alpha = text.alpha;
+#endif
+	}
+	if (text.fontSize > 0) {
+		style.font_size = static_cast<decltype(style.font_size)>(text.fontSize);
+#if GEA_CSS_LINE_HEIGHT && GEA_CSS_LINE_HEIGHT_MULTIPLIER
+		// A number line-height follows the font size.
+		if (style.line_height_multiplier >= 0) {
+			float multiplier;
+			std::memcpy(&multiplier, &style.line_height_multiplier, sizeof multiplier);
+			style.line_height = static_cast<decltype(style.line_height)>(std::lround(multiplier * text.fontSize));
+		}
+#endif
+	}
+#if GEA_CSS_FONT_WEIGHT
+	if (text.fontWeight > 0) style.font_weight = text.fontWeight;
+#endif
+}
+
+void restoreFirstLineRun(Node *nodes, int id)
+{
+	NodeRareData *rare = rareDataFor(id);
+	if (!rare || !rare->firstLineSaved.active) return;
+	const FirstLineSaved saved = rare->firstLineSaved;
+	rare->firstLineSaved = FirstLineSaved{};
+	ComputedStyle &style = nodes[id].mutableStyle();
+	style.text_color = saved.color;
+#if GEA_CSS_TEXT_ALPHA
+	style.text_alpha = saved.alpha;
+#endif
+	style.font_size = static_cast<decltype(style.font_size)>(saved.fontSize);
+#if GEA_CSS_FONT_WEIGHT
+	style.font_weight = static_cast<decltype(style.font_weight)>(saved.fontWeight);
+#endif
+#if GEA_CSS_LINE_HEIGHT
+	style.line_height = static_cast<decltype(style.line_height)>(saved.lineHeight);
+#endif
+}
+#endif
+
 // A block the clamp walk descends into: its lines are the clamp container's.
 bool lineClampEnters(const Node *nodes, int parent, int id)
 {
@@ -1430,34 +1521,25 @@ public:
 		widenedRuns_.clear();
 		int firstLineStyleOwner = -1;
 #if GEA_CSS_FIRST_LINE
-		for (int ancestor = parentId; ancestor >= 0; ancestor = nodes[ancestor].parent) {
-			const NodeRareData *rare = rareDataFor(ancestor);
-			if (rare && rare->firstLineBackground.hasColor) {
-				firstLineStyleOwner = ancestor;
-				break;
-			}
-			// Inline boxes carry the rule down their descendants. A block child
-			// carries it only when it is the first in-flow formatted child of its
-			// parent; following block siblings start after the owner's first line.
-			if (!LayoutEngine::isCssInlineLevelBox(nodes[ancestor])) {
-				if (isOutOfFlowPosition(nodes[ancestor].computedStyle().position) || nodes[ancestor].computedStyle().float_side) break;
-				const int parent = nodes[ancestor].parent;
-				if (parent < 0) break;
-				if (nodes[parent].computedStyle().display == kDisplayFlex || isDisplayGrid(nodes[parent].computedStyle())) break;
-				bool firstInFlow = true;
-				for (int sibling = nodes[parent].first_child; sibling >= 0 && sibling != ancestor;
-				     sibling = nodes[sibling].next_sibling) {
-					if (!isLayoutExcluded(nodes[sibling]) &&
-					    !isOutOfFlowPosition(nodes[sibling].computedStyle().position) &&
-					    !nodes[sibling].computedStyle().float_side &&
-					    !suppressAnonymousWhitespace(nodes, parent, sibling)) {
-						firstInFlow = false;
-						break;
-					}
-				}
-				if (!firstInFlow) break;
+		firstLineStyleOwner = firstLineOwner(nodes, parentId, false);
+		// Text items before the first forced break take the owner's
+		// ::first-line text styles while that break ends the first line; a
+		// line that wraps first lays out again in the cascaded styles.
+		for (int k = 0; k < childCount_; ++k) restoreFirstLineRun(nodes, children_[k]);
+		int styledFirstLine = -1;
+		if (const int owner = firstLineStylesRejected_ ? -1 : firstLineOwner(nodes, parentId, true);
+		    owner >= 0 && (!anonymous || flowOpensBlock(nodes, parentId, childCount_ ? children_[0] : -1))) {
+			int lineBreak = -1;
+			for (int k = 0; k < childCount_ && lineBreak < 0; ++k)
+				if (isLineBreak(nodes[children_[k]])) lineBreak = k;
+			if (lineBreak > 0) {
+				for (int k = 0; k < lineBreak; ++k)
+					if (nodes[children_[k]].type == NodeType::Text) applyFirstLineRun(nodes, children_[k], rareDataFor(owner)->firstLineText);
+				styledFirstLine = lineBreak;
 			}
 		}
+		int firstLineEnd = -1;
+		bool firstLineWrapped = false;
 #endif
 		const bool captureFirstLine = firstLineStyleOwner >= 0;
 #if GEA_CSS_FIRST_LINE
@@ -1781,6 +1863,12 @@ public:
 				position.valid = true;
 			}
 			if (i == 0) firstLineHeight = lineCross;
+#if GEA_CSS_FIRST_LINE
+			if (i == 0) {
+				firstLineEnd = j;
+				firstLineWrapped = wrapIdx >= 0;
+			}
+#endif
 			// The one case the flex path's expandCrossSizes is observable here: a
 			// lone line box in a block with a definite height fills it, so
 			// `align-self: center/end` on an inline child has room to work.
@@ -1929,6 +2017,14 @@ public:
 			}
 		}
 
+#if GEA_CSS_FIRST_LINE
+		if (styledFirstLine >= 0 && (firstLineWrapped || firstLineEnd != styledFirstLine + 1)) {
+			firstLineStylesRejected_ = true;
+			const InlineFlowExtent again = layoutInlineFlowAt(autosize, anonymous, breakWidth, balanceItems, forcedBreak);
+			firstLineStylesRejected_ = false;
+			return again;
+		}
+#endif
 		if (childCount_ > 1 && contentW > 0) {
 			int hostWidth = 0, hostHeight = 0;
 			if (gea_host_measure_inline_paragraph(parentId, contentW, &hostWidth, &hostHeight) && hostHeight > 0)
@@ -3413,6 +3509,7 @@ private:
 	struct WidenedRun { int id, natural, extra; };
 	std::vector<WidenedRun> widenedRuns_;
 	int flowLineCount_ = 0;  // line boxes the last layoutInlineFlowAt formed
+	bool firstLineStylesRejected_ = false;
 	int mainGap_ = 0;
 	int crossGap_ = 0;
 	static constexpr int kUnresolvedBasis = INT_MIN;
