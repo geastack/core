@@ -291,6 +291,13 @@
 #define GEA_CSS_TEXT_EMPHASIS 1
 #endif
 
+// -webkit-text-fill-color (Compatibility Standard 5.1): the colour glyphs are
+// filled with, in place of `color`. Off, the property is unknown and
+// ComputedStyle carries no fill fields.
+#ifndef GEA_CSS_TEXT_FILL_COLOR
+#define GEA_CSS_TEXT_FILL_COLOR 1
+#endif
+
 // Table layout (CSS 2.2 section 17): display table and its parts, automatic
 // column widths, border-spacing and border-collapse. Off, the table display
 // values compute to block, ComputedStyle carries no table bit, RareStyle no

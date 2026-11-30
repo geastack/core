@@ -303,7 +303,7 @@ uint8_t imageLayerBlend(const Node &node, int layer, int clip)
 DisplayCommand *appendLinearGradientRectRaw(const Node &node, int x, int y, int w, int h,
                                  style_color_t fromColor, style_color_t midColor, style_color_t toColor,
                                  uint16_t midStop, uint16_t toStop, int16_t angle, uint8_t fromAlpha,
-                                 uint8_t midAlpha, uint8_t toAlpha, uint8_t hasMid, uint8_t blend = 0)
+                                 uint8_t midAlpha, uint8_t toAlpha, uint8_t hasMid, uint8_t blend = 0, uint8_t space = 0)
 {
 	DisplayCommand *cmd = DisplayList::instance().append();
 	if (!cmd) return nullptr;
@@ -331,6 +331,7 @@ DisplayCommand *appendLinearGradientRectRaw(const Node &node, int x, int y, int 
 	cmd->gradient.toAlpha = toAlpha;
 	cmd->gradient.hasMid = hasMid;
 	cmd->gradient.blend = blend;
+	cmd->gradient.space = space;
 #if GEA_GRADIENT_BOUNDS_CLIP
 	cmd->gradient.boundsClip = 0;
 #endif
@@ -354,7 +355,8 @@ DisplayCommand *appendLinearGradientRectRaw(const Node &node, int x, int y, int 
 	                            rstyle(node.computedStyle()).bg_gradient_mid_alpha,
 	                            rstyle(node.computedStyle()).bg_gradient_to_alpha,
 	                            rstyle(node.computedStyle()).bg_gradient_has_mid,
-	                            backgroundLayerBlend(node, rstyle(node.computedStyle()).bg_gradient_layer));
+	                            backgroundLayerBlend(node, rstyle(node.computedStyle()).bg_gradient_layer),
+	                            rstyle(node.computedStyle()).bg_gradient_space);
 }
 
 DisplayCommand *appendRadialGradientRectRaw(const Node &node, int x, int y, int w, int h)
@@ -1922,6 +1924,7 @@ void recordLinearGradientBackground(const Node &node, uint8_t parentAlpha)
 	g.midAlpha = rstyle(node.computedStyle()).bg_gradient_mid_alpha;
 	g.toAlpha = rstyle(node.computedStyle()).bg_gradient_to_alpha;
 	g.hasMid = rstyle(node.computedStyle()).bg_gradient_has_mid ? 1 : 0;
+	g.space = rstyle(node.computedStyle()).bg_gradient_space;
 	g.backfaceHidden = node.computedStyle().backface_hidden ? 1 : 0;
 	// Transformed rectangular borders ride this command as an edge frame (the
 	// span rasterizer paints the first/last edgeWidth px of every span, tracing
@@ -1968,7 +1971,8 @@ DisplayCommand *appendOverlayLinearGradientRectRaw(const Node &node, int x, int 
 	                            rstyle(node.computedStyle()).bg_overlay_gradient_mid_alpha,
 	                            rstyle(node.computedStyle()).bg_overlay_gradient_to_alpha,
 	                            rstyle(node.computedStyle()).bg_overlay_gradient_has_mid,
-	                            backgroundLayerBlend(node, rstyle(node.computedStyle()).bg_overlay_gradient_layer));
+	                            backgroundLayerBlend(node, rstyle(node.computedStyle()).bg_overlay_gradient_layer),
+	                            rstyle(node.computedStyle()).bg_overlay_gradient_space);
 }
 
 void recordOverlayLinearGradientBackground(const Node &node)
@@ -2138,7 +2142,7 @@ bool recordPlacedBackgrounds(const Node &geometry, const Node &source, bool canv
 				    r.bg_overlay_gradient_from_color,r.bg_overlay_gradient_mid_color,r.bg_overlay_gradient_to_color,
 				    r.bg_overlay_gradient_mid_stop,r.bg_overlay_gradient_to_stop,r.bg_overlay_gradient_angle,
 				    r.bg_overlay_gradient_from_alpha,r.bg_overlay_gradient_mid_alpha,r.bg_overlay_gradient_to_alpha,r.bg_overlay_gradient_has_mid,
-				    backgroundLayerBlend(source, layer));
+				    backgroundLayerBlend(source, layer), r.bg_overlay_gradient_space);
 				// Radius belongs to the painting box, never to each repeated image.
 				if (paint) {
 					auto &cmd = *paint;

@@ -816,8 +816,8 @@ bool recordProjectedRasterText(const Node &node, const char *text, uint8_t /*par
 	cmd->projectedText.fontId = node.computedStyle().font_id;
 	cmd->projectedText.fontSize = fontSize;
 	cmd->projectedText.fontWeight=node.computedStyle().font_weight;cmd->projectedText.fontStretch=node.computedStyle().font_stretch;
-	cmd->projectedText.color = node.computedStyle().text_color;
-	cmd->projectedText.alpha = node.computedStyle().text_alpha;
+	cmd->projectedText.color = glyphFillColor(node.computedStyle());
+	cmd->projectedText.alpha = glyphFillAlpha(node.computedStyle());
 	cmd->projectedText.textTransform = node.computedStyle().text_transform;
 	cmd->projectedText.whiteSpace = node.computedStyle().white_space;
 	// Flattened ancestor groups are culled by the recorder for every paint type.
@@ -2902,7 +2902,7 @@ void GEA_TEXT_HOT_SRAM TextRenderer::record(const Node &node, uint8_t parentAlph
 		bw = right - bx;
 	}
 
-	const uint8_t effectiveAlpha = combineAlpha(parentAlpha, n->computedStyle().text_alpha);
+	const uint8_t effectiveAlpha = combineAlpha(parentAlpha, glyphFillAlpha(n->computedStyle()));
 	if (effectiveAlpha != parentAlpha) appendAlphaCommand(effectiveAlpha, bx, by, bw, bh);
 
 	DisplayCommand *cmd = DisplayList::instance().append();
@@ -2918,7 +2918,7 @@ void GEA_TEXT_HOT_SRAM TextRenderer::record(const Node &node, uint8_t parentAlph
 	cmd->text.vertical = 0;
 	cmd->text.x = drawX; cmd->text.y = drawY;
 	cmd->text.maxWidth = drawW;
-	cmd->text.color = n->computedStyle().text_color;
+	cmd->text.color = glyphFillColor(n->computedStyle());
 	cmd->text.scale = textScale;
 	cmd->text.align = static_cast<int8_t>(textAlign);
 	cmd->text.textTransform = n->computedStyle().text_transform;
@@ -2990,7 +2990,7 @@ __attribute__((noinline)) void TextRenderer::recordVertical(const Node &node, ui
 	// Glyphs taller than the line advance reach past the columns.
 	const int pad = 2 + std::max(0, static_cast<int>(style.font_size) - style.line_height);
 	const int bx = x - pad, by = y - pad, bw = w + 2 * pad, bh = h + 2 * pad;
-	const uint8_t alpha = combineAlpha(parentAlpha, style.text_alpha);
+	const uint8_t alpha = combineAlpha(parentAlpha, glyphFillAlpha(style));
 	if (alpha != parentAlpha) appendAlphaCommand(alpha, bx, by, bw, bh);
 	if (DisplayCommand *cmd = DisplayList::instance().append()) {
 		cmd->type = DisplayCommandType::DrawText;
@@ -3005,7 +3005,7 @@ __attribute__((noinline)) void TextRenderer::recordVertical(const Node &node, ui
 		cmd->text.y = static_cast<int16_t>(y + boxInset(style, 0));
 		cmd->text.maxWidth = static_cast<int16_t>(std::max(0, h - boxInsets(style, false)));
 		cmd->text.containerWidth = cmd->text.maxWidth;
-		cmd->text.color = style.text_color;
+		cmd->text.color = glyphFillColor(style);
 		cmd->text.scale = style.font_size > 0 ? static_cast<float>(style.font_size) / kBitmapFontHeight : 1.0f;
 		cmd->text.align = static_cast<int8_t>((node.render.inline_baseline & 2) ? 0 : LayoutEngine::physicalTextAlign(node));
 		cmd->text.textTransform = style.text_transform;
