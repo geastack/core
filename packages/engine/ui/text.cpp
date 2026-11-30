@@ -1148,17 +1148,14 @@ public:
 		const int glyphHeight = std::max(1, static_cast<int>(kBitmapFontHeight * scale + 0.5f));
 		const int row = sink.screenY - y;
 		if (row < 0 || row >= glyphHeight) return;
-		const int srcRow = row * kBitmapFontHeight / glyphHeight;
-		const auto &font = gea::framework::graphics::FontRegistry::bitmap8x16();
 		int penX = x;
 		for (const char *p = text; p && *p;) {
 			const int cp = nextUtf8Codepoint(p);
 			if (cp == '\n') { penX = x; continue; }
-			gea::framework::graphics::Glyph glyph{};
-			font.glyph(cp, &glyph);
-			for (int col = 0; col < glyphWidth; ++col) {
-				const int srcCol = col * kBitmapFontWidth / glyphWidth;
-				sink.add(penX + col, sink.screenY, font.coverage(glyph, srcRow, srcCol));
+			const gea::framework::graphics::DefaultFont::Cell cell(cp, glyphWidth, glyphHeight);
+			if (const std::uint8_t *coverage = cell.rows()) {
+				const std::uint8_t *line = coverage + row * glyphWidth;
+				for (int col = 0; col < glyphWidth; ++col) sink.add(penX + col, sink.screenY, line[col]);
 			}
 			penX += glyphWidth;
 		}

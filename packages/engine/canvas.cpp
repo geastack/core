@@ -2970,8 +2970,6 @@ void Canvas::drawText(const char *text, int x, int y, pixel::native_t color, flo
 			pen_x += glyph_w;
 			continue;
 		}
-		const std::uint8_t *glyph = FontRegistry::bitmap8x16().glyphRows(cp);
-
 		int dy_start = 0, dy_end = glyph_h - 1;
 		int dx_start = 0, dx_end = glyph_w - 1;
 		if (y + dy_start < clip->y0) dy_start = clip->y0 - y;
@@ -2983,47 +2981,12 @@ void Canvas::drawText(const char *text, int x, int y, pixel::native_t color, flo
 		if (y + dy_end >= height_) dy_end = height_ - 1 - y;
 		if (pen_x + dx_end >= width_) dx_end = width_ - 1 - pen_x;
 
-		if (globalAlpha_ == 255) {
-			for (int srow = 0; srow < kBitmapFontHeight; srow++) {
-				std::uint8_t bits = glyph[srow];
-				if (!bits) continue;
-				int by0 = srow * glyph_h / kBitmapFontHeight;
-				int by1 = (srow + 1) * glyph_h / kBitmapFontHeight - 1;
-				if (by0 > dy_end || by1 < dy_start) continue;
-				if (by0 < dy_start) by0 = dy_start;
-				if (by1 > dy_end) by1 = dy_end;
-				for (int scol = 0; scol < kBitmapFontWidth; scol++) {
-					if (!(bits & (0x80 >> scol))) continue;
-					int bx0 = scol * glyph_w / kBitmapFontWidth;
-					int bx1 = (scol + 1) * glyph_w / kBitmapFontWidth - 1;
-					if (bx0 > dx_end || bx1 < dx_start) continue;
-					if (bx0 < dx_start) bx0 = dx_start;
-					if (bx1 > dx_end) bx1 = dx_end;
-					int span = bx1 - bx0 + 1;
-					for (int by = by0; by <= by1; by++) {
-						fillSpanColor(rowToPhysical(y + by), pen_x + bx0, span, color);
-					}
-				}
-			}
-		} else if (globalAlpha_ != 0) {
-			for (int srow = 0; srow < kBitmapFontHeight; srow++) {
-				std::uint8_t bits = glyph[srow];
-				if (!bits) continue;
-				int by0 = srow * glyph_h / kBitmapFontHeight;
-				int by1 = (srow + 1) * glyph_h / kBitmapFontHeight - 1;
-				if (by0 > dy_end || by1 < dy_start) continue;
-				if (by0 < dy_start) by0 = dy_start;
-				if (by1 > dy_end) by1 = dy_end;
-				for (int scol = 0; scol < kBitmapFontWidth; scol++) {
-					if (!(bits & (0x80 >> scol))) continue;
-					int bx0 = scol * glyph_w / kBitmapFontWidth;
-					int bx1 = (scol + 1) * glyph_w / kBitmapFontWidth - 1;
-					if (bx0 > dx_end || bx1 < dx_start) continue;
-					if (bx0 < dx_start) bx0 = dx_start;
-					if (bx1 > dx_end) bx1 = dx_end;
-					for (int by = by0; by <= by1; by++) {
-						fillSpanGlobalAlpha(rowToPhysical(y + by), pen_x + bx0, bx1 - bx0 + 1, color);
-					}
+		if (globalAlpha_ != 0 && dx_start <= dx_end) {
+			const DefaultFont::Cell cell(cp, glyph_w, glyph_h);
+			if (const std::uint8_t *coverage = cell.rows()) {
+				for (int by = dy_start; by <= dy_end; by++) {
+					blendCoverageRow(y + by, pen_x + dx_start, dx_end - dx_start + 1,
+					                 coverage + by * glyph_w + dx_start, color, false);
 				}
 			}
 		}
