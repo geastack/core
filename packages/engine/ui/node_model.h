@@ -1974,11 +1974,20 @@ inline bool isLayoutExcluded(const Node &node)
 
 // Overflow clips the padding edge on each non-visible axis. Open axes span
 // the positive display coordinate range and remain stationary during replay.
+#if GEA_CSS_TABLES
+// The captions' block extent above a table's rows (NodeRareData::tableCaptionBlock).
+int tableCaptionBlock(const Node &node);
+#endif
 inline void overflowClipBounds(const Node &node, int &x, int &y, int &w, int &h)
 {
 	const auto &s = node.computedStyle();
 	const int left = boxInset(s, 3) - s.padding[3], right = boxInset(s, 1) - s.padding[1];
-	const int top = boxInset(s, 0) - s.padding[0], bottom = boxInset(s, 2) - s.padding[2];
+	int top = boxInset(s, 0) - s.padding[0];
+	const int bottom = boxInset(s, 2) - s.padding[2];
+#if GEA_CSS_TABLES
+	// A table clips its grid, not the captions laid out above it in its box.
+	if (tableRole(s) == kTableRoleTable) top += tableCaptionBlock(node);
+#endif
 	x = overflowX(s) ? node.layout.x + left : 0;
 	y = overflowY(s) ? node.layout.y + top : 0;
 	w = overflowX(s) ? std::max(0, node.layout.width - left - right) : 32767;

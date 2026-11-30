@@ -11,6 +11,9 @@
 #endif
 
 #include <algorithm>
+#include <array>
+#include <cstring>
+#include <vector>
 #include <cmath>
 #include <cstdio>
 
@@ -257,16 +260,44 @@ uint8_t backgroundLayerBlend(const Node &node, int layer)
 	if (!r.bg_blend) return 0;
 	const int mode = StyleValues::backgroundBlendMode(node.computedStyle(), layer);
 	if (!mode) return 0;
-	const bool backdrop = (node.computedStyle().has_bg && node.computedStyle().bg_alpha > 0) ||
+	bool backdrop = (node.computedStyle().has_bg && node.computedStyle().bg_alpha > 0) ||
 	    (node.computedStyle().bg_fill == 1 && r.bg_gradient_layer > layer) ||
 	    (r.bg_overlay_gradient && r.bg_overlay_gradient_layer > layer) ||
 	    (r.bg_radial_gradient && r.bg_radial_gradient_layer > layer);
+#if GEA_CSS_BACKGROUND_IMAGES
+	// A lower image layer is a backdrop too.
+	if (!backdrop && r.bg_image_list >= 0) {
+		int count = 0;
+		const auto *images = StyleValues::backgroundImageLayers(node.computedStyle(), count);
+		for (int i = 0; i < count && !backdrop; ++i) backdrop = images[i].layer > layer && images[i].image >= 0;
+	}
+#endif
 	return backdrop ? static_cast<uint8_t>(mode) : 0;
 #else
 	(void)node;
 	(void)layer;
 	return 0;
 #endif
+}
+
+// background-blend-mode of an image layer whose replay blends with the
+// canvas: only where its lower layers (or the colour, which takes the bottom
+// layer's clip) paint all of its own painting area, since past them the canvas
+// holds what is behind the element. The blended replay has no text mask, so a
+// text-clipped layer paints normally.
+uint8_t imageLayerBlend(const Node &node, int layer, int clip)
+{
+	if (clip == 3 || clip == 5) return 0;
+	const uint8_t mode = backgroundLayerBlend(node, layer);
+	if (!mode) return 0;
+	// border-box (0) holds padding-box (1) holds content-box (2), and holds
+	// the border area (4); the border area and text hold only themselves.
+	auto covers = [](int below, int above) { return below == above || (below <= 2 && above <= 2 && below <= above) || (below == 0 && above == 4); };
+	const int count = rstyle(node.computedStyle()).bg_image_layer_count;
+	for (int lower = layer + 1; lower < count; ++lower)
+		if (covers(StyleValues::backgroundClip(node.computedStyle(), lower), clip)) return mode;
+	const bool color = node.computedStyle().has_bg && node.computedStyle().bg_alpha == 255;
+	return color && covers(StyleValues::backgroundClip(node.computedStyle(), count - 1), clip) ? mode : 0;
 }
 
 DisplayCommand *appendLinearGradientRectRaw(const Node &node, int x, int y, int w, int h,
@@ -1211,15 +1242,43 @@ public:
 	// multi-point projection loop turns N points x chain cache-lookups into one
 	// chain gather + pure-FPU application per point.
 	static constexpr int kMaxChainDepth = 64;  // DOM nesting is shallow; far beyond any real tree
+	// A box whose parent does not preserve 3D is flattened into its parent's
+	// plane (CSS Transforms 2, 6.1): its points lose their z before the
+	// parent's transform applies. The chain marks that with a null entry.
+	// Flattening at and above the perspective node stays with applyPerspective,
+	// which projects after the whole chain.
+	static bool flattensIntoParent(int id, int perspectiveNode, bool &abovePerspective)
+	{
+		auto &state = treeState();
+		if (id == perspectiveNode) abovePerspective = true;
+		if (abovePerspective) return false;
+		const int parent = state.nodes[id].parent;
+		if (parent < 0 || parent >= state.nodeCount || parent == perspectiveNode) return false;
+		const Node &p = state.nodes[parent];
+		return !(hasTransformableBox(p) && preserves3D(p.computedStyle()));
+	}
+	static void applyChainEntry(const NodeTransformCache *entry, Point3 &p)
+	{
+		if (entry) applyCachedTransform(*entry, p);
+		else p.z = 0;
+	}
+	static void applyChainEntryPrev(const NodeTransformCache *entry, Point3 &p)
+	{
+		if (entry) applyCachedTransformPrev(*entry, p);
+		else p.z = 0;
+	}
 	static int GEA_VIEW_HOT_SRAM_SECTION("gather_transform_chain") gatherTransformChain(const Node &node, const NodeTransformCache **chain)
 	{
 		auto &state = treeState();
 		int depth = 0;
+		const int perspectiveNode = nearestPerspectiveNode(node, false);
+		bool abovePerspective = false;
 		for (int id = nodeIndex(node); id >= 0 && id < state.nodeCount; id = state.nodes[id].parent) {
-			if (depth >= kMaxChainDepth) return -1;
+			if (depth + 1 >= kMaxChainDepth) return -1;
 			NodeTransformCache *entry = cachedNodeTransform(state.nodes[id]);
 			if (!entry) return -1;
 			chain[depth++] = entry;
+			if (flattensIntoParent(id, perspectiveNode, abovePerspective)) chain[depth++] = nullptr;
 		}
 		return depth;
 	}
@@ -1233,8 +1292,10 @@ public:
 	{
 		auto &state = treeState();
 		int depth = 0;
+		const int perspectiveNode = nearestPerspectiveNode(node, true);
+		bool abovePerspective = false;
 		for (int id = nodeIndex(node); id >= 0 && id < state.nodeCount; id = state.nodes[id].parent) {
-			if (depth >= kMaxChainDepth) return -1;
+			if (depth + 1 >= kMaxChainDepth) return -1;
 			NodeTransformCache *entry = cachedNodeTransform(state.nodes[id]);
 			if (!entry) return -1;
 			if (!entry->prevValid) {
@@ -1242,6 +1303,7 @@ public:
 				entry->prevValid = true;
 			}
 			chain[depth++] = entry;
+			if (flattensIntoParent(id, perspectiveNode, abovePerspective)) chain[depth++] = nullptr;
 		}
 		return depth;
 	}
@@ -1342,9 +1404,9 @@ public:
 			for (int i = 0; i < 4; i++) {
 				for (int k = 0; k < depth; k++) {
 					if (usePrevious)
-						applyCachedTransformPrev(*chain[k], points[i]);
+						applyChainEntryPrev(chain[k], points[i]);
 					else
-						applyCachedTransform(*chain[k], points[i]);
+						applyChainEntry(chain[k], points[i]);
 				}
 				applyPerspective(perspectiveNode, usePrevious, points[i]);
 				xs[i] = (int16_t)std::lroundf(points[i].x);
@@ -1369,8 +1431,11 @@ public:
 		Point3 point{x, y, z};
 		auto &state = treeState();
 		const int perspectiveNode = nearestPerspectiveNode(node, usePrevious);
-		for (int id = nodeIndex(node); id >= 0 && id < state.nodeCount; id = state.nodes[id].parent)
+		bool abovePerspective = false;
+		for (int id = nodeIndex(node); id >= 0 && id < state.nodeCount; id = state.nodes[id].parent) {
 			applyNodeTransform(state.nodes[id], usePrevious, point);
+			if (flattensIntoParent(id, perspectiveNode, abovePerspective)) point.z = 0;
+		}
 		applyPerspective(perspectiveNode, usePrevious, point);
 		*outX = static_cast<int16_t>(std::lroundf(point.x));
 		*outY = static_cast<int16_t>(std::lroundf(point.y));
@@ -1404,7 +1469,7 @@ public:
 	{
 		Point3 p{x, y, z};
 		if (pr.depth >= 0) {
-			for (int k = 0; k < pr.depth; k++) applyCachedTransform(*pr.chain[k], p);
+			for (int k = 0; k < pr.depth; k++) applyChainEntry(pr.chain[k], p);
 		} else {
 			auto &state = treeState();
 			for (int id = nodeIndex(*pr.node); id >= 0 && id < state.nodeCount; id = state.nodes[id].parent)
@@ -1438,9 +1503,9 @@ public:
 			for (int i = 0; i < 5; i++)
 				for (int k = 0; k < depth; k++) {
 					if (usePrevious)
-						applyCachedTransformPrev(*chain[k], points[i]);
+						applyChainEntryPrev(chain[k], points[i]);
 					else
-						applyCachedTransform(*chain[k], points[i]);
+						applyChainEntry(chain[k], points[i]);
 				}
 		} else {
 			auto &state = treeState();
@@ -1703,6 +1768,54 @@ void recordBorderAreaFill(const Node &node, uint8_t parentAlpha)
 // per border side with a width (border-style none and hidden leave none). A
 // radius larger than the border curves the inner edge; the rects stop at the
 // padding box, so the sliver inside that curve stays unpainted.
+// The border area of a box with rounded corners: the ring between its
+// rounded border edge and its rounded padding edge, as runs of rows that
+// share the same spans (at most two per row). Pixel centres decide coverage.
+void borderAreaRingRects(const Node &node, int x, int y, int w, int h, std::vector<std::array<int, 4>> &rects)
+{
+	const auto &s = node.computedStyle();
+	const int bt = computedBorderWidth(s, 0), br = computedBorderWidth(s, 1), bb = computedBorderWidth(s, 2), bl = computedBorderWidth(s, 3);
+	int16_t rx8[4], ry8[4];
+	resolvedBorderRadii8(node, rx8, ry8);
+	double orx[4], ory[4], irx[4], iry[4];
+	const int sideX[4] = {bl, br, br, bl}, sideY[4] = {bt, bt, bb, bb};
+	for (int i = 0; i < 4; ++i) {
+		orx[i] = rx8[i] / 8.0; ory[i] = ry8[i] / 8.0;
+		irx[i] = std::max(0.0, orx[i] - sideX[i]); iry[i] = std::max(0.0, ory[i] - sideY[i]);
+	}
+	// Left and right edges of a rounded rect [x0,x1)x[y0,y1) at row centre cy.
+	auto span = [](double x0, double y0, double x1, double y1, const double *rx, const double *ry, double cy, double &left, double &right) {
+		left = x0; right = x1;
+		auto inset = [](double r, double ryv, double d) { if (r <= 0 || ryv <= 0 || d >= ryv) return 0.0; const double t = (ryv - d) / ryv; return r - r * std::sqrt(std::max(0.0, 1.0 - t * t)); };
+		left = std::max(left, x0 + std::max(inset(rx[0], ry[0], cy - y0), inset(rx[3], ry[3], y1 - cy)));
+		right = std::min(right, x1 - std::max(inset(rx[1], ry[1], cy - y0), inset(rx[2], ry[2], y1 - cy)));
+	};
+	int run[4] = {0, 0, 0, 0}, runTop = y;
+	auto flush = [&](int bottom) {
+		if (bottom <= runTop) return;
+		if (run[1] > run[0]) rects.push_back({run[0], runTop, run[1] - run[0], bottom - runTop});
+		if (run[3] > run[2]) rects.push_back({run[2], runTop, run[3] - run[2], bottom - runTop});
+	};
+	for (int row = y; row < y + h; ++row) {
+		const double cy = row + 0.5;
+		double ol, orr;
+		span(x, y, x + w, y + h, orx, ory, cy, ol, orr);
+		int seg[4] = {static_cast<int>(std::lround(ol)), static_cast<int>(std::lround(orr)), 0, 0};
+		if (cy > y + bt && cy < y + h - bb && w - bl - br > 0) {
+			double il, ir;
+			span(x + bl, y + bt, x + w - br, y + h - bb, irx, iry, cy, il, ir);
+			const int l = static_cast<int>(std::lround(il)), r = static_cast<int>(std::lround(ir));
+			if (r > l) { seg[2] = std::max(r, seg[0]); seg[3] = seg[1]; seg[1] = std::min(l, seg[1]); }
+		}
+		if (row == y || std::memcmp(seg, run, sizeof run) != 0) {
+			flush(row);
+			std::memcpy(run, seg, sizeof run);
+			runTop = row;
+		}
+	}
+	flush(y + h);
+}
+
 int borderAreaRects(const Node &node, int x, int y, int w, int h, int (*rects)[4])
 {
 	const auto &s = node.computedStyle();
@@ -1880,7 +1993,7 @@ struct BackgroundImage {
 // has the image's own size. It clips to its bounds, which the caller sets.
 // corners: the painting area's corner radii when the tile covers it whole,
 // drawn by the rounded scaled blit; null or zero keeps the plain blits.
-DisplayCommand *appendBackgroundImageTile(const BackgroundImage &image, int x, int y, int w, int h, const int16_t *corners)
+DisplayCommand *appendBackgroundImageTile(const BackgroundImage &image, int x, int y, int w, int h, const int16_t *corners, uint8_t blend)
 {
 	DisplayCommand *cmd = DisplayList::instance().append();
 	if (!cmd) return nullptr;
@@ -1896,6 +2009,7 @@ DisplayCommand *appendBackgroundImageTile(const BackgroundImage &image, int x, i
 		cmd->blit.dy = static_cast<int16_t>(y);
 		cmd->blit.sourcePacked = 0;
 		cmd->blit.boundsClip = 1;
+		cmd->blit.blend = blend;
 	} else {
 		cmd->type = DisplayCommandType::BlitImageScaled;
 		cmd->scaledBlit.pixels = image.pixels;
@@ -1911,6 +2025,7 @@ DisplayCommand *appendBackgroundImageTile(const BackgroundImage &image, int x, i
 		cmd->scaledBlit.br = rounded ? corners[2] : 0;
 		cmd->scaledBlit.bl = rounded ? corners[3] : 0;
 		cmd->scaledBlit.boundsClip = 1;
+		cmd->scaledBlit.blend = blend;
 	}
 	return cmd;
 }
@@ -1987,6 +2102,7 @@ bool recordPlacedBackgrounds(const Node &geometry, const Node &source, bool canv
 		// Records the tiles that meet the area (cx, cy, cw, ch) under a clip to it.
 		// A border-area side's linear tiles also clip to their bounds, since the
 		// dirty-region replays skip clip commands. False when the list is full.
+		int blendOverride = -1;
 		const auto paintArea = [&](int cx, int cy, int cw, int ch, [[maybe_unused]] bool boundsClip) {
 			auto *begin = DisplayList::instance().append();
 			if (!begin) return false;
@@ -2012,7 +2128,8 @@ bool recordPlacedBackgrounds(const Node &geometry, const Node &source, bool canv
 				DisplayCommand *paint = nullptr;
 #if GEA_CSS_BACKGROUND_IMAGES
 				if (raster) paint = appendBackgroundImageTile(image, tx, ty, p.width, p.height,
-				    rounded && tx == cx && ty == cy && p.width == cw && p.height == ch ? corners : nullptr);
+				    rounded && tx == cx && ty == cy && p.width == cw && p.height == ch ? corners : nullptr,
+				    blendOverride >= 0 ? static_cast<uint8_t>(blendOverride) : imageLayerBlend(source, layer, clip));
 				else
 #endif
 				if (linear) paint = appendLinearGradientRectRaw(source,tx,ty,p.width,p.height);
@@ -2038,14 +2155,49 @@ bool recordPlacedBackgrounds(const Node &geometry, const Node &source, bool canv
 			if (end) { end->type = DisplayCommandType::PopClip; end->bx = cx; end->by = cy; end->bw = cw; end->bh = ch; end->clip.nodeId = -1; }
 			return true;
 		};
+#if GEA_CSS_BACKGROUND_LAYERS && GEA_CSS_BACKGROUND_IMAGES
+		// A border-box image layer whose lower paint is only the border area
+		// blends there and paints normally inside it (imageLayerBlend).
+		if (raster && clip == 0 && !canvas && !imageLayerBlend(source, layer, clip)) {
+			const uint8_t mode = backgroundLayerBlend(source, layer);
+			bool borderAreaBelow = false;
+			for (int lower = layer + 1; lower < r.bg_image_layer_count; ++lower)
+				borderAreaBelow |= StyleValues::backgroundClip(source.computedStyle(), lower) == 4;
+			if (mode && borderAreaBelow) {
+				const auto &gs = geometry.computedStyle();
+				const int bt = computedBorderWidth(gs, 0), br = computedBorderWidth(gs, 1), bb = computedBorderWidth(gs, 2), bl = computedBorderWidth(gs, 3);
+				blendOverride = 0;
+				if (w - bl - br > 0 && h - bt - bb > 0 && !paintArea(x + bl, y + bt, w - bl - br, h - bt - bb, true)) return true;
+				blendOverride = mode;
+				std::vector<std::array<int, 4>> ring;
+				if (hasAnyRadius(geometry)) borderAreaRingRects(geometry, x, y, w, h, ring);
+				else {
+					int rects[4][4];
+					const int count = borderAreaRects(geometry, x, y, w, h, rects);
+					for (int i = 0; i < count; ++i) ring.push_back({rects[i][0], rects[i][1], rects[i][2], rects[i][3]});
+				}
+				for (const auto &rect : ring)
+					if (!paintArea(rect[0], rect[1], rect[2], rect[3], true)) return true;
+				blendOverride = -1;
+				continue;
+			}
+		}
+#endif
 #if GEA_CSS_BACKGROUND_LAYERS
 		// border-area paints the tiles where the border strokes; border-area
 		// text adds them under the text.
 		if (clip == 4 || clip == 5) {
-			int rects[4][4];
-			const int count = borderAreaRects(geometry, x, y, w, h, rects);
-			for (int i = 0; i < count; ++i)
-				if (!paintArea(rects[i][0], rects[i][1], rects[i][2], rects[i][3], true)) return true;
+			if (hasAnyRadius(geometry)) {
+				std::vector<std::array<int, 4>> ring;
+				borderAreaRingRects(geometry, x, y, w, h, ring);
+				for (const auto &rect : ring)
+					if (!paintArea(rect[0], rect[1], rect[2], rect[3], true)) return true;
+			} else {
+				int rects[4][4];
+				const int count = borderAreaRects(geometry, x, y, w, h, rects);
+				for (int i = 0; i < count; ++i)
+					if (!paintArea(rects[i][0], rects[i][1], rects[i][2], rects[i][3], true)) return true;
+			}
 			if (clip == 4) continue;
 		}
 #endif

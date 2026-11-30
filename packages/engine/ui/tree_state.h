@@ -289,6 +289,12 @@ struct NodeRareData {
 	inline static constexpr MulticolLayout multicol{};
 #endif
 	std::vector<InlinePart> inlineParts;
+#if GEA_CSS_TABLES
+	// A table's captions sit above its rows inside its box; its overflow clip
+	// starts below them (CSS 2.2 17.4: the table wrapper box holds the caption,
+	// the table box clips). Border-box height of the captions with margins.
+	int32_t tableCaptionBlock = 0;
+#endif
 
 	void clear()
 	{
@@ -320,6 +326,9 @@ struct NodeRareData {
 	multicol = MulticolLayout{};
 #endif
 	inlineParts.clear();
+#if GEA_CSS_TABLES
+	tableCaptionBlock = 0;
+#endif
 	}
 };
 

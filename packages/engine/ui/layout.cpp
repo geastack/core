@@ -627,7 +627,10 @@ void walkLineClamp(LineClampWalk &walk, int parent, int originY)
 			if (!inlineWrapper) walk.lastRun = -1;
 			const int kept = walk.kept;
 			if (!inlineWrapper) {
-				const int minHeight = child.computedStyle().min_height > 0 ? contentSizeToBorderSize(child.computedStyle(), child.computedStyle().min_height, false) : 0;
+				// An authored height stays when the clamp point falls inside the
+				// block, like its min-height: the fragment ends at its own bottom.
+				const int minHeight = hasExplicitHeight(child) ? child.layout.height
+				    : child.computedStyle().min_height > 0 ? contentSizeToBorderSize(child.computedStyle(), child.computedStyle().min_height, false) : 0;
 				walk.open.push_back({top, boxInset(child.computedStyle(), 2), minHeight, child.computedStyle().margin[2], child.layout.height, top});
 			}
 			walkLineClamp(walk, id, top);
@@ -662,6 +665,67 @@ void walkLineClamp(LineClampWalk &walk, int parent, int originY)
 		walk.keep(top + child.layout.height, bottomMargin(child.first_child < 0));
 		walk.lastRun = -1;
 		++walk.kept;
+	}
+}
+
+// When the block ellipsis takes the whole last kept line of `run` (the run's
+// first word there does not fit beside it: text.cpp ellipsizedLine), that
+// line holds only the ellipsis, in the root inline box's style: it is no
+// taller than the clamp container's strut. Returns how much shorter it gets.
+int ellipsisEmptiedLineDrop(Node *nodes, int container, int runId)
+{
+	const Node &run = nodes[runId];
+	const ComputedStyle &style = run.computedStyle();
+	const int advance = TextRenderer::measureHeight("X", style.font_id, style.font_size, 0, style.line_height);
+	if (advance <= 0) return 0;
+	const int inner = run.layout.height - boxInsets(style, false);
+	const int lines = run.layout.line_clamp_lines > 0 ? run.layout.line_clamp_lines : std::max(1, (inner + advance - 1) / advance);
+	// The run's text origin and the container's content end, in the
+	// container's coordinates (still parent-relative during layout).
+	int x = boxInset(style, 3);
+	int root = -1;
+	for (int n = runId; n >= 0 && n != container; n = nodes[n].parent) {
+		x += nodes[n].layout.x;
+		if (root < 0 && n != runId && !(LayoutEngine::isCssInlineLevelBox(nodes[n]) && LayoutEngine::isInlineLevelNode(nodes[n]))) root = n;
+	}
+	const Node &box = nodes[container];
+	const int contentWidth = run.layout.width - boxInsets(style, true);
+	const int budget = box.layout.width - boxInset(box.computedStyle(), 1) - x - (lines == 1 ? run.layout.inline_indent : 0);
+	const int word = TextRenderer::lineFirstWordWidth(run, lines - 1, contentWidth - run.layout.inline_indent, contentWidth);
+	const ComputedStyle &rootStyle = nodes[root >= 0 ? root : container].computedStyle();
+	const int reserve = TextRenderer::measureWidth("\xE2\x80\xA6", rootStyle.font_id, rootStyle.font_size);
+	if (word < 0 || word + reserve <= budget) return 0;
+	const auto strut = TextRenderer::inlineFontMetrics(rootStyle);
+	return std::max(0, advance - (strut.strutAscent + strut.strutDescent));
+}
+
+// The block ellipsis is part of the last kept line, so a centred or end-
+// aligned line makes room for it: the line's items move back by the
+// ellipsis width (half of it when centred). Only a line of single-line items
+// directly in the clamp container moves as a whole.
+void alignEllipsisLine(Node *nodes, int container, int runId)
+{
+	const int align = LayoutEngine::physicalTextAlign(nodes[container]);
+	if (align != 1 && align != 2) return;
+	const Node &run = nodes[runId];
+	const ComputedStyle &style = run.computedStyle();
+	const int advance = TextRenderer::measureHeight("X", style.font_id, style.font_size, 0, style.line_height);
+	if (advance <= 0 || run.layout.height - boxInsets(style, false) > advance || run.layout.line_clamp_lines > 1) return;
+	int child = runId, y = 0;
+	while (nodes[child].parent >= 0 && nodes[child].parent != container) child = nodes[child].parent;
+	if (nodes[child].parent != container) return;
+	y = nodes[child].layout.y;
+	const int bottom = y + nodes[child].layout.height;
+	const ComputedStyle &rootStyle = nodes[container].computedStyle();
+	const int reserve = TextRenderer::measureWidth("\xE2\x80\xA6", rootStyle.font_id, rootStyle.font_size);
+	const int shift = align == 2 ? reserve : reserve / 2;
+	if (shift <= 0) return;
+	for (int c = nodes[container].first_child; c >= 0; c = nodes[c].next_sibling) {
+		Node &item = nodes[c];
+		if ((item.layout.line_clamp_hidden & 1) || isDisplayNone(item.computedStyle()) || isOutOfFlowPosition(item.computedStyle().position) ||
+		    item.computedStyle().float_side) continue;
+		if (!(LayoutEngine::isCssInlineLevelBox(item) && LayoutEngine::isInlineLevelNode(item))) continue;
+		if (item.layout.y < bottom && item.layout.y + item.layout.height > y && item.layout.height <= bottom - y) item.layout.x = clampInt16(item.layout.x - shift);
 	}
 }
 
@@ -711,8 +775,11 @@ void applyLineClamp(int id)
 		walk.keptBottom = std::max(walk.keptBottom, top + height);
 	}
 	// The block ellipsis ends the last line before the clamp point.
-	if (walk.clamped && (rstyle(node.computedStyle()).line_clamp_flags & 2) && walk.lastRun >= 0)
+	if (walk.clamped && (rstyle(node.computedStyle()).line_clamp_flags & 2) && walk.lastRun >= 0) {
 		nodes[walk.lastRun].layout.line_clamp_hidden |= 2;
+		walk.keptBottom -= ellipsisEmptiedLineDrop(nodes, id, walk.lastRun);
+		alignEllipsisLine(nodes, id, walk.lastRun);
+	}
 	if (!walk.clamped || hasExplicitHeight(node)) return;
 	const int height = clampBorderBoxSize(node.computedStyle(), walk.keptBottom + boxInset(node.computedStyle(), 2), false);
 	if (height < node.layout.height) node.layout.height = clampLayoutExtent(height);
@@ -2897,6 +2964,15 @@ private:
 			ascent = item.computedStyle().margin[0] + childBaseline(item);
 			descent = item.layout.height + item.computedStyle().margin[2] - childBaseline(item);
 		}
+		// A non-replaced inline box's vertical padding, border and margin do
+		// not enter the line box height (CSS 2.2 10.8.1): its layout box holds
+		// a line of its own between them, and that line is what the parent's
+		// line box contains.
+		if (item.type == NodeType::View && item.first_child >= 0 && !isAtomicInline(item.computedStyle()) &&
+		    LayoutEngine::isCssInlineLevelBox(item) && LayoutEngine::isInlineLevelNode(item)) {
+			ascent -= item.computedStyle().margin[0] + boxInset(item.computedStyle(), 0);
+			descent -= item.computedStyle().margin[2] + boxInset(item.computedStyle(), 2);
+		}
 		ascent -= shift;
 		descent += shift;
 	}
@@ -3053,6 +3129,10 @@ bool isMulticolContainer(const Node &node)
 	const RareStyle &rs = rstyle(node.computedStyle());
 	if ((rs.column_count <= 0 && rs.column_width <= 0) || node.type != NodeType::View || node.computedStyle().display != kDisplayBlock ||
 	    tableRole(node.computedStyle()) == kTableRoleTable || (LayoutEngine::isCssInlineLevelBox(node) && LayoutEngine::isInlineLevelNode(node))) return false;
+	// With continue: discard (bit 32) only the first column set is shown, so a
+	// spanner can only follow it: the content from the first spanner on is
+	// discarded with the overflow columns (layoutColumns).
+	if (rs.line_clamp_flags & 32) return true;
 	const Node *nodes = Tree::instance().nodes();
 	for (int c = node.first_child; c >= 0; c = nodes[c].next_sibling)
 		if (rstyle(nodes[c].computedStyle()).line_clamp_flags & 64) return false;
@@ -3685,6 +3765,9 @@ public:
 			y += margin[0] + caption.layout.height + margin[2];
 			offsetTablePart(caption);
 		}
+		// The overflow clip starts below the captions (overflowClipBounds).
+		if (const int captions = y - boxInset(style, 0); captions > 0) ensureRareData(id_).tableCaptionBlock = captions;
+		else if (NodeRareData *rare = rareDataFor(id_)) rare->tableCaptionBlock = 0;
 		if (rowCount) y += spacingY;
 
 		int group = -1, groupTop = 0;
@@ -3802,6 +3885,15 @@ public:
 			flow = node_.first_child >= 0 ? std::max(0, node_.layout.scroll_content_height - insetsY) : 0;
 		}
 		const int flags = rstyle(node_.computedStyle()).line_clamp_flags;
+		// With continue: discard the first spanner ends the only column set
+		// shown (isMulticolContainer): it and the content after it balance no
+		// columns and are discarded below.
+		if (flags & 32)
+			for (int c = node_.first_child; c >= 0; c = nodes_[c].next_sibling)
+				if (rstyle(nodes_[c].computedStyle()).line_clamp_flags & 64) {
+					flow = std::min(flow, std::max(0, nodes_[c].layout.y - nodes_[c].computedStyle().margin[0] - boxInset(node_.computedStyle(), 0)));
+					break;
+				}
 		int height = definite && (flags & 16) ? given : balancedColumnHeight(flow, g.count);
 		if (definite) height = std::min(height, given);
 		height = std::max(1, height);
@@ -4411,7 +4503,7 @@ private:
 			if (blockBox(nodes_[children[i]])) blocks = true;
 			else if (!nodes_[children[i]].computedStyle().float_side) inlines = true;
 		}
-		if (!splitInlineChildren_ && !(blocks && inlines)
+		if (!splitInlineChildren_ && !(blocks && inlines) && !splitDecoratedInline(nodes_, id_)
 #if GEA_CSS_FLOATS
 		    && (!subtreeHasFloat(id_) || hoistsFloats())
 #endif
@@ -4456,6 +4548,29 @@ private:
 				if (blockBox(nodes_[children[k]]) && !nodes_[children[k]].computedStyle().float_side) return true;
 			return false;
 		};
+		// The inline's start (end) side decorated by margin, border or padding:
+		// its first (last) line box is not empty even without content (CSS 2.2
+		// 9.4.2), so a fragment holding only that side keeps the strut.
+		auto decoratedSide = [&](bool end) {
+			const auto &s = node_.computedStyle();
+			const int side = (end != rtl) ? 1 : 3;
+			return s.margin[side] || boxInset(s, side);
+		};
+		auto strutHeight = [&]() {
+			const auto strut = TextRenderer::inlineFontMetrics(node_.computedStyle());
+			return std::max(0, strut.strutAscent + strut.strutDescent);
+		};
+		bool afterBlock = false;
+		auto openEmptyPart = [&](bool firstPart, bool lastPart) {
+			flowY += pending.value();
+			pending = {};
+			if (!firstPart) flowY += outer[0];
+			partTop = flowY;
+			trimLeft = (rtl ? !lastPart : !firstPart) ? outer[3] : 0;
+			trimRight = (rtl ? !firstPart : !lastPart) ? outer[1] : 0;
+			partWidth = 0;
+			flowY += strutHeight();
+		};
 		auto closePart = [&]() {
 			const int left = rtl ? contentWidth + trimRight - partWidth - (trimLeft ? 0 : boxInset(node_.computedStyle(), 3)) : -trimLeft - (trimLeft ? 0 : boxInset(node_.computedStyle(), 3));
 			const int right = rtl ? contentWidth + trimRight + (trimRight ? 0 : boxInset(node_.computedStyle(), 1)) : -trimLeft + partWidth + (trimRight ? 0 : boxInset(node_.computedStyle(), 1));
@@ -4473,6 +4588,7 @@ private:
 		for (int i = 0; i < count; ++i) {
 			Node &child = nodes_[children[i]];
 			if (!blockBox(child) && !child.computedStyle().float_side) {
+				afterBlock = false;
 				int end = i + 1;
 				// Keep a BR with the line it terminates, then recompute the
 				// float exclusions for the next line.
@@ -4574,6 +4690,13 @@ private:
 						nodes_[children[j]].layout.x += left - runShift;
 						nodes_[children[j]].layout.y += flowY;
 					}
+					// A fragment whose untrimmed side has margin, border or padding
+					// is not an empty line box (CSS 2.2 9.4.2): it keeps the
+					// inline's strut even when its runs are collapsed whitespace.
+					if (split && extent.height == 0) {
+						const bool startOpen = rtl ? trimRight : trimLeft, endOpen = rtl ? trimLeft : trimRight;
+						if ((!startOpen && decoratedSide(false)) || (!endOpen && decoratedSide(true))) extent.height = strutHeight();
+					}
 					flowY += extent.height;
 					// Floats beside the run add their width to the max-content size.
 					intrinsicWidth = std::max(intrinsicWidth, left + extent.width + runWidth - right);
@@ -4592,6 +4715,8 @@ private:
 				continue;
 			}
 			const bool splitBlock = split && !child.computedStyle().float_side && blockBox(child);
+			if (splitBlock && partTop < 0 && parts.empty() && !afterBlock && decoratedSide(false)) openEmptyPart(true, false);
+			if (splitBlock) afterBlock = true;
 			if (splitBlock && partTop >= 0) {
 				closePart();
 				flowY += outer[2];
@@ -4800,6 +4925,7 @@ private:
 				clearedThrough = false;
 			} else flowY = y + outerH;
 		}
+		if (split && afterBlock && partTop < 0 && decoratedSide(true)) openEmptyPart(parts.empty(), true);
 		if (partTop >= 0) closePart();
 		if (split) ensureRareData(id_).inlineParts = std::move(parts);
 		// A float hoisted out of an inline box (collectFormattingChildren) was
@@ -6635,7 +6761,20 @@ bool LayoutEngine::isInlineLevelNode(const Node &n)
 	// into one row.
 	if (n.computedStyle().margin[0] != 0 || n.computedStyle().margin[2] != 0) return false;
 	if (n.type == NodeType::Text || n.type == NodeType::Image) return true;
-	return inlineBoxView(n);
+	if (!inlineBoxView(n)) return false;
+	// A decorated inline box holding an in-flow block is split around it
+	// (splitDecoratedInline, CSS 2.2 9.2.1.1): its fragments and the block
+	// stack in the parent, which places the box as a block-level one. A plain
+	// wrapper is flattened into its parent instead (splitInlineWrapper).
+	if (!emptyInlineBox(n) && !n.computedStyle().float_side && !isOutOfFlowPosition(n.computedStyle().position)) {
+		const Node *nodes = Tree::instance().nodes();
+		for (int c = n.first_child; c >= 0; c = nodes[c].next_sibling) {
+			const Node &child = nodes[c];
+			if (!isDisplayNone(child.computedStyle()) && !isOutOfFlowPosition(child.computedStyle().position) && !child.computedStyle().float_side &&
+			    blockLevelView(child)) return false;
+		}
+	}
+	return true;
 }
 
 // Mirror of startsFormattingLine: walk forward through siblings and inline

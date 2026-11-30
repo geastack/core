@@ -6699,6 +6699,36 @@ int gLastScrollUiFrame = -1000;
 				}
 			}
 		};
+
+#if GEA_CSS_BACKGROUND_IMAGES
+		// A background image tile with background-blend-mode: its pixels blend
+		// with what is under them, clipped to the tile's bounds. Scaled tiles
+		// sample the nearest source pixel, as the plain scaled blit does.
+		__attribute__((noinline)) void drawBlendedBlit(const DisplayCommand &c)
+		{
+			using gea::platform::display::Display;
+			const bool scaled = c.type == DisplayCommandType::BlitImageScaled;
+			const auto *pixels = scaled ? c.scaledBlit.pixels : c.blit.pixels;
+			const std::uint8_t *alpha = scaled ? c.scaledBlit.alpha : c.blit.alpha;
+			const int sw = scaled ? c.scaledBlit.sourceWidth : c.blit.sourceWidth, sh = scaled ? c.scaledBlit.sourceHeight : c.blit.sourceHeight;
+			const int dx = scaled ? c.scaledBlit.dx : c.blit.dx, dy = scaled ? c.scaledBlit.dy : c.blit.dy;
+			const int dw = scaled ? c.scaledBlit.dw : sw, dh = scaled ? c.scaledBlit.dh : sh;
+			const int mode = scaled ? c.scaledBlit.blend : c.blit.blend;
+			if (!pixels || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+			Display::pushClip(c.bx, c.by, c.bw, c.bh);
+			BlendDrawer::replay(mode, dx, dy, dx + dw - 1, dy + dh - 1, [](int, int *, int *) {},
+			    [&](int x, int y, int rgb[3], int *a) {
+				    const int sx = scaled ? (x - dx) * sw / dw : x - dx, sy = scaled ? (y - dy) * sh / dh : y - dy;
+				    if (sx < 0 || sy < 0 || sx >= sw || sy >= sh) return false;
+				    const std::size_t i = static_cast<std::size_t>(sy) * sw + sx;
+				    int ignored = 0;
+				    gea::framework::graphics::pixel::unpackNative8(pixels[i], &rgb[0], &rgb[1], &rgb[2], &ignored);
+				    *a = alpha ? alpha[i] : 255;
+				    return true;
+			    });
+			Display::popClip();
+		}
+#endif
 #endif
 
 		struct LinearGradientDrawer
@@ -8119,6 +8149,9 @@ int gLastScrollUiFrame = -1000;
 					}
 #endif
 #if GEA_CSS_BACKGROUND_IMAGES
+#if GEA_CSS_BACKGROUND_BLEND
+					if (c.blit.boundsClip && c.blit.blend) { drawBlendedBlit(c); break; }
+#endif
 					if (c.blit.boundsClip) { drawBoundedBlit(c); break; }
 #endif
 					gea::platform::display::Display::blitImage(c.blit.pixels, c.blit.alpha, c.blit.sourceWidth, c.blit.sourceHeight,
@@ -8144,6 +8177,9 @@ int gLastScrollUiFrame = -1000;
 					}
 #endif
 #if GEA_CSS_BACKGROUND_IMAGES
+#if GEA_CSS_BACKGROUND_BLEND
+					if (c.scaledBlit.boundsClip && c.scaledBlit.blend) { drawBlendedBlit(c); break; }
+#endif
 					if (c.scaledBlit.boundsClip) { drawBoundedBlit(c); break; }
 #endif
 					if ((c.scaledBlit.tl > 0 || c.scaledBlit.tr > 0 || c.scaledBlit.br > 0 || c.scaledBlit.bl > 0) &&
