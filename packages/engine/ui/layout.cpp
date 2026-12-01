@@ -7650,16 +7650,18 @@ namespace {
 #endif
 constexpr int kLayoutMemoSlots = GEA_LAYOUT_MEMO_SLOTS;
 static_assert(kLayoutMemoSlots >= 1 && kLayoutMemoSlots <= 255, "GEA_LAYOUT_MEMO_SLOTS must be 1..255");
+// Sizes are layout extents, as wide as the boxes they restore: a 16-bit
+// memo truncated a 44000px box laid out with 32-bit extents.
 struct LayoutPassMemo {
-	int16_t avail_w[kLayoutMemoSlots], avail_h[kLayoutMemoSlots];
-	int16_t result_w[kLayoutMemoSlots], result_h[kLayoutMemoSlots];
+	layout_extent_t avail_w[kLayoutMemoSlots], avail_h[kLayoutMemoSlots];
+	layout_extent_t result_w[kLayoutMemoSlots], result_h[kLayoutMemoSlots];
 	// The box the node's children were last laid out for (laid_valid).
-	int16_t laid_w, laid_h;
+	layout_extent_t laid_w, laid_h;
 	// The whole array is zeroed for each pass, so counts and validity bytes
 	// replace generation tags without a global counter or invalidation scan.
 	uint8_t slots, next, laid_valid;
 };
-static_assert(sizeof(LayoutPassMemo) <= 8 * kLayoutMemoSlots + 8);
+static_assert(sizeof(LayoutPassMemo) <= sizeof(layout_extent_t) * (4 * kLayoutMemoSlots + 2) + 4);
 LayoutPassMemo *gLayoutMemo = nullptr;
 int gLayoutMemoCapacity = 0;
 std::size_t gLayoutMemoPeakBytes = 0;
@@ -7950,8 +7952,8 @@ void LayoutEngine::layoutNode(int id, int avail_w, int avail_h, bool intrinsicBo
 				memo.next = static_cast<uint8_t>((memo.next + 1) % kLayoutMemoSlots);
 			}
 		}
-		memo.avail_w[slot] = static_cast<std::int16_t>(avail_w);
-		memo.avail_h[slot] = static_cast<std::int16_t>(avail_h);
+		memo.avail_w[slot] = static_cast<layout_extent_t>(avail_w);
+		memo.avail_h[slot] = static_cast<layout_extent_t>(avail_h);
 		memo.result_w[slot] = node.layout.width;
 		memo.result_h[slot] = node.layout.height;
 	} else {

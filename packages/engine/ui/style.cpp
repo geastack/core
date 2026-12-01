@@ -1806,9 +1806,6 @@ struct CssCompiledBackground {
 	std::uint8_t hasGradient = 0;
 	std::uint8_t hasOverlayGradient = 0;
 	std::uint8_t hasRadialGradient = 0;
-	// Placement lists a `background` shorthand sets per layer
-	// (`<image> <position> / <size> <repeat>`); -1 when no layer sets them.
-	std::int32_t sizeList = -1, positionList = -1, repeatList = -1;
 #if GEA_CSS_BACKGROUND_IMAGES
 	std::int32_t imageList = -1; // storeBackgroundImageList handle of the url() layers
 #endif
@@ -8071,63 +8068,6 @@ int compileBackgroundPlacement(CssDeclarationId declaration, const std::string &
 	return list.empty() ? -2 : storeBackgroundPlacementList(list);
 }
 
-// The position, size and repeat a `background` shorthand gives each layer:
-// `radial-gradient(...) 0 0 / 14px 14px, #000`. Every layer gets an entry
-// (initial values where it says nothing), so the lists index by layer like
-// the longhands do. A list stays -1 when no layer sets that component; a
-// layer this cannot read leaves the whole placement at its initial values.
-void compileShorthandBackgroundPlacement(const std::vector<std::string> &layers, CssCompiledBackground &background)
-{
-	std::vector<CssBackgroundPair> sizes, positions, repeats;
-	bool anySize = false, anyPosition = false, anyRepeat = false;
-	auto pairFor = [](CssDeclarationId declaration, const std::string &value, CssBackgroundPair &pair) {
-		const int handle = compileBackgroundPlacement(declaration, value);
-		if (handle < 0) return false;
-		pair = backgroundPlacementLists()[handle][0];
-		return true;
-	};
-	for (const auto &raw : layers) {
-		std::string layer;
-		int depth = 0;
-		for (const char c : toLowerAscii(raw)) {
-			if (c == '(') depth++;
-			else if (c == ')' && depth > 0) depth--;
-			if (c == '/' && depth == 0) layer += " / ";
-			else layer += c;
-		}
-		std::vector<std::string> position, size, repeat;
-		bool afterSlash = false;
-		for (const auto &word : splitWords(layer)) {
-			if (word.find('(') != std::string::npos) continue; // image or colour function
-			if (word == "/") { afterSlash = true; continue; }
-			if (word == "repeat" || word == "no-repeat" || word == "repeat-x" || word == "repeat-y" ||
-			    word == "round" || word == "space") { repeat.push_back(word); afterSlash = false; continue; }
-			if (word == "none" || word == "scroll" || word == "fixed" || word == "local" ||
-			    backgroundBoxValue(word) >= 0 || parseCssColor(word).valid) { afterSlash = false; continue; }
-			if (afterSlash && size.size() < 2) size.push_back(word);
-			else if (afterSlash) return;
-			else position.push_back(word);
-		}
-		if (!size.empty() && position.empty()) return; // CSS: a size needs a position before it
-		auto join = [](const std::vector<std::string> &words) {
-			std::string out;
-			for (const auto &word : words) out += (out.empty() ? "" : " ") + word;
-			return out;
-		};
-		CssBackgroundPair pair;
-		if (!pairFor(CssDeclarationId::BackgroundPosition, position.empty() ? "0% 0%" : join(position), pair)) return;
-		positions.push_back(pair);
-		if (!pairFor(CssDeclarationId::BackgroundSize, size.empty() ? "auto" : join(size), pair)) return;
-		sizes.push_back(pair);
-		if (!pairFor(CssDeclarationId::BackgroundRepeat, repeat.empty() ? "repeat" : join(repeat), pair)) return;
-		repeats.push_back(pair);
-		anyPosition |= !position.empty();
-		anySize |= !size.empty();
-		anyRepeat |= !repeat.empty();
-	}
-	if (anyPosition) background.positionList = storeBackgroundPlacementList(positions);
-	if (anySize) background.sizeList = storeBackgroundPlacementList(sizes);
-	if (anyRepeat) background.repeatList = storeBackgroundPlacementList(repeats);
 // The placement longhands of a background shorthand's layers (CSS Backgrounds
 // 3, 3.10): <bg-position> [ / <bg-size> ]?, <repeat-style>, <attachment>, and
 // the first <box> as the origin (the second, and text, set the clip; images,
@@ -8244,7 +8184,6 @@ bool compileBackgroundValue(const std::string &value, CssCompiledValue &compiled
 		const int clip = compileBackgroundClip(value, true);
 		if (clip < 0) return false;
 		background.clip = clip;
-		compileShorthandBackgroundPlacement(layers, background);
 		if (!compileShorthandPlacement(layers, background)) return false;
 	}
 #if GEA_CSS_BACKGROUND_IMAGES
@@ -10483,7 +10422,7 @@ void applyBackgroundValue(NodeHandle node, const std::string &value, StyleApplic
 		const int clip = compileBackgroundClip(value, true);
 		if (clip < 0) return;
 		background.clip = clip;
-		compileShorthandBackgroundPlacement(layers, background);
+		if (!compileShorthandPlacement(layers, background)) return;
 	}
 #if GEA_CSS_BACKGROUND_IMAGES
 	std::vector<StyleValues::BackgroundImageLayer> images;
@@ -11070,7 +11009,6 @@ bool applyNumberPropertyWithSource(const NodeHandle &node, const char *property,
 
 bool applyRuntimeLineHeightValue(NodeHandle node, std::uint8_t kind, const CssLengthSpec &length, StyleApplicationSource source);
 bool applyLetterSpacingValue(NodeHandle node, const std::string &value, StyleApplicationSource source);
-void applyBorderStyleValue(NodeHandle node, int side, const std::string &value, StyleApplicationSource source);
 void setAuthoredLineHeightValue(NodeHandle node, const std::string &value, StyleApplicationSource source)
 {
 	CssCompiledValue compiled;
@@ -11744,15 +11682,6 @@ bool applyKnownResolvedPropertyWithSource(NodeHandle node, CssDeclarationId decl
 		return true;
 	case CssDeclarationId::LetterSpacing:
 		applyLetterSpacingValue(node, value, source);
-		return true;
-	case CssDeclarationId::BorderStyle:
-		applyBorderStyleValue(node, -1, value, source);
-		return true;
-	case CssDeclarationId::BorderTopStyle:
-	case CssDeclarationId::BorderRightStyle:
-	case CssDeclarationId::BorderBottomStyle:
-	case CssDeclarationId::BorderLeftStyle:
-		applyBorderStyleValue(node, static_cast<int>(declaration) - static_cast<int>(CssDeclarationId::BorderTopStyle), value, source);
 		return true;
 	case CssDeclarationId::WhiteSpace:
 		setStyleValue(node, Property::WhiteSpace, whiteSpaceValue(value), source);
@@ -12436,17 +12365,6 @@ bool applyLetterSpacingValue(NodeHandle node, const std::string &value, StyleApp
 	CssLengthSpec length;
 	if (!parseCompiledLengthSpec(value, length)) return false;
 	return applyLetterSpacingLength(node, length, source);
-}
-
-// `border-style` / `border-<side>-style` (borderStyleWrites).
-void applyBorderStyleValue(NodeHandle node, int side, const std::string &value, StyleApplicationSource source)
-{
-	if (!node) return;
-	StaticStylePropertyValue writes[4];
-	const auto declaration = side < 0 ? CssDeclarationId::BorderStyle
-	    : static_cast<CssDeclarationId>(static_cast<int>(CssDeclarationId::BorderTopStyle) + side);
-	const int count = borderStyleWrites(declaration, value, writes);
-	for (int i = 0; i < count; ++i) setStyleValue(node, writes[i].property, writes[i].value, source);
 }
 
 bool applyRuntimeLengthValue(NodeHandle node,
