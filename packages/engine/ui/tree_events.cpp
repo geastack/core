@@ -498,6 +498,14 @@ NodeRareData *rareDataFor(int node)
 	return handle >= 0 ? g_rareDataPool[static_cast<std::size_t>(handle)].get() : nullptr;
 }
 
+#if GEA_CSS_TABLES
+int tableCaptionBlock(const Node &node)
+{
+	const int16_t handle = node.rare_data;
+	return handle >= 0 ? g_rareDataPool[static_cast<std::size_t>(handle)]->tableCaptionBlock : 0;
+}
+#endif
+
 void releaseRareData(int node)
 {
 	auto &state = treeState();

@@ -122,6 +122,8 @@ public:
 	bool glyph(int codepoint, Glyph *out) const final;
 	std::uint8_t coverage(const Glyph &glyph, int row, int col) const final;
 	int advance(int codepoint, int nextCodepoint = 0) const final;
+	// The advance in sixteenths of a pixel, before advance() rounds it.
+	int advance16(int codepoint, int nextCodepoint = 0) const;
 	const RasterizedFontData *data() const { return data_; }
 
 private:
@@ -156,6 +158,8 @@ const std::uint8_t *lookupRuntimeTtfFontForFamily(int familyId, unsigned long *l
 // Codepoints beyond printable ASCII that runtime TTF slots must cover: the
 // generator's raster baseline plus every `--gea-font-charset` the app declares.
 const int *runtimeTtfDeclaredCodepoints(int *count);
+// False rasterizes the family's runtime TTF glyphs without antialiasing.
+bool runtimeTtfFontAntialiased(int familyId);
 void ensureLinked();
 
 }  // namespace generated
