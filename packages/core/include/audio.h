@@ -81,6 +81,24 @@ public:
 	static int volume();
 	static void setVolume(int volume_percent);
 	static bool playFile(const std::string &path);
+	// File playback with a position. One file plays at a time: playFile and
+	// playFileFrom replace whatever file was playing. playFileFrom starts
+	// `seconds` into the file (clamped to [0, length]); starting at or past the
+	// end reports success and finishes at once. Called while a file plays it
+	// re-schedules from the new offset (a seek).
+	// host/audio.cpp holds weak fallbacks for backends that cannot seek:
+	// playFileFrom plays from the start, the position reads 0, the duration
+	// NaN and the file never reports finished.
+	static bool playFileFrom(const std::string &path, double seconds);
+	// Seconds into the file last started with playFile/playFileFrom: live while
+	// it plays, held after stopPlayback(), its length once it has finished, 0
+	// when no file was started.
+	static double playbackPosition();
+	// Length of `path` in seconds, NaN when it cannot be opened or measured.
+	static double playbackDuration(const std::string &path);
+	// The file last started played to its end. False while it plays, after
+	// stopPlayback(), and before any file was started.
+	static bool playbackFinished();
 	static bool playPcm(const std::int16_t *samples, std::size_t sample_count, int sample_rate, int channels);
 	static void stopPlayback();
 	static void flushPlayback();

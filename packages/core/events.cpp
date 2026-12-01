@@ -65,6 +65,10 @@ const char *PointerEvent::typeName() const
 		return "resize";
 	case PointerEventType::Scroll:
 		return "scroll";
+	case PointerEventType::Wheel:
+		return "wheel";
+	case PointerEventType::Close:
+		return "close";
 	}
 	return "";
 }

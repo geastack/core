@@ -6531,11 +6531,12 @@ int gLastScrollUiFrame = -1000;
 			static int localPermille(const DisplayCommand &c, int permille)
 			{
 				const int stop = LinearGradientDrawer::clampPermille(c.radialGradient.stopPermille);
+				const int from = std::min<int>(c.radialGradient.fromPermille, stop);
 				if (stop <= 0 || permille >= stop)
 					return 1000;
-				if (permille <= 0)
+				if (permille <= from)
 					return 0;
-				return (permille * 1000 + stop / 2) / stop;
+				return ((permille - from) * 1000 + (stop - from) / 2) / (stop - from);
 			}
 
 			static uint8_t alphaAt(const DisplayCommand &c, int permille)
@@ -6588,7 +6589,7 @@ int gLastScrollUiFrame = -1000;
 				const bool cacheable = rcanvas && rcanvas->pixels() && scrW > 0 && scrH > 0 &&
 															 static_cast<long long>(c.radialGradient.w) * c.radialGradient.h * 16 >=
 																	 static_cast<long long>(scrW) * scrH;
-				const GradientKeyWord keyNow[17] = {
+				const GradientKeyWord keyNow[18] = {
 						static_cast<std::uint16_t>(c.radialGradient.x), static_cast<std::uint16_t>(c.radialGradient.y),
 						static_cast<std::uint16_t>(c.radialGradient.w), static_cast<std::uint16_t>(c.radialGradient.h),
 						static_cast<std::uint16_t>(c.radialGradient.tl), static_cast<std::uint16_t>(c.radialGradient.tr),
@@ -6596,11 +6597,11 @@ int gLastScrollUiFrame = -1000;
 						static_cast<std::uint16_t>(c.radialGradient.cxPermille), static_cast<std::uint16_t>(c.radialGradient.cyPermille),
 						static_cast<std::uint16_t>(c.radialGradient.rxPermille), static_cast<std::uint16_t>(c.radialGradient.ryPermille),
 						c.radialGradient.fromColor, c.radialGradient.toColor, c.radialGradient.stopPermille,
-						c.radialGradient.fromAlpha, c.radialGradient.toAlpha};
+						c.radialGradient.fromAlpha, c.radialGradient.toAlpha, c.radialGradient.fromPermille};
 				static StaticGradientCache cache;
 				auto span = [&](int y, int *a, int *b)
 				{ roundedRowSpan(c, y, a, b); };
-				if (cacheable && cache.blit(keyNow, 17, x0, y0, x1, y1, scrW, scrH, span))
+				if (cacheable && cache.blit(keyNow, 18, x0, y0, x1, y1, scrW, scrH, span))
 					return;
 
 #endif
@@ -6617,10 +6618,10 @@ int gLastScrollUiFrame = -1000;
 #endif
 				static style_color_t lutKeyFrom = 0xFFFF, lutKeyTo = 0;
 				static uint8_t lutKeyFromA = 0xFF, lutKeyToA = 0;
-				static uint16_t lutKeyStop = 0xFFFF;
+				static uint16_t lutKeyStop = 0xFFFF, lutKeyFromStop = 0xFFFF;
 				if (lutKeyFrom != c.radialGradient.fromColor || lutKeyTo != c.radialGradient.toColor ||
 						lutKeyFromA != c.radialGradient.fromAlpha || lutKeyToA != c.radialGradient.toAlpha ||
-						lutKeyStop != c.radialGradient.stopPermille)
+						lutKeyStop != c.radialGradient.stopPermille || lutKeyFromStop != c.radialGradient.fromPermille)
 				{
 					// Entries are pre-remapped through localPermille(), so the per-pixel
 					// lookup is a single clamped index — no divide, no second hop. Same
@@ -6635,6 +6636,7 @@ int gLastScrollUiFrame = -1000;
 					lutKeyFromA = c.radialGradient.fromAlpha;
 					lutKeyToA = c.radialGradient.toAlpha;
 					lutKeyStop = c.radialGradient.stopPermille;
+					lutKeyFromStop = c.radialGradient.fromPermille;
 				}
 #else
 				struct UncachedLut {
@@ -6726,7 +6728,7 @@ int gLastScrollUiFrame = -1000;
 				// Bake the full box into the cache once params are stable for 2 frames.
 				if (cacheable)
 				{
-					cache.bake(keyNow, 17, c.radialGradient.x, c.radialGradient.y, c.radialGradient.w, c.radialGradient.h, scrW, scrH, span,
+					cache.bake(keyNow, 18, c.radialGradient.x, c.radialGradient.y, c.radialGradient.w, c.radialGradient.h, scrW, scrH, span,
 										 [&](int x, int y, gea::framework::graphics::pixel::native_t *col, std::uint8_t *alp)
 										 {
 											 const float dyv = (static_cast<float>(y) + 0.5f - centerY) * invRadiusY;

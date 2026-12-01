@@ -37,6 +37,7 @@
 #include "host/crypto.h"
 #include "host/opus.h"
 #include "host/files.h"
+#include "host/menu.h"
 #include "host/menu_bar.h"
 #include "host/notify.h"
 #include "host/device_control.h"

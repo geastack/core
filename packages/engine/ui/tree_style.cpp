@@ -179,6 +179,7 @@ bool isLayoutProperty(Property prop)
 	case Property::Visibility:
 	case Property::WhiteSpace:
 	case Property::TextOverflow:
+	case Property::LetterSpacing:
 #if GEA_UI_IMAGE_NODES
 	case Property::ImageId:
 #endif
@@ -286,6 +287,12 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 		if (prop == Property::BackgroundColor) { overrides.remove(Property::BackgroundColor); overrides.remove(Property::BackgroundAlpha); }
 		if (prop == Property::Color) { overrides.remove(Property::Color); overrides.remove(Property::ColorAlpha); }
 		overrides.set(prop, value);
+	}
+	// A `<window>` keeps `display: none` in the tree it is part of; the display
+	// its rules and inline style give it applies only to its own root pass.
+	if (prop == Property::Display && gea::embedded::ui::isDetachedRoot(state.nodes[node])) {
+		setDetachedRootDisplay(node, value);
+		return;
 	}
 	Node *n = &state.nodes[node];
 	ComputedStyle &style = n->mutableStyle();
@@ -989,6 +996,9 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 #if GEA_CSS_TEXT_TRANSFORM
 	case Property::TextTransform:   if (style.text_transform != value) { style.text_transform = value; changed = 1; } break;
 #endif
+#if GEA_CSS_LETTER_SPACING
+	case Property::LetterSpacing:   if (style.letter_spacing != value) { style.letter_spacing = static_cast<int16_t>(value); changed = 1; } break;
+#endif
 #if GEA_CSS_WHITE_SPACE
 	case Property::WhiteSpace:      if (style.white_space != static_cast<int8_t>(value)) { style.white_space = static_cast<int8_t>(value); changed = 1; } break;
 #endif
@@ -1365,12 +1375,56 @@ void Tree::setStyleFromClass(int node, Property prop, int value)
 	setStyleValue(*this, node, prop, value, false);
 }
 
+namespace {
+// The display each `<window>`'s rules give it while its computed display stays
+// `none`. A handful of entries at most; only window nodes ever land here.
+std::vector<std::pair<int, int8_t>> &detachedRootDisplays()
+{
+	static std::vector<std::pair<int, int8_t>> displays;
+	return displays;
+}
+}  // namespace
+
+void setDetachedRootDisplay(int node, int value)
+{
+	auto &displays = detachedRootDisplays();
+	for (auto &entry : displays)
+		if (entry.first == node) { entry.second = static_cast<int8_t>(value); return; }
+	displays.emplace_back(node, static_cast<int8_t>(value));
+}
+
+int8_t detachedRootDisplay(int node)
+{
+	for (const auto &entry : detachedRootDisplays())
+		if (entry.first == node) return entry.second == kDisplayNone ? kDisplayBlock : entry.second;
+	return kDisplayBlock;
+}
+
+void noteDetachedRootTagChanged(int node, bool wasDetached)
+{
+	auto &state = treeState();
+	if (node < 0 || node >= state.nodeCount) return;
+	auto &displays = detachedRootDisplays();
+	if (wasDetached) {
+		state.nodes[node].mutableStyle().display = detachedRootDisplay(node);
+		for (auto it = displays.begin(); it != displays.end(); ++it)
+			if (it->first == node) { displays.erase(it); break; }
+		return;
+	}
+	setDetachedRootDisplay(node, state.nodes[node].computedStyle().display);
+	state.nodes[node].mutableStyle().display = kDisplayNone;
+}
+
 void Tree::resetStyleForClassRecompute(int node)
 {
 	auto &state = treeState();
 	if (node < 0 || node >= state.nodeCount) return;
 
 	state.nodes[node].resetComputedStyle();
+	if (gea::embedded::ui::isDetachedRoot(state.nodes[node])) {
+		setDetachedRootDisplay(node, state.nodes[node].computedStyle().display);
+		state.nodes[node].mutableStyle().display = kDisplayNone;
+	}
 #if GEA_UI_IMAGE_NODES
 	gea::framework::graphics::ImageStore::instance().release(state.nodes[node].image_id);
 	state.nodes[node].image_id = -1;

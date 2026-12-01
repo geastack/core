@@ -8,6 +8,10 @@
 #include <string>
 #include <vector>
 
+namespace gea::platform::storage {
+std::string hostPath(const std::string &path) { return path; }
+}
+
 #if defined(__APPLE__)
 // The Apple host backend (linked in by the runner on Apple hosts) needs these.
 __asm__(".linker_option \"-framework\", \"Foundation\"");

@@ -33,6 +33,21 @@ test('combined image/color shorthand keeps its color in the full declaration par
   assert.match(code, /"background", "linear-gradient\(transparent, transparent\) #00ff00"/)
 })
 
+test('radial gradients with positioned or px stops stay on the full parser', () => {
+  // The static radial registration has only a percent end stop; the native
+  // parser keeps px stops (a 1px dot fading out by 1.4px) and a start stop.
+  for (const value of [
+    'linear-gradient(#ff0000, #0000ff), radial-gradient(circle, #03140a 1px, transparent 1.4px)',
+    'linear-gradient(#ff0000, #0000ff), radial-gradient(circle, #03140a 20%, transparent 60%)',
+  ]) {
+    const code = emit('background-image', value)
+    assert.doesNotMatch(code, /registerStaticBackground(?:Full)?Rule/)
+    assert.ok(code.includes(JSON.stringify(value)), code)
+  }
+  assert.match(emit('background-image', 'linear-gradient(#ff0000, #0000ff), radial-gradient(circle, #03140a, transparent 60%)'),
+    /registerStaticBackgroundFullRule/)
+})
+
 
 test('background clip boxes and empty image layers retain the full parser metadata', () => {
   for (const [property, value] of [

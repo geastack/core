@@ -859,10 +859,15 @@ extern "C" __attribute__((weak)) bool gea_host_measure_text_with_style(const cha
 }
 
 extern "C" __attribute__((weak)) bool gea_host_measure_text_with_variations(const char *, int, int, int, int, int, int, int *, int *) { return false; }
+// CSS letter-spacing, in hundredths of a layout pixel added after every
+// character. Only a host that also DRAWS the spacing defines this; the others
+// measure without it, which is what they paint. The software (rasterized /
+// bitmap) text path draws without letter-spacing and measures the same way.
+extern "C" __attribute__((weak)) bool gea_host_measure_text_with_spacing(const char *, int, int, int, int, int, int, int, int *, int *) { return false; }
 
 class TextMetrics {
 public:
-	static TextMeasure measure(const char *text, int maxWidth, int fontId, int fontSize, int lineHeight = 0, int fontWeight = 400, int fontStretch = 1000)
+	static TextMeasure measure(const char *text, int maxWidth, int fontId, int fontSize, int lineHeight = 0, int fontWeight = 400, int fontStretch = 1000, int letterSpacing = 0)
 	{
 		// Give the host first crack — when it returns true we trust its
 		// measurement absolutely, even if the values look surprising next to
@@ -872,7 +877,9 @@ public:
 		{
 			int hw = 0;
 			int hh = 0;
-			if (gea_host_measure_text_with_variations(text, maxWidth, fontId, fontSize, fontWeight, fontStretch, lineHeight, &hw, &hh) ||
+			if ((letterSpacing != 0 &&
+			     gea_host_measure_text_with_spacing(text, maxWidth, fontId, fontSize, fontWeight, fontStretch, lineHeight, letterSpacing, &hw, &hh)) ||
+			    gea_host_measure_text_with_variations(text, maxWidth, fontId, fontSize, fontWeight, fontStretch, lineHeight, &hw, &hh) ||
 			    gea_host_measure_text_with_style(text, maxWidth, fontId, fontSize, fontWeight, lineHeight, &hw, &hh) ||
 			    gea_host_measure_text_with_line_height(text, maxWidth, fontId, fontSize, lineHeight, &hw, &hh) ||
 			    gea_host_measure_text(text, maxWidth, fontId, fontSize, &hw, &hh)) {
@@ -1030,7 +1037,8 @@ TextLayoutMeasure measureTextLayoutForNode(const Node &node, const char *text, i
 	                                                  node.computedStyle().font_id,
 	                                                  node.computedStyle().font_size,
 	                                                  node.computedStyle().line_height,
-	                                                  node.computedStyle().font_weight, node.computedStyle().font_stretch);
+	                                                  node.computedStyle().font_weight, node.computedStyle().font_stretch,
+	                                                  node.computedStyle().letter_spacing);
 	TextLayoutMeasure out;
 	out.width = measured.width + boxInset(node.computedStyle(), 1) + boxInset(node.computedStyle(), 3);
 	out.height = measured.height + boxInset(node.computedStyle(), 0) + boxInset(node.computedStyle(), 2);
@@ -1053,7 +1061,8 @@ int measureSingleLineTextWidthForNode(const Node &node, const char *text)
 	                            node.computedStyle().font_id,
 	                            node.computedStyle().font_size,
 	                            node.computedStyle().line_height,
-	                            node.computedStyle().font_weight, node.computedStyle().font_stretch).width;
+	                            node.computedStyle().font_weight, node.computedStyle().font_stretch,
+	                            node.computedStyle().letter_spacing).width;
 }
 
 struct TextCoverageSink {
@@ -1789,7 +1798,7 @@ int TextRenderer::baselineOffset(const Node &node, bool last)
 		const char *text = prepareText(node.text.c_str(), node.computedStyle().text_transform, node.computedStyle().white_space, storage);
 		const int width = node.computedStyle().white_space == 1 || node.computedStyle().white_space == 2
 		    ? 32767 : std::max(1, node.layout.width - boxInsets(node.computedStyle(), true));
-		const auto measured = TextMetrics::measure(text, width, node.computedStyle().font_id, fontSize, node.computedStyle().line_height, node.computedStyle().font_weight, node.computedStyle().font_stretch);
+		const auto measured = TextMetrics::measure(text, width, node.computedStyle().font_id, fontSize, node.computedStyle().line_height, node.computedStyle().font_weight, node.computedStyle().font_stretch, node.computedStyle().letter_spacing);
 		offset += std::max(0, measured.height - lineAdvance);
 	}
 	return offset;

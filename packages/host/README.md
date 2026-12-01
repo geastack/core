@@ -32,11 +32,22 @@ Apple builds also compile the Objective-C++ backends listed by the source
 manifest's `objcxxSources()`: the CoreBluetooth GATT central
 (`host/bluetooth_central_apple.mm`), Security.framework P-256
 (`host/crypto_apple.mm`), the AudioToolbox Opus decoder (`host/opus_apple.mm`),
-the app data directory (`host/files_apple.mm`) and macOS menu bar mode
-(`host/menu_bar_apple.mm`). Each links its system framework through a Mach-O
-linker option, so targets need no framework list. Other hosts fall back to the
-weak defaults in `host/crypto.cpp`, `host/opus.cpp`, `host/files.cpp` and
+the app data directory (`host/files_apple.mm`), macOS menus
+(`host/menu_apple.mm`) and macOS menu bar mode (`host/menu_bar_apple.mm`).
+Each links its system framework through a Mach-O linker option, so targets
+need no framework list. Other hosts fall back to the weak defaults in
+`host/crypto.cpp`, `host/opus.cpp`, `host/files.cpp`, `host/menu.cpp` and
 `host/menu_bar.cpp`.
+
+`Menu` (`host/menu.h`) is the flat handle API under the TS `Menu` and
+`MenuItem` classes: `create`, `item(label, key, modifiers, role, onClick)`,
+`separator`, `append`, `clear`, the item setters, `setSubmenu` and `release`.
+On macOS each menu is an NSMenu and each item an NSMenuItem; a click queues
+the item's handle and `menu::runCallbacks()`, pumped by `Application::frame`
+next to the GPIO callbacks, runs its `onClick` on the next frame. Handles are
+never reused, so a click for a released item is dropped.
+`MenuBar.setMenu(handle)` (-1 for the built-in Quit menu) picks the status
+item's right-click menu.
 
 ## License
 

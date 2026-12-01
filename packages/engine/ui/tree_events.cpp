@@ -8,8 +8,10 @@
 #include "tree_state.h"
 #include "svg_element.h"
 #include <stdexcept>
+#include <cstring>
 
 #include <algorithm>
+#include <cmath>
 #include <new>
 #include <cstddef>
 #include <cstdio>
@@ -67,7 +69,7 @@ void applyAudioAttribute(Tree &tree, int node, const char *name, const char *val
 // Index order mirrors NodeEventListeners' slots and is kept in sync by
 // setEventListener (on the empty->set transition) and NodeEventListeners::clear()
 // (which every removal path calls).
-constexpr int kEventTypeCount = 12;
+constexpr int kEventTypeCount = 14;
 #if GEA_UI_NODE_LISTENERS
 int g_listenerTypeCounts[kEventTypeCount] = {};
 EventListenerId g_nextEventListenerId = 1;
@@ -89,6 +91,8 @@ int eventTypeIndex(const char *type)
 	if (sameName(type, "change")) return 9;
  if (sameName(type,"focusin")) return 10;
  if (sameName(type,"focusout")) return 11;
+	if (sameName(type, "wheel")) return 12;
+	if (sameName(type, "close")) return 13;
 	if (sameName(type, "keydown")) return 5;
 	if (sameName(type, "scroll")) return 6;
 	if (sameName(type, "keyup")) return 7;
@@ -741,6 +745,27 @@ bool Tree::hasEventListener(int node) const
 	return rd && rd->listeners.hasAny();
 }
 
+void Tree::noteDelegatedListener(int node, const char *type)
+{
+	const auto &state = treeState();
+	if (node < 0 || node >= state.nodeCount || !type) return;
+	static constexpr const char *kPointer[] = {"click", "dblclick", "press", "pointerdown", "pointerup",
+	                                           "mousedown", "mouseup", "touchstart", "touchend"};
+	for (const char *name : kPointer)
+		if (std::strcmp(type, name) == 0) {
+			ensureRareData(node).delegatedPointerListener = true;
+			return;
+		}
+}
+
+bool Tree::handlesPointerEvents(int node) const
+{
+	const auto &state = treeState();
+	if (node < 0 || node >= state.nodeCount) return false;
+	const NodeRareData *rd = rareDataFor(node);
+	return rd && (rd->listeners.hasAny() || rd->delegatedPointerListener);
+}
+
 bool Tree::hasListenersForType(const char *type) const
 {
  if (g_nativeEventRealmRetired) return false;
@@ -752,6 +777,34 @@ bool Tree::hasListenersForType(const char *type) const
 #else
 	return false;
 #endif
+}
+
+void toCssPixels(gea::framework::events::PointerEvent &event)
+{
+	if (event.cssPixels) return;
+	event.cssPixels = true;
+	const double ratio = devicePixelRatio();
+	if (ratio == 1.0 || ratio <= 0) return;
+	const auto css = [ratio](int &value) { value = static_cast<int>(std::lround(value / ratio)); };
+	css(event.clientX);
+	css(event.clientY);
+	css(event.pageX);
+	css(event.pageY);
+	css(event.screenX);
+	css(event.screenY);
+	if (event.type == gea::framework::events::PointerEventType::Wheel) {
+		event.deltaX /= ratio;
+		event.deltaY /= ratio;
+		event.deltaZ /= ratio;
+	}
+	for (auto *points : {event.touches, event.targetTouches, event.changedTouches}) {
+		css(points[0].clientX);
+		css(points[0].clientY);
+		css(points[0].pageX);
+		css(points[0].pageY);
+		css(points[0].screenX);
+		css(points[0].screenY);
+	}
 }
 
 bool Tree::dispatchEvent(gea::framework::events::PointerEvent &event)
@@ -767,6 +820,7 @@ bool Tree::dispatchEventAlongPath(gea::framework::events::PointerEvent &event,
 #if GEA_UI_NODE_LISTENERS
 	auto &state = treeState();
 	if (event.targetId < 0 || event.targetId >= state.nodeCount) return false;
+ toCssPixels(event);
 
  if (path.empty() || !path.front().valid() || path.front().id() != event.targetId) return false;
  struct RestoreCurrentTarget {
@@ -1115,3 +1169,8 @@ int Tree::pressValue(int node) const
 }
 
 }  // namespace gea::embedded::ui
+
+extern "C" void gea_ui_note_delegated_listener(int node, const char *type)
+{
+	gea::embedded::ui::Tree::instance().noteDelegatedListener(node, type);
+}

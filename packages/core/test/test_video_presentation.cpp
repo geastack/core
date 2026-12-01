@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "host/video.h"
+#include <string>
 #include "host/mjpeg_parser.h"
 #include "ui/node.h"
 #include "image.h"
@@ -44,7 +45,10 @@ void Style::set(Property property, int value) const {
   nodeImage = value;
 }
 }
-namespace gea::platform::storage { bool ensureMounted() { return false; } }
+namespace gea::platform::storage {
+bool ensureMounted() { return false; }
+std::string hostPath(const std::string &path) { return path; }
+}
 
 int main() {
   using namespace gea::host;

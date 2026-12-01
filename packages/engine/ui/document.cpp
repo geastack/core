@@ -310,6 +310,7 @@ bool dispatchDocumentPointer(gea::framework::events::PointerEvent &event)
 {
 	const int wantIdx = pointerTypeIndex(event.typeName());
 	if (wantIdx < 0) return false;
+	toCssPixels(event);
  bool fired = dispatchWindowEvent(event, true);
  if (!event.propagationStopped) fired = dispatchDocumentEvent(event, true) || fired;
  if (!event.propagationStopped) fired = dispatchDocumentEvent(event, false) || fired;

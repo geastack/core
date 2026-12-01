@@ -30,7 +30,10 @@ enum class PointerEventType {
 	WindowResize,
 	Change,
 	FocusIn,
-	FocusOut
+	FocusOut,
+	Wheel,
+	// A `<window>` the user asked to close (title bar close button, Cmd-W).
+	Close
 };
 
 enum class EventPhase {
@@ -128,6 +131,24 @@ struct PointerEvent {
 	bool repeat = false;
 	bool isComposing = false;
 	int delta = 0;
+	// `wheel` payload (WheelEvent). Deltas follow the web's sign convention
+	// (positive deltaY scrolls content up / reveals what is below, positive
+	// deltaX reveals what is to the right) and are in layout px until dispatch
+	// converts them to CSS px alongside clientX/clientY; deltaMode is always 0
+	// (DOM_DELTA_PIXEL). `wheelPhase` / `momentumPhase` are the non-standard
+	// gesture phases a trackpad host reports: "mayBegin" | "began" | "changed"
+	// | "ended" | "cancelled", or "" when the event is not in that stream (a
+	// notched mouse wheel has neither; a momentum event has an empty
+	// wheelPhase).
+	double deltaX = 0;
+	double deltaY = 0;
+	double deltaZ = 0;
+	int deltaMode = 0;
+	std::string wheelPhase;
+	std::string momentumPhase;
+	// client/page/screen coordinates are in CSS px (layout px ÷ device pixel
+	// ratio) once dispatch has converted them; x/y stay in layout px.
+	bool cssPixels = false;
 	bool primary = true;
 	bool bubbles = true;
 	bool cancelable = true;

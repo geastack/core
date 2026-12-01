@@ -49,6 +49,11 @@ export function extendRtcShims(shims: HostShimDefinitions): HostShimDefinitions 
   get('HTMLAudioElement', 'paused', 'bool')
   get('HTMLAudioElement', 'drained', 'bool')
   get('HTMLAudioElement', 'audioLevel', 'double')
+  // File playback position (`src`): seconds, seekable; see index.d.ts.
+  get('HTMLAudioElement', 'currentTime', 'double')
+  get('HTMLAudioElement', 'duration', 'double')
+  get('HTMLAudioElement', 'ended', 'bool')
+  set('HTMLAudioElement', 'currentTime', 'setCurrentTime')
   call('HTMLAudioElement', 'beginDrain', 'void')
   call('HTMLAudioElement', 'clearBufferedAudio', 'void')
   set('HTMLAudioElement', 'srcObject', 'setSrcObject')

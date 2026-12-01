@@ -57,7 +57,14 @@ namespace {
 bool (*g_mount_provider)() = nullptr;
 bool (*g_fallback_mount_provider)() = nullptr;
 std::string (*g_read_path_provider)(const std::string &) = nullptr;
+std::string (*g_path_provider)(const std::string &) = nullptr;
 } // namespace
+void setPathProvider(std::string (*provider)(const std::string &)) {
+  g_path_provider = provider;
+}
+std::string hostPath(const std::string &path) {
+  return g_path_provider ? g_path_provider(path) : path;
+}
 void setMountProvider(bool (*provider)()) { g_mount_provider = provider; }
 void setFallbackMountProvider(bool (*provider)()) {
   g_fallback_mount_provider = provider;
@@ -66,9 +73,11 @@ void setReadPathProvider(std::string (*provider)(const std::string &)) {
   g_read_path_provider = provider;
 }
 static std::FILE *openRead(const std::string &path) {
+  if (std::FILE *file = std::fopen(hostPath(path).c_str(), "rb"))
+    return file;
   if (g_read_path_provider)
     return std::fopen(g_read_path_provider(path).c_str(), "rb");
-  return std::fopen(path.c_str(), "rb");
+  return nullptr;
 }
 bool ensureMounted() {
   auto provider =
@@ -286,9 +295,10 @@ bool ImageService::writeFile(const std::string &path,
     if (path.empty() || bytes.empty() ||
         !storageReadyFor(path))
       return;
-    makeParentDirs(path);
+    const std::string host = gea::platform::storage::hostPath(path);
+    makeParentDirs(host);
     gea::platform::storage::FileOperations files;
-    result = gea::platform::storage::writeFileAtomically(path, bytes, files);
+    result = gea::platform::storage::writeFileAtomically(host, bytes, files);
   });
   return result;
 }
@@ -297,7 +307,7 @@ bool ImageService::removeFile(const std::string &path) const {
   bool result = false;
   gea::platform::onInternalStack([&] {
     if (!path.empty() && storageReadyFor(path))
-      result = std::remove(path.c_str()) == 0;
+      result = std::remove(gea::platform::storage::hostPath(path).c_str()) == 0;
   });
   return result;
 }
@@ -350,7 +360,8 @@ std::string ImageService::listFiles(const std::string &path) const {
     if (path.empty() || !storageReadyFor(path))
       return;
 #ifdef GEA_HOST_HAS_DIRENT
-    DIR *dir = opendir(path.c_str());
+    const std::string host = gea::platform::storage::hostPath(path);
+    DIR *dir = opendir(host.c_str());
     if (!dir)
       return;
     while (const dirent *entry = readdir(dir)) {
@@ -359,7 +370,7 @@ std::string ImageService::listFiles(const std::string &path) const {
       bool regular = entry->d_type == DT_REG;
       if (entry->d_type == DT_UNKNOWN) {
         struct stat st{};
-        const std::string full = path + "/" + entry->d_name;
+        const std::string full = host + "/" + entry->d_name;
         regular = stat(full.c_str(), &st) == 0 && S_ISREG(st.st_mode);
       }
       if (!regular)

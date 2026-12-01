@@ -1725,14 +1725,23 @@ private:
 		for (int i = 0; i < line.count; i++)
 			if (nodes[children_[line.start + i]].computedStyle().flex > 0) lastGrow = i;
 
+		// Shares are cut cumulatively (item i gets delta*grownThrough/total minus
+		// what the items before it got), so the integer remainder is spread one
+		// pixel at a time across the line, as a browser spreads the fraction.
+		// Truncating each share and handing the whole remainder to the last item
+		// turned 240 `flex: 1` waveform bars into 239 narrow bars and one wide
+		// block holding ~14% of the row.
+		int grownThrough = 0;
 		for (int i = 0; i <= lastGrow; i++) {
 			const int child = children_[line.start + i];
 			Node &childNode = nodes[child];
 			if (childNode.computedStyle().flex <= 0) continue;
-			// The last growing item also takes the integer remainder (and whatever
-			// earlier items could not absorb) in the same resize, so its subtree —
-			// or its text re-wrap — is laid out once, not twice.
-			const int share = (delta * childNode.computedStyle().flex) / totalGrow;
+			const long before = static_cast<long>(delta) * grownThrough / totalGrow;
+			grownThrough += childNode.computedStyle().flex;
+			const int share = static_cast<int>(static_cast<long>(delta) * grownThrough / totalGrow - before);
+			// The last growing item also takes whatever earlier items could not
+			// absorb (a max-width clamp) in the same resize, so its subtree — or
+			// its text re-wrap — is laid out once, not twice.
 			const int change = i == lastGrow ? std::max(share, delta - applied) : share;
 			applied += applyFlexMainSizeDelta(child, childNode, change, line.start + i);
 		}
@@ -1745,6 +1754,7 @@ private:
 		int applied = 0;
 		int lastShrinkChild = -1;
 
+		long shrunkThrough = 0;
 		for (int i = 0; i < line.count; i++) {
 			const int child = children_[line.start + i];
 			Node &childNode = nodes[child];
@@ -1752,7 +1762,10 @@ private:
 			const int basis = childMainSize(childNode);
 			if (basis <= 0) continue;
 			lastShrinkChild = child;
-			const int change = (magnitude * childNode.computedStyle().flex_shrink * basis) / totalShrink;
+			// Cumulative, like growFlexChildren: the remainder is spread, not dumped.
+			const long before = static_cast<long>(magnitude) * shrunkThrough / totalShrink;
+			shrunkThrough += static_cast<long>(childNode.computedStyle().flex_shrink) * basis;
+			const int change = static_cast<int>(static_cast<long>(magnitude) * shrunkThrough / totalShrink - before);
 			applied += applyFlexMainSizeDelta(child, childNode, -change);
 		}
 
@@ -2028,14 +2041,26 @@ private:
 		} else align = usedAlignment(alignment, lineCrossSize - crossTotal, wrapReversed);
 		switch (align) {
 			case 0:
+			// Stretching re-lays the item's subtree only when its box actually
+			// changes: its children are already laid out for the box it has.
+			// Re-laying every stretched item regardless doubled the work at each
+			// nesting level (each ancestor's reposition re-stretched the whole
+			// subtree below it) -- a list of rows six flex boxes deep laid each
+			// text out ~300 times per pass.
 			if (isRow_) {
 				if (!hasExplicitHeight(childNode) && !isIntrinsicSizeExpression(childNode.computedStyle().height_expression)) {
-					childNode.layout.height = lineCrossSize - crossMarginBefore - crossMarginAfter;
-					engine_.repositionChildren(child);
+					const int stretched = lineCrossSize - crossMarginBefore - crossMarginAfter;
+					if (childNode.layout.height != stretched) {
+						childNode.layout.height = stretched;
+						engine_.repositionChildren(child);
+					}
 				}
 			} else if (!hasExplicitWidth(childNode) && !isIntrinsicSizeExpression(childNode.computedStyle().width_expression)) {
-				childNode.layout.width = lineCrossSize - crossMarginBefore - crossMarginAfter;
-				engine_.repositionChildren(child);
+				const int stretched = lineCrossSize - crossMarginBefore - crossMarginAfter;
+				if (childNode.layout.width != stretched) {
+					childNode.layout.width = stretched;
+					engine_.repositionChildren(child);
+				}
 			}
 			break;
 		case 1:
@@ -4183,14 +4208,28 @@ namespace {
 // Neither result dimensions nor the second available box are used across
 // passes. Keep this allocation alive through absolute-coordinate resolution,
 // which can itself re-enter layoutNode(). Retained frames allocate nothing.
+// One node's layouts in this pass: the size each available box it was laid
+// out in produced. Ancestors measure their children at several boxes (a
+// content probe, a flex basis, the final box), and every distinct box used to
+// re-lay the child's whole subtree -- per nesting level, so a list of rows six
+// flex boxes deep laid each label out ~170 times. A box seen before answers
+// from here; the children are laid out only for the box the node ends up with
+// (laid_*: repositionChildren and settleChildren below).
+#if defined(ESP_PLATFORM)
+constexpr int kLayoutMemoSlots = 2;
+#else
+constexpr int kLayoutMemoSlots = 4;
+#endif
 struct LayoutPassMemo {
-	int16_t result_w, result_h;
-	int16_t avail2_w, avail2_h;
-	// The whole array is zeroed for each pass, so two validity bytes replace
-	// generation tags without a global counter or periodic invalidation scan.
-	uint8_t valid1, valid2;
+	int16_t avail_w[kLayoutMemoSlots], avail_h[kLayoutMemoSlots];
+	int16_t result_w[kLayoutMemoSlots], result_h[kLayoutMemoSlots];
+	// The box the node's children were last laid out for (laid_valid).
+	int16_t laid_w, laid_h;
+	// The whole array is zeroed for each pass, so counts and validity bytes
+	// replace generation tags without a global counter or invalidation scan.
+	uint8_t slots, next, laid_valid;
 };
-static_assert(sizeof(LayoutPassMemo) == 10);
+static_assert(sizeof(LayoutPassMemo) <= 8 * kLayoutMemoSlots + 8);
 LayoutPassMemo *gLayoutMemo = nullptr;
 int gLayoutMemoCapacity = 0;
 std::size_t gLayoutMemoPeakBytes = 0;
@@ -4304,6 +4343,11 @@ void LayoutEngine::invalidateMemo(int id)
 	if (gLayoutMemo && id < gLayoutMemoCapacity) gLayoutMemo[id] = {};
 }
 
+std::size_t LayoutEngine::memoEntryBytes()
+{
+	return sizeof(LayoutPassMemo);
+}
+
 std::size_t LayoutEngine::memoStorageBytes()
 {
 	return gLayoutMemo ? sizeof(LayoutPassMemo) * gLayoutMemoCapacity : 0;
@@ -4387,23 +4431,23 @@ void LayoutEngine::layoutNode(int id, int avail_w, int avail_h, bool intrinsicBo
 	LayoutPassMemo *entry = gLayoutMemo && id < gLayoutMemoCapacity ? &gLayoutMemo[id] : nullptr;
 	LayoutPassMemo &memo = entry ? *entry : uncached;
 	if (memoizable && entry) {
-		if (memo.valid1 &&
-		    persistent.memo_avail_w == avail_w &&
-		    persistent.memo_avail_h == avail_h &&
-		    memo.result_w == node.layout.width &&
-		    memo.result_h == node.layout.height) {
-			GEA_REFRESH_PERF(refreshPerfStatsMutable().treeLayoutMemoHits++);
-			return;
-		}
-		if (memo.valid2 &&
-		    memo.avail2_w == avail_w &&
-		    memo.avail2_h == avail_h &&
-		    memo.result_w == node.layout.width &&
-		    memo.result_h == node.layout.height) {
-			// Promote the hit to the MRU slot.
-			std::swap(persistent.memo_avail_w, memo.avail2_w);
-			std::swap(persistent.memo_avail_h, memo.avail2_h);
-			std::swap(memo.valid1, memo.valid2);
+		for (int k = 0; k < memo.slots; ++k) {
+			if (memo.avail_w[k] != avail_w || memo.avail_h[k] != avail_h) continue;
+			const bool sameBox = memo.result_w[k] == node.layout.width && memo.result_h[k] == node.layout.height;
+			// A different box than it has now: the parent resized it since (a
+			// stretch, a flex grow) and laid its children out for that one. Give
+			// back the size this box produces and leave the children alone -- the
+			// parent resizes it the same way again and repositionChildren() finds
+			// them laid out for that box, or settleChildren() lays them out for
+			// the box it keeps. A text, image or input lays out no children: its
+			// own content follows the box, so it is laid out again.
+			if (!sameBox && (!memo.laid_valid || node.type == NodeType::Text || node.type == NodeType::Image ||
+			                 std::strcmp(tagFromId(node.tag_id), "input") == 0))
+				break;
+			node.layout.width = memo.result_w[k];
+			node.layout.height = memo.result_h[k];
+			persistent.memo_avail_w = static_cast<std::int16_t>(avail_w);
+			persistent.memo_avail_h = static_cast<std::int16_t>(avail_h);
 			persistent.memo_pass = 1;
 			GEA_REFRESH_PERF(refreshPerfStatsMutable().treeLayoutMemoHits++);
 			return;
@@ -4415,6 +4459,8 @@ void LayoutEngine::layoutNode(int id, int avail_w, int avail_h, bool intrinsicBo
 	applyPreferredRatio(node, avail_w, avail_h);
 	if (node.first_child >= 0 && (node.layout.width != beforeRatioWidth || node.layout.height != beforeRatioHeight))
 		LayoutNodePass(*this, id, node.layout.width, node.layout.height).repositionChildren();
+	settleChildren(id);
+	noteChildrenLaid(id);
 	if (node.parent < 0) {
 		// The initial containing block places the root; there is no parent
 		// layout pass to position its margin box or apply float alignment.
@@ -4423,28 +4469,75 @@ void LayoutEngine::layoutNode(int id, int avail_w, int avail_h, bool intrinsicBo
 		    : node.computedStyle().margin[3];
 		node.layout.y = node.computedStyle().margin[0];
 	}
-	memo.avail2_w = persistent.memo_avail_w;
-	memo.avail2_h = persistent.memo_avail_h;
-	memo.valid2 = memo.result_w == node.layout.width &&
-	                         memo.result_h == node.layout.height ? memo.valid1 : 0;
 	if (memoizable) {
 		persistent.memo_avail_w = static_cast<std::int16_t>(avail_w);
 		persistent.memo_avail_h = static_cast<std::int16_t>(avail_h);
-		memo.result_w = node.layout.width;
-		memo.result_h = node.layout.height;
 		persistent.memo_pass = 1;
-		memo.valid1 = 1;
+		int slot = 0;
+		while (slot < memo.slots && (memo.avail_w[slot] != avail_w || memo.avail_h[slot] != avail_h)) ++slot;
+		if (slot == memo.slots) {
+			if (memo.slots < kLayoutMemoSlots) {
+				slot = memo.slots++;
+			} else {
+				slot = memo.next;
+				memo.next = static_cast<uint8_t>((memo.next + 1) % kLayoutMemoSlots);
+			}
+		}
+		memo.avail_w[slot] = static_cast<std::int16_t>(avail_w);
+		memo.avail_h[slot] = static_cast<std::int16_t>(avail_h);
+		memo.result_w[slot] = node.layout.width;
+		memo.result_h[slot] = node.layout.height;
 	} else {
+		// An out-of-range or scoped measurement is not recorded. The sizes the
+		// node's other boxes produced still stand: they never depend on its
+		// current box (a hit hands back its own size, and the children follow
+		// via repositionChildren/settleChildren).
 		persistent.memo_pass = 0;
-		memo.valid1 = 0;
 	}
 }
 
 void LayoutEngine::repositionChildren(int id)
 {
-	GEA_REFRESH_PERF(refreshPerfStatsMutable().treeLayoutRepositionCalls++);
 	Node *node = &Tree::instance().nodes()[id];
+	// Its children are already laid out for the box it has: nothing in the
+	// tree changes within a pass, so laying them out again changes nothing.
+	if (childrenLaidFor(id)) return;
+	GEA_REFRESH_PERF(refreshPerfStatsMutable().treeLayoutRepositionCalls++);
 	LayoutNodePass(*this, id, node->layout.width, node->layout.height).repositionChildren();
+	settleChildren(id);
+	noteChildrenLaid(id);
+}
+
+bool LayoutEngine::childrenLaidFor(int id) const
+{
+	if (!gLayoutMemo || id < 0 || id >= gLayoutMemoCapacity) return false;
+	const LayoutPassMemo &memo = gLayoutMemo[id];
+	const Node &node = Tree::instance().nodes()[id];
+	return memo.laid_valid && memo.laid_w == node.layout.width && memo.laid_h == node.layout.height;
+}
+
+void LayoutEngine::noteChildrenLaid(int id)
+{
+	if (!gLayoutMemo || id < 0 || id >= gLayoutMemoCapacity) return;
+	LayoutPassMemo &memo = gLayoutMemo[id];
+	const Node &node = Tree::instance().nodes()[id];
+	memo.laid_w = node.layout.width;
+	memo.laid_h = node.layout.height;
+	memo.laid_valid = 1;
+}
+
+// A child measured again kept the children it had laid out for a larger box
+// the parent gave it before (layoutNode's resized-memo path). When the parent
+// did not give it that box again this time, lay them out for the box it has.
+void LayoutEngine::settleChildren(int id)
+{
+	if (!gLayoutMemo) return;
+	Node *nodes = Tree::instance().nodes();
+	for (int child = nodes[id].first_child; child >= 0; child = nodes[child].next_sibling) {
+		if (child >= gLayoutMemoCapacity || !gLayoutMemo[child].laid_valid) continue;
+		if (nodes[child].type == NodeType::Text || nodes[child].type == NodeType::Image) continue;
+		if (!childrenLaidFor(child)) repositionChildren(child);
+	}
 }
 
 bool LayoutEngine::layoutNodeScoped(int scope, int treeRoot)

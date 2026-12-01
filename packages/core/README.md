@@ -131,7 +131,30 @@ Scan results stay one entry per peripheral (`scanIdAt`, `scanNameAt`,
 - `MenuBar` (macOS): `install("waveform")` makes the app a menu bar extra with
   an SF Symbol icon and no Dock icon; the window drops down under the icon and
   frames keep running while it is hidden. `setSymbol`, `show`, `hide`,
-  `shown`. Elsewhere `MenuBar.supported()` is false and the calls do nothing.
+  `shown`, and `setMenu(menu)` for the icon's right-click menu (`null`
+  restores the built-in Quit menu; a left click keeps toggling the panel).
+  Elsewhere `MenuBar.supported()` is false and the calls do nothing.
+- `Menu` / `MenuItem` (macOS): native menus. An item takes `label`, `onClick`,
+  `enabled`, `checked`, `visible`, `shortcut` (`'Cmd+Shift+R'`), `symbol` (an
+  SF Symbol), `submenu` and `role: 'quit'`; `MenuItem.separator()` makes a
+  divider. A click runs the item's current `onClick` on the app thread at the
+  start of the next frame. Setters cross to native only when the value
+  changes, so an app can sync its menu from state every frame. `destroy()`
+  releases a menu, its items and their callbacks. Elsewhere items are inert.
+
+  ```ts
+  import { Menu, MenuBar, MenuItem } from '@geastack/core'
+
+  const record = new MenuItem({ label: 'Start Recording', onClick: toggleRecording })
+  MenuBar.setMenu(new Menu([
+    new MenuItem({ label: 'Open', onClick: () => MenuBar.show() }),
+    MenuItem.separator(),
+    record,
+    new MenuItem({ role: 'quit', shortcut: 'Cmd+Q' }),
+  ]))
+  // later, from app state:
+  record.label = recording ? 'Stop Recording' : 'Start Recording'
+  ```
 
 `navigator.platform` names the host a build runs on: `"macos"`, `"ios"`,
 `"web"`, `"windows"`, `"linux"` or `"embedded"`.

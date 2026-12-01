@@ -101,6 +101,18 @@ export interface GeaIntrinsicElements {
   stepper: NativeStepperProps
   progress: NativeProgressProps
   'virtual-list': NativeVirtualListProps
+  window: NativeWindowProps
+  // The macOS native shell (macos_native_shell.mm): `<glass-split>` as the
+  // window's root (or a `<window>`'s child) becomes an NSSplitViewController
+  // with a unified NSToolbar. Elsewhere they are plain containers.
+  'glass-split': NativeShellProps
+  'glass-pane': NativeShellProps
+  toolbar: NativeShellProps
+  'toolbar-item': NativeShellProps
+  'toolbar-space': NativeShellProps
+  'toolbar-search': NativeShellProps
+  // An SF Symbol (`data-symbol="play.fill"`) tinted by the CSS color; on macOS an NSImageView.
+  symbol: NativeShellProps
   // Inline SVG (engine/ui/svg_element.h): every element is a real node, styled
   // by class and inline style and hit-tested by its geometry.
   svg: SvgRootProps
@@ -805,6 +817,45 @@ export interface RotaryEvent extends Event {
 }
 
 /**
+ * Non-standard trackpad gesture phase carried by `WheelEvent.phase` /
+ * `WheelEvent.momentumPhase`. `''` means the event is not part of that stream:
+ * a notched mouse wheel reports `''` for both, a finger-driven trackpad event
+ * reports its `phase` with `momentumPhase: ''`, and an inertial (momentum)
+ * event reports `phase: ''` with its `momentumPhase`.
+ */
+export type WheelPhase = '' | 'mayBegin' | 'began' | 'changed' | 'ended' | 'cancelled'
+
+/**
+ * A `wheel` event: a mouse wheel notch or a two-finger trackpad scroll over an
+ * element. It bubbles from the element under the pointer like a pointer event.
+ *
+ * `deltaX`/`deltaY` are in CSS px (`deltaMode` is always 0, DOM_DELTA_PIXEL)
+ * with the browser's sign convention: positive `deltaY` means the content
+ * should move up (the user scrolls toward what is below), positive `deltaX`
+ * means the content should move left (a leftward two-finger swipe with
+ * natural scrolling).
+ *
+ * `preventDefault()` consumes the event: the enclosing native scroll container
+ * does not scroll for it. Otherwise it scrolls as usual, with native momentum.
+ *
+ * `phase` / `momentumPhase` are a gea extension (the web has no gesture phase)
+ * so a handler can tell when a trackpad gesture ends without a timer: a swipe
+ * is `began`, `changed`..., `ended`, optionally followed by momentum events
+ * (`momentumPhase` `began`, `changed`..., `ended`). Targets without phase
+ * information report `''` for both; handlers that must also work there should
+ * fall back to debouncing.
+ */
+export interface WheelEvent extends PointerEvent {
+  readonly type: 'wheel'
+  readonly deltaX: number
+  readonly deltaY: number
+  readonly deltaZ: number
+  readonly deltaMode: number
+  readonly phase: WheelPhase
+  readonly momentumPhase: WheelPhase
+}
+
+/**
  * Every event type `addEventListener` can be given a typed handler for, which
  * is exactly the set the engine's own `eventTypeIndex`
  * (engine/ui/tree_events.cpp) resolves to a listener slot. A type absent here
@@ -844,11 +895,14 @@ export interface GeaEventMap {
   keyup: KeyEvent
   rotary: RotaryEvent
   scroll: Event
+  wheel: WheelEvent
+  close: Event
 }
 
 export type TouchEventHandler = (event: TouchEvent) => void
 export type PointerEventHandler = (event: PointerEvent) => void
 export type RotaryEventHandler = (event: RotaryEvent) => void
+export type WheelEventHandler = (event: WheelEvent) => void
 
 export interface NativeTouchEventAttributes {
   /** Bare JSX spellings use the same native listener publication as onX. */
@@ -893,6 +947,8 @@ export interface NativeEventAttributes extends NativeTouchEventAttributes {
   onKeyDown?: (event: KeyEvent) => void
   onKeyUp?: (event: KeyEvent) => void
   onRotary?: RotaryEventHandler
+  wheel?: WheelEventHandler
+  onWheel?: WheelEventHandler
 }
 
 export interface InputEventTarget extends Element {
@@ -2114,6 +2170,72 @@ export interface FilesController {
 
 export declare const Files: FilesController
 
+export interface MenuItemOptions {
+  label?: string
+  /** Runs on the app thread at the start of the next frame. */
+  onClick?: () => void
+  /** Defaults to true. */
+  enabled?: boolean
+  /** Shows a checkmark; the app owns the state. */
+  checked?: boolean
+  /** Defaults to true. */
+  visible?: boolean
+  /** 'Cmd+Q', 'Cmd+Shift+R', 'Alt+Enter' (Cmd, Shift, Alt/Option, Ctrl). */
+  shortcut?: string
+  /** An SF Symbol name shown beside the label. */
+  symbol?: string
+  submenu?: Menu
+  /** 'quit' terminates the app natively; the label defaults to "Quit <App>". */
+  role?: 'quit'
+}
+
+/**
+ * One native menu item. A click runs the item's current `onClick` on the app
+ * thread at the start of the next frame. Each setter crosses to native only
+ * when the value changes, so syncing a menu from app state every frame is
+ * cheap. Off macOS items are inert.
+ */
+export declare class MenuItem {
+  constructor(options: MenuItemOptions)
+  static separator(): MenuItem
+  label: string
+  enabled: boolean
+  checked: boolean
+  visible: boolean
+  /** The SF Symbol shown beside the label; '' for none. */
+  symbol: string
+  submenu: Menu | null
+  /** Reassignable: a click runs whichever function is set when it arrives. */
+  onClick: (() => void) | null
+  /** Runs the current onClick, as a click does. */
+  fire(): void
+}
+
+/**
+ * A native menu: today the right-click menu of the menu bar item
+ * (`MenuBar.setMenu`). An item lives in one menu at a time.
+ *
+ * ```ts
+ * const record = new MenuItem({ label: 'Start Recording', onClick: toggle })
+ * MenuBar.setMenu(new Menu([
+ *   new MenuItem({ label: 'Open', onClick: () => MenuBar.show() }),
+ *   MenuItem.separator(),
+ *   record,
+ *   new MenuItem({ role: 'quit', shortcut: 'Cmd+Q' }),
+ * ]))
+ * record.label = 'Stop Recording'
+ * ```
+ */
+export declare class Menu {
+  constructor(items?: MenuItem[])
+  readonly items: readonly MenuItem[]
+  append(item: MenuItem): void
+  /** Removes every item; the items stay usable. */
+  clear(): void
+  /** Releases the native menu, its items (and their submenus) and their callbacks. */
+  destroy(): void
+}
+
 /**
  * Menu bar mode (macOS): install() turns the app into a menu bar extra with an
  * SF Symbol icon and no Dock icon; the app window becomes a panel that drops
@@ -2128,6 +2250,12 @@ export interface MenuBarController {
   shown(): boolean
   show(): void
   hide(): void
+  /**
+   * The right-click (and control-click) menu of the menu bar item; null
+   * restores the built-in "Quit <App>" menu. May be called before install().
+   * A left click keeps toggling the panel.
+   */
+  setMenu(menu: Menu | null): void
 }
 
 export declare const MenuBar: MenuBarController
@@ -2511,6 +2639,93 @@ export interface NativeButtonProps extends DataAttributes, NativeEventAttributes
   ref?: GeaElement | null
   pressId?: number
   pressValue?: number
+  children?: any
+}
+
+/**
+ * `<window>`: a separate, ordinary desktop window showing this element's
+ * children, in the same process and the same reactive tree as the rest of the
+ * app (so it shares its stores).
+ *
+ * Mounting the element opens and focuses the window; unmounting it closes the
+ * window. The children are laid out against the window's content size, not the
+ * main window's, and live-resize relays them out. The element itself takes no
+ * space and paints nothing in the tree around it.
+ *
+ * When the user closes the window (the close button, Cmd-W) it is hidden and
+ * `onClose` fires; unmount the element there (`onClose={() => store.close()}`).
+ * An element that stays mounted stays hidden until `focus` changes. Changing
+ * `focus` -- any new value, e.g. a counter -- brings the window to the front
+ * (and shows it again if it was closed); `el.focus()` on a ref does the same.
+ * `<glass-split>` as the child gives the window the native split view and
+ * toolbar, exactly as it does as the main window's root.
+ *
+ * `chrome="none"` drops the title bar and its buttons so the app draws its own
+ * chrome: the children fill the whole window, the title bar is transparent and
+ * untitled, the close/minimize/zoom buttons are hidden, and the window keeps
+ * its shadow, rounded corners, edge resizing, Cmd-W/Cmd-M and a dark
+ * appearance. It can change while the window is open. Two attributes make the
+ * app's chrome work:
+ * - `data-window-drag` on an element: a mouse-down on it, or on a descendant
+ *   that has no event handler of its own and is not a text field, drags the
+ *   window; a double-click there zooms (or minimizes, per the system's
+ *   title-bar double-click setting).
+ * - `data-window-action="close" | "minimize" | "zoom"` on an element: a click
+ *   on it does that to its window. Close is the close button's path, so
+ *   `onClose` fires.
+ *
+ * Events inside the window bubble through the element's JSX ancestors as they
+ * would anywhere else in the tree (like a React portal): an ancestor's
+ * `onPointerDown`/`onKeyDown` sees them, with coordinates in the window's own
+ * space. Stop them on the `<window>` element if an ancestor must not.
+ *
+ * macOS shows the window (and, for a menu bar app, a Dock icon and app menu
+ * while any window is open). Other native targets compile it and show nothing.
+ * The browser has no such element: there it is an unknown inline element, so
+ * guard it with the platform check the app already uses for Mac-only UI.
+ */
+export interface NativeWindowProps extends DataAttributes, NativeEventAttributes {
+  key?: string | number
+  id?: string
+  class?: ClassValue
+  style?: Style
+  ref?: GeaElement | null
+  /** Title bar text. */
+  title?: string
+  /** Initial content size in points (default 960 x 640). */
+  width?: number
+  height?: number
+  /** Smallest content size the user can resize to (default 320 x 240). */
+  minWidth?: number
+  minHeight?: number
+  /** Bring the window to the front whenever this value changes. */
+  focus?: number | string
+  /** "native" (default): the system title bar. "none": the app draws its own chrome. */
+  chrome?: 'native' | 'none'
+  /** The user closed the window. The window is hidden; unmount the element. */
+  onClose?: (event: Event) => void
+  close?: (event: Event) => void
+  children?: any
+}
+
+/**
+ * The native shell's structural elements. `<glass-pane data-pane="sidebar">`
+ * gets the sidebar material; each pane's in-flow children fill the pane.
+ * `<toolbar-item data-symbol="plus" data-label="Add">` is an SF Symbol button
+ * that clicks the element whose id is its `data-action`, or fires its own
+ * `onClick` without one; `data-role="sidebar-toggle"` collapses the sidebar.
+ * `<toolbar-search>` is the toolbar's search field: it sets its own `value`
+ * and fires `onInput` as the user types.
+ */
+export interface NativeShellProps extends DataAttributes, NativeEventAttributes {
+  key?: string | number
+  id?: string
+  class?: ClassValue
+  style?: Style
+  ref?: GeaElement | null
+  value?: string
+  placeholder?: string
+  onInput?: (event: InputEvent) => void
   children?: any
 }
 
@@ -2914,8 +3129,32 @@ export interface HTMLAudioElement extends Element {
   src: string
   srcObject: MediaStream | null
   autoplay: boolean
+  /**
+   * True before the first play(), after pause(), and once a `src` file has
+   * played to its end (with `ended`). play() while already playing is a no-op.
+   */
   readonly paused: boolean
+  /**
+   * Seconds into the `src` file: 0 before the first play(), live while
+   * playing, held while paused (play() resumes there). Assigning seeks,
+   * clamped to [0, duration]: while playing, playback continues from there;
+   * while paused, the next play() starts there; at or past the end the element
+   * ends (`paused` and `ended` turn true). A srcObject stream reads 0 and
+   * ignores seeks. One file plays at a time per app: an element that starts
+   * playing pauses the one playing before it, which keeps its position.
+   */
   currentTime: number
+  /**
+   * Length of the `src` file in seconds, read from the file on first use.
+   * NaN while no src is set, when the file cannot be opened, and on backends
+   * that cannot measure it; +Infinity for a srcObject stream.
+   */
+  readonly duration: number
+  /**
+   * The `src` file played (or was seeked) to its end. play() then restarts
+   * from 0; seeking back before the end clears it.
+   */
+  readonly ended: boolean
   volume: number
   loop: boolean
   play(): Promise<void>

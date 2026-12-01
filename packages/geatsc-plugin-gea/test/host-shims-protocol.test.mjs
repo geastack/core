@@ -75,6 +75,7 @@ test("every declared event parameter type lowers to the engine event, including 
     "PressEventArgument",
     "TouchEvent",
     "RotaryEvent",
+    "WheelEvent",
     "InputEvent",
     "KeyEvent",
   ]) {

@@ -245,9 +245,10 @@ bool patchWavHeader(FILE *file, std::uint32_t dataBytes) {
 double writeWavFileOnInternalStack(const std::string &path, const std::vector<std::int16_t> &samples, int sampleRate, int channels) {
   if (path.empty()) return 0.0;
   gea::platform::storage::ensureMounted();
-  makeParentDirs(path);
+  const std::string host = gea::platform::storage::hostPath(path);
+  makeParentDirs(host);
 
-  FILE *file = std::fopen(path.c_str(), "wb");
+  FILE *file = std::fopen(host.c_str(), "wb");
   if (!file) {
 #ifdef ESP_PLATFORM
     ESP_LOGE(kMediaLogTag, "failed to open WAV for write path=%s errno=%d", path.c_str(), errno);
@@ -314,7 +315,7 @@ std::string nextDefaultRecordingPath(NativeMediaRecorderHandle handle) {
     if (recordingPathAssigned(buf)) continue;
 
     struct stat info;
-    if (stat(buf, &info) != 0 && errno == ENOENT) return buf;
+    if (stat(gea::platform::storage::hostPath(buf).c_str(), &info) != 0 && errno == ENOENT) return buf;
   }
   return {};
 }
@@ -322,10 +323,10 @@ std::string nextDefaultRecordingPath(NativeMediaRecorderHandle handle) {
 // A default name is claimed by creating the file ("x" fails if it exists), so it never replaces a file that
 // appeared after the name was picked, or this recorder's previous recording; it moves on to the next name.
 std::FILE *openRecorderOutput(RecorderState &recorder, NativeMediaRecorderHandle handle) {
-  if (!recorder.defaultPath) return std::fopen(recorder.path.c_str(), "wb");
+  if (!recorder.defaultPath) return std::fopen(gea::platform::storage::hostPath(recorder.path).c_str(), "wb");
 
   for (;;) {
-    std::FILE *file = std::fopen(recorder.path.c_str(), "wbx");
+    std::FILE *file = std::fopen(gea::platform::storage::hostPath(recorder.path).c_str(), "wbx");
     if (file || errno != EEXIST) return file;
 
     recorder.path = nextDefaultRecordingPath(handle);
@@ -336,7 +337,7 @@ std::FILE *openRecorderOutput(RecorderState &recorder, NativeMediaRecorderHandle
 bool openRecorderFileOnInternalStack(RecorderState &recorder, NativeMediaRecorderHandle handle) {
   if (recorder.path.empty()) return false;
   gea::platform::storage::ensureMounted();
-  makeParentDirs(recorder.path);
+  makeParentDirs(gea::platform::storage::hostPath(recorder.path));
   recorder.file = openRecorderOutput(recorder, handle);
   recorder.samplesWritten = 0;
   recorder.writeFailed = false;
@@ -442,7 +443,7 @@ double finalizeRecorderFile(RecorderState &recorder) {
 std::vector<std::uint8_t> readFileBytesOnInternalStack(const std::string &path) {
   if (path.empty()) return {};
   gea::platform::storage::ensureMounted();
-  FILE *file = std::fopen(path.c_str(), "rb");
+  FILE *file = std::fopen(gea::platform::storage::hostPath(path).c_str(), "rb");
   if (!file) return {};
   std::fseek(file, 0, SEEK_END);
   const long size = std::ftell(file);

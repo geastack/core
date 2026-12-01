@@ -218,6 +218,9 @@ constexpr ComputedStyle makeDefaultStyle()
 #if GEA_CSS_TEXT_TRANSFORM
 	style.text_transform = 0;
 #endif
+#if GEA_CSS_LETTER_SPACING
+	style.letter_spacing = 0;
+#endif
 #if GEA_CSS_WHITE_SPACE
 	style.white_space = 0;
 #endif

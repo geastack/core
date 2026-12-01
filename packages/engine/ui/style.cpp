@@ -537,6 +537,8 @@ bool styleEqualExceptTextPaint(const ComputedStyle &a, const ComputedStyle &b)
 	    ar.bg_radial_gradient_from_alpha != br.bg_radial_gradient_from_alpha ||
 	    ar.bg_radial_gradient_to_alpha != br.bg_radial_gradient_to_alpha ||
 	    ar.bg_radial_gradient_stop != br.bg_radial_gradient_stop ||
+	    ar.bg_radial_gradient_from_stop != br.bg_radial_gradient_from_stop ||
+	    ar.bg_radial_gradient_units != br.bg_radial_gradient_units ||
 	    ar.bg_radial_gradient_cx != br.bg_radial_gradient_cx ||
 	    ar.bg_radial_gradient_cy != br.bg_radial_gradient_cy ||
 	    ar.bg_radial_gradient_rx != br.bg_radial_gradient_rx ||
@@ -613,6 +615,7 @@ bool styleEqualExceptTextPaint(const ComputedStyle &a, const ComputedStyle &b)
 	    a.backface_hidden != b.backface_hidden ||
 	    a.text_decoration != b.text_decoration ||
 	    a.text_transform != b.text_transform ||
+	    a.letter_spacing != b.letter_spacing ||
 	    a.white_space != b.white_space ||
 	    a.text_overflow != b.text_overflow) return false;
 	return true;
@@ -732,6 +735,7 @@ bool styleEqualExceptLocalDisplayCommands(const ComputedStyle &a, const Computed
 	    a.image_fit != b.image_fit ||
 	    a.text_decoration != b.text_decoration ||
 	    a.text_transform != b.text_transform ||
+	    a.letter_spacing != b.letter_spacing ||
 	    a.white_space != b.white_space ||
 	    a.text_overflow != b.text_overflow) return false;
 	return true;
@@ -1144,7 +1148,6 @@ CssDeclarationId classifyDeclaration(const char *property)
 	if (property[0] == '-' && property[1] == '-') return CssDeclarationId::Custom;
 	if (std::strcmp(property, "color-scheme") == 0 ||
 		    std::strcmp(property, "isolation") == 0 ||
-	    std::strcmp(property, "letter-spacing") == 0 ||
 	    std::strcmp(property, "outline") == 0 ||
 	    std::strcmp(property, "scroll-snap-align") == 0 ||
 	    std::strcmp(property, "scroll-snap-type") == 0 ||
@@ -1246,6 +1249,11 @@ CssDeclarationId classifyDeclaration(const char *property)
 	if (std::strcmp(property, "border-right-color") == 0) return CssDeclarationId::BorderRightColor;
 	if (std::strcmp(property, "border-bottom-color") == 0) return CssDeclarationId::BorderBottomColor;
 	if (std::strcmp(property, "border-left-color") == 0) return CssDeclarationId::BorderLeftColor;
+	if (std::strcmp(property, "border-style") == 0) return CssDeclarationId::BorderStyle;
+	if (std::strcmp(property, "border-top-style") == 0) return CssDeclarationId::BorderTopStyle;
+	if (std::strcmp(property, "border-right-style") == 0) return CssDeclarationId::BorderRightStyle;
+	if (std::strcmp(property, "border-bottom-style") == 0) return CssDeclarationId::BorderBottomStyle;
+	if (std::strcmp(property, "border-left-style") == 0) return CssDeclarationId::BorderLeftStyle;
 	if (std::strcmp(property, "border-radius") == 0) return CssDeclarationId::BorderRadius;
 	if (std::strcmp(property, "border-top-left-radius") == 0) return CssDeclarationId::BorderTopLeftRadius;
 	if (std::strcmp(property, "border-top-right-radius") == 0) return CssDeclarationId::BorderTopRightRadius;
@@ -1269,6 +1277,7 @@ CssDeclarationId classifyDeclaration(const char *property)
 	if (std::strcmp(property, "text-align") == 0) return CssDeclarationId::TextAlign;
 	if (std::strcmp(property, "text-decoration") == 0 || std::strcmp(property, "text-decoration-line") == 0) return CssDeclarationId::TextDecoration;
 	if (std::strcmp(property, "text-transform") == 0) return CssDeclarationId::TextTransform;
+	if (std::strcmp(property, "letter-spacing") == 0) return CssDeclarationId::LetterSpacing;
 	if (std::strcmp(property, "white-space") == 0) return CssDeclarationId::WhiteSpace;
 	if (std::strcmp(property, "text-overflow") == 0) return CssDeclarationId::TextOverflow;
 	if (std::strcmp(property, "transform-style") == 0) return CssDeclarationId::TransformStyle;
@@ -1515,6 +1524,8 @@ struct CssCompiledRadialGradient {
 	std::uint8_t fromColorHasFallback = 0;
 	std::uint8_t toColorHasFallback = 0;
 	std::uint16_t stopPermille = 1000;
+	std::uint16_t fromStop = 0;
+	std::uint8_t units = 0;
 	std::int16_t cxPermille = 500;
 	std::int16_t cyPermille = 500;
 	std::int16_t rxPermille = 1000;
@@ -1540,6 +1551,9 @@ struct CssCompiledBackground {
 	std::uint8_t hasGradient = 0;
 	std::uint8_t hasOverlayGradient = 0;
 	std::uint8_t hasRadialGradient = 0;
+	// Placement lists a `background` shorthand sets per layer
+	// (`<image> <position> / <size> <repeat>`); -1 when no layer sets them.
+	std::int32_t sizeList = -1, positionList = -1, repeatList = -1;
 };
 
 struct CssCompiledGridTrack {
@@ -4602,6 +4616,8 @@ struct ParsedRadialGradient {
 	ParsedCssColor from;
 	ParsedCssColor to;
 	int stopPermille = 1000;
+	int fromStop = 0; // permille, or centi-px with kRadialGradientPxStops
+	int units = 0;    // kRadialGradientPxStops | kRadialGradientCircle
 	int cxPermille = 500;
 	int cyPermille = 500;
 	int rxPermille = 1000;
@@ -4678,6 +4694,33 @@ int colorStopPermille(const std::string &stop, int fallback)
 int colorStopPermilleUnclamped(const std::string &stop, int fallback)
 {
 	return colorStopPermilleWithLimit(stop, fallback, false);
+}
+
+// A colour stop's position as an absolute length in 1/100 px. Returns false
+// when the stop is positioned in another unit (percent, em, ...); `positioned`
+// says whether the stop carries a position at all (an unpositioned stop is
+// compatible with either unit system).
+bool colorStopCentiPx(const std::string &stop, int &centiPx, bool &positioned)
+{
+	centiPx = 0;
+	positioned = false;
+	const std::string token = gradientColorTokenForStop(stop);
+	const std::size_t tokenStart = stop.find(token);
+	const std::string rest = tokenStart == std::string::npos
+	    ? std::string()
+	    : trimCssValue(stop.substr(tokenStart + token.size()));
+	if (rest.empty()) return true;
+	const auto parts = splitWords(rest);
+	if (parts.empty()) return true;
+	positioned = true;
+	const std::string first = toLowerAscii(trimCssValue(parts[0]));
+	char *end = nullptr;
+	const double number = std::strtod(first.c_str(), &end);
+	if (!end || end == first.c_str() || !std::isfinite(number) || number < 0.0) return false;
+	const std::string unit(end);
+	if (unit != "px" && !(unit.empty() && number == 0.0)) return false;
+	centiPx = static_cast<int>(std::min(65535.0, number * 100.0 + 0.5));
+	return true;
 }
 
 int parsePercentPermille(const std::string &part, int fallback)
@@ -4807,6 +4850,7 @@ ParsedRadialGradient parseRadialGradient(const std::string &value)
 		std::vector<std::string> sizeWords;
 		for (std::size_t i = 0; i < atIndex; ++i) {
 			const std::string lower = toLowerAscii(words[i]);
+			if (lower == "circle") gradient.units |= kRadialGradientCircle;
 			if (lower == "circle" || lower == "ellipse" || lower == "closest-side" ||
 			    lower == "closest-corner" || lower == "farthest-side" || lower == "farthest-corner")
 				continue;
@@ -4827,8 +4871,21 @@ ParsedRadialGradient parseRadialGradient(const std::string &value)
 
 	gradient.from = parseGradientColorStop(parts[colorStart]);
 	gradient.to = parseGradientColorStop(parts.back());
-	gradient.stopPermille = colorStopPermille(parts.back(), 1000);
-	if (gradient.stopPermille <= 0) gradient.stopPermille = 1;
+	int fromCentiPx = 0, toCentiPx = 0;
+	bool fromPositioned = false, toPositioned = false;
+	const bool fromPx = colorStopCentiPx(parts[colorStart], fromCentiPx, fromPositioned);
+	const bool toPx = colorStopCentiPx(parts.back(), toCentiPx, toPositioned);
+	if (fromPx && toPx && toPositioned) {
+		// Absolute stops: `red 1px, transparent 1.4px` is a 1px solid disc
+		// fading out by 1.4px, whatever size the gradient box is.
+		gradient.units |= kRadialGradientPxStops;
+		gradient.fromStop = std::min(fromCentiPx, 65534);
+		gradient.stopPermille = std::max(gradient.fromStop + 1, std::min(toCentiPx, 65535));
+	} else {
+		gradient.stopPermille = colorStopPermille(parts.back(), 1000);
+		if (gradient.stopPermille <= 0) gradient.stopPermille = 1;
+		gradient.fromStop = std::max(0, std::min(colorStopPermille(parts[colorStart], 0), gradient.stopPermille - 1));
+	}
 	gradient.valid = gradient.from.valid && gradient.to.valid;
 	return gradient;
 }
@@ -6577,7 +6634,11 @@ bool compileBorderShorthandValue(const std::string &value, CssCompiledValue &com
 			compiled.values[2] = token == "groove" ? 1 : token == "ridge" ? 2 : token == "inset" ? 3 : 4;
 			continue;
 		}
-		if (token == "solid" || token == "dashed" || token == "dotted" || token == "double") continue;
+		if (token == "dashed" || token == "dotted") {
+			compiled.values[2] = token == "dashed" ? kBorderStyleDashed : kBorderStyleDotted;
+			continue;
+		}
+		if (token == "solid" || token == "double") continue;
 		if (parseCssColor(part).valid) continue;
 		if (foundWidth || isNegativeLengthLiteral(part)) return false;
 		if (token == "thin" || token == "medium" || token == "thick")
@@ -6825,6 +6886,8 @@ CssCompiledRadialGradient compileRadialGradientLayer(const ParsedRadialGradient 
 	out.fromAlpha = static_cast<std::uint8_t>(gradient.from.a);
 	out.toAlpha = static_cast<std::uint8_t>(gradient.to.a);
 	out.stopPermille = static_cast<std::uint16_t>(gradient.stopPermille);
+	out.fromStop = static_cast<std::uint16_t>(gradient.fromStop);
+	out.units = static_cast<std::uint8_t>(gradient.units);
 	out.cxPermille = static_cast<std::int16_t>(gradient.cxPermille);
 	out.cyPermille = static_cast<std::int16_t>(gradient.cyPermille);
 	out.rxPermille = static_cast<std::int16_t>(gradient.rxPermille);
@@ -7053,6 +7116,65 @@ int compileBackgroundPlacement(CssDeclarationId declaration, const std::string &
 	return list.empty() ? -2 : storeBackgroundPlacementList(list);
 }
 
+// The position, size and repeat a `background` shorthand gives each layer:
+// `radial-gradient(...) 0 0 / 14px 14px, #000`. Every layer gets an entry
+// (initial values where it says nothing), so the lists index by layer like
+// the longhands do. A list stays -1 when no layer sets that component; a
+// layer this cannot read leaves the whole placement at its initial values.
+void compileShorthandBackgroundPlacement(const std::vector<std::string> &layers, CssCompiledBackground &background)
+{
+	std::vector<CssBackgroundPair> sizes, positions, repeats;
+	bool anySize = false, anyPosition = false, anyRepeat = false;
+	auto pairFor = [](CssDeclarationId declaration, const std::string &value, CssBackgroundPair &pair) {
+		const int handle = compileBackgroundPlacement(declaration, value);
+		if (handle < 0) return false;
+		pair = backgroundPlacementLists()[handle][0];
+		return true;
+	};
+	for (const auto &raw : layers) {
+		std::string layer;
+		int depth = 0;
+		for (const char c : toLowerAscii(raw)) {
+			if (c == '(') depth++;
+			else if (c == ')' && depth > 0) depth--;
+			if (c == '/' && depth == 0) layer += " / ";
+			else layer += c;
+		}
+		std::vector<std::string> position, size, repeat;
+		bool afterSlash = false;
+		for (const auto &word : splitWords(layer)) {
+			if (word.find('(') != std::string::npos) continue; // image or colour function
+			if (word == "/") { afterSlash = true; continue; }
+			if (word == "repeat" || word == "no-repeat" || word == "repeat-x" || word == "repeat-y" ||
+			    word == "round" || word == "space") { repeat.push_back(word); afterSlash = false; continue; }
+			if (word == "none" || word == "scroll" || word == "fixed" || word == "local" ||
+			    backgroundBoxValue(word) >= 0 || parseCssColor(word).valid) { afterSlash = false; continue; }
+			if (afterSlash && size.size() < 2) size.push_back(word);
+			else if (afterSlash) return;
+			else position.push_back(word);
+		}
+		if (!size.empty() && position.empty()) return; // CSS: a size needs a position before it
+		auto join = [](const std::vector<std::string> &words) {
+			std::string out;
+			for (const auto &word : words) out += (out.empty() ? "" : " ") + word;
+			return out;
+		};
+		CssBackgroundPair pair;
+		if (!pairFor(CssDeclarationId::BackgroundPosition, position.empty() ? "0% 0%" : join(position), pair)) return;
+		positions.push_back(pair);
+		if (!pairFor(CssDeclarationId::BackgroundSize, size.empty() ? "auto" : join(size), pair)) return;
+		sizes.push_back(pair);
+		if (!pairFor(CssDeclarationId::BackgroundRepeat, repeat.empty() ? "repeat" : join(repeat), pair)) return;
+		repeats.push_back(pair);
+		anyPosition |= !position.empty();
+		anySize |= !size.empty();
+		anyRepeat |= !repeat.empty();
+	}
+	if (anyPosition) background.positionList = storeBackgroundPlacementList(positions);
+	if (anySize) background.sizeList = storeBackgroundPlacementList(sizes);
+	if (anyRepeat) background.repeatList = storeBackgroundPlacementList(repeats);
+}
+
 void applyBackgroundHandle(NodeHandle node, int handle, bool shorthand, StyleApplicationSource source)
 {
 	if (!node || !backgroundImageIsValid(handle, node.id())) return;
@@ -7061,8 +7183,10 @@ void applyBackgroundHandle(NodeHandle node, int handle, bool shorthand, StyleApp
 		setStyleValue(node, Property::BackgroundColor, background ? background->colorStyle : 0, source);
 		setStyleValue(node, Property::BackgroundAlpha, background ? background->colorAlpha : 0, source);
 		setStyleValue(node, Property::BackgroundClip, background ? background->clip : 0, source);
-		for (Property p : {Property::BackgroundSizeList, Property::BackgroundPositionList, Property::BackgroundRepeatList,
-		                   Property::BackgroundAttachmentList, Property::BackgroundOriginList}) setStyleValue(node, p, -1, source);
+		setStyleValue(node, Property::BackgroundSizeList, background ? background->sizeList : -1, source);
+		setStyleValue(node, Property::BackgroundPositionList, background ? background->positionList : -1, source);
+		setStyleValue(node, Property::BackgroundRepeatList, background ? background->repeatList : -1, source);
+		for (Property p : {Property::BackgroundAttachmentList, Property::BackgroundOriginList}) setStyleValue(node, p, -1, source);
 	}
 	setStyleValue(node, Property::BackgroundImage, handle, source);
 	setStyleValue(node, Property::HasBackground, 1, source);
@@ -7088,6 +7212,7 @@ bool compileBackgroundValue(const std::string &value, CssCompiledValue &compiled
 		const int clip = compileBackgroundClip(value, true);
 		if (clip < 0) return false;
 		background.clip = clip;
+		compileShorthandBackgroundPlacement(layers, background);
 	}
 	for (std::size_t layerIndex = 0; layerIndex < layers.size(); ++layerIndex) {
 		const auto &layerValue = layers[layerIndex];
@@ -8392,6 +8517,9 @@ bool setClassRuleValueFastUnchecked(Node &target, Property property, int value)
 #if GEA_CSS_TEXT_TRANSFORM
 	case Property::TextTransform: style.text_transform = value; return true;
 #endif
+#if GEA_CSS_LETTER_SPACING
+	case Property::LetterSpacing: style.letter_spacing = static_cast<std::int16_t>(value); return true;
+#endif
 #if GEA_CSS_WHITE_SPACE
 	case Property::WhiteSpace: style.white_space = static_cast<std::int8_t>(value); return true;
 #endif
@@ -9133,7 +9261,12 @@ void applyBackgroundValue(NodeHandle node, const std::string &value, StyleApplic
 	const auto layers = splitTopLevel(value, ',');
 	if (layers.empty() || layers.size() > 65535) return;
 	background.layerCount = layers.size();
-	if (shorthand) { const int clip = compileBackgroundClip(value, true); if (clip < 0) return; background.clip = clip; }
+	if (shorthand) {
+		const int clip = compileBackgroundClip(value, true);
+		if (clip < 0) return;
+		background.clip = clip;
+		compileShorthandBackgroundPlacement(layers, background);
+	}
 	for (std::size_t layerIndex = 0; layerIndex < layers.size(); ++layerIndex) {
 		const auto &layer = layers[layerIndex];
 		const auto line = parseGradientLineLayer(layer, node.id());
@@ -9468,6 +9601,7 @@ bool propertyAffectsDescendantStyle(Property property)
 	       property == Property::LineHeight || property == Property::LineHeightExpression || property == Property::LineHeightMultiplier ||
 	       property == Property::TextAlign ||
 	       property == Property::TextTransform ||
+	       property == Property::LetterSpacing ||
 	       property == Property::WhiteSpace || property == Property::Visibility || property == Property::BorderWidth ||
 	       (property >= Property::BorderTopWidth && property <= Property::BorderLeftWidth);
 }
@@ -9505,6 +9639,9 @@ void applyInheritedStyleDefaults(int node)
 #endif
 #if GEA_CSS_TEXT_TRANSFORM
 	style.text_transform = parentStyle.text_transform;
+#endif
+#if GEA_CSS_LETTER_SPACING
+	style.letter_spacing = parentStyle.letter_spacing;
 #endif
 #if GEA_CSS_WHITE_SPACE
 	style.white_space = parentStyle.white_space;
@@ -9635,6 +9772,11 @@ bool applyNumberDeclarationWithSource(const NodeHandle &node,
 	case CssDeclarationId::FontSize:
 		setValidatedStyleValue(node, id, Property::FontSize, length, source);
 		return true;
+	case CssDeclarationId::LetterSpacing:
+		if (!std::isfinite(value)) return false;
+		setValidatedStyleValue(node, id, Property::LetterSpacing,
+		                       static_cast<int>(std::lround(std::clamp(value * 100.0, -32768.0, 32767.0))), source);
+		return true;
 #if GEA_CSS_FONT_STRETCH
 	case CssDeclarationId::FontStretch:
 		if (!std::isfinite(value) || value <= 0) return false;
@@ -9679,6 +9821,8 @@ bool applyNumberPropertyWithSource(const NodeHandle &node, const char *property,
 }
 
 bool applyRuntimeLineHeightValue(NodeHandle node, std::uint8_t kind, const CssLengthSpec &length, StyleApplicationSource source);
+bool applyLetterSpacingValue(NodeHandle node, const std::string &value, StyleApplicationSource source);
+void applyBorderStyleValue(NodeHandle node, int side, const std::string &value, StyleApplicationSource source);
 void setAuthoredLineHeightValue(NodeHandle node, const std::string &value, StyleApplicationSource source)
 {
 	CssCompiledValue compiled;
@@ -10246,6 +10390,18 @@ bool applyKnownResolvedPropertyWithSource(NodeHandle node, CssDeclarationId decl
 	case CssDeclarationId::TextTransform:
 		setStyleValue(node, Property::TextTransform, textTransformValue(value), source);
 		return true;
+	case CssDeclarationId::LetterSpacing:
+		applyLetterSpacingValue(node, value, source);
+		return true;
+	case CssDeclarationId::BorderStyle:
+		applyBorderStyleValue(node, -1, value, source);
+		return true;
+	case CssDeclarationId::BorderTopStyle:
+	case CssDeclarationId::BorderRightStyle:
+	case CssDeclarationId::BorderBottomStyle:
+	case CssDeclarationId::BorderLeftStyle:
+		applyBorderStyleValue(node, static_cast<int>(declaration) - static_cast<int>(CssDeclarationId::BorderTopStyle), value, source);
+		return true;
 	case CssDeclarationId::WhiteSpace:
 		setStyleValue(node, Property::WhiteSpace, whiteSpaceValue(value), source);
 		return true;
@@ -10687,6 +10843,8 @@ void applyCompiledRadialGradient(RareStyle &rs, const CssCompiledRadialGradient 
 	rs.bg_radial_gradient_from_alpha = gradient.fromAlpha;
 	rs.bg_radial_gradient_to_alpha = gradient.toAlpha;
 	rs.bg_radial_gradient_stop = gradient.stopPermille;
+	rs.bg_radial_gradient_from_stop = gradient.fromStop;
+	rs.bg_radial_gradient_units = gradient.units;
 	rs.bg_radial_gradient_cx = gradient.cxPermille;
 	rs.bg_radial_gradient_cy = gradient.cyPermille;
 	rs.bg_radial_gradient_rx = gradient.rxPermille;
@@ -10737,6 +10895,8 @@ bool compiledRadialGradientMatches(const RareStyle &rs,
 	       rs.bg_radial_gradient_from_alpha == gradient.fromAlpha &&
 	       rs.bg_radial_gradient_to_alpha == gradient.toAlpha &&
 	       rs.bg_radial_gradient_stop == gradient.stopPermille &&
+	       rs.bg_radial_gradient_from_stop == gradient.fromStop &&
+	       rs.bg_radial_gradient_units == gradient.units &&
 	       rs.bg_radial_gradient_cx == gradient.cxPermille &&
 	       rs.bg_radial_gradient_cy == gradient.cyPermille &&
 	       rs.bg_radial_gradient_rx == gradient.rxPermille &&
@@ -10878,6 +11038,74 @@ bool applyCompiledFlexBasisValue(NodeHandle node, const CssCompiledValue &compil
 	return applyRuntimeFlexBasisValue(node, compiled.aux, compiled.lengths[0], source);
 }
 
+// CSS `letter-spacing`: a length (px, em, rem, calc(), ...) resolved against
+// this element's font when the declaration applies and kept in hundredths of
+// a layout pixel, so 0.05em at 13px stays 0.65px instead of rounding to 1px.
+// Percentages are not valid lengths here and leave the value unchanged.
+bool applyLetterSpacingLength(NodeHandle node, const CssLengthSpec &length, StyleApplicationSource source)
+{
+	if (!node) return false;
+	if (length.unit == CssLengthUnit::Invalid || length.unit == CssLengthUnit::Percent ||
+	    length.unit == CssLengthUnit::Auto) return false;
+	const double px = resolveCompiledLengthPixels(length, node.id(), LengthAxis::Horizontal);
+	if (!std::isfinite(px)) return false;
+	setStyleValue(node, Property::LetterSpacing, static_cast<int>(std::lround(std::clamp(px * 100.0, -32768.0, 32767.0))), source);
+	return true;
+}
+
+bool applyLetterSpacingValue(NodeHandle node, const std::string &value, StyleApplicationSource source)
+{
+	if (!node) return false;
+	const std::string lower = toLowerAscii(trimCssValue(value));
+	if (lower == "normal" || lower == "initial") {
+		setStyleValue(node, Property::LetterSpacing, 0, source);
+		return true;
+	}
+	if (lower == "inherit" || lower == "unset") {
+		const int parent = Tree::instance().node(node.id()).parent;
+		setStyleValue(node, Property::LetterSpacing,
+		              parent >= 0 ? Tree::instance().node(parent).computedStyle().letter_spacing : 0, source);
+		return true;
+	}
+	CssLengthSpec length;
+	if (!parseCompiledLengthSpec(value, length)) return false;
+	return applyLetterSpacingLength(node, length, source);
+}
+
+// `border-style` / `border-<side>-style`: one keyword per side, stored in the
+// per-side style codes border shorthands write (RareStyle::border_relief).
+// `none`/`hidden` leave the stored style alone; the border width decides.
+int borderStyleKeywordValue(const std::string &raw)
+{
+	const std::string token = toLowerAscii(trimCssValue(raw));
+	if (token == "solid" || token == "double") return 0;
+	if (token == "groove") return 1;
+	if (token == "ridge") return 2;
+	if (token == "inset") return 3;
+	if (token == "outset") return 4;
+	if (token == "dashed") return kBorderStyleDashed;
+	if (token == "dotted") return kBorderStyleDotted;
+	return -1;
+}
+
+void applyBorderStyleValue(NodeHandle node, int side, const std::string &value, StyleApplicationSource source)
+{
+	if (!node) return;
+	const auto parts = splitWords(value);
+	if (parts.empty() || parts.size() > 4) return;
+	int sides[4];
+	for (std::size_t i = 0; i < parts.size(); ++i) sides[i] = borderStyleKeywordValue(parts[i]);
+	if (parts.size() < 2) sides[1] = sides[0];
+	if (parts.size() < 3) sides[2] = sides[0];
+	if (parts.size() < 4) sides[3] = sides[1];
+	if (side >= 0) {
+		if (sides[0] >= 0) setStyleValue(node, static_cast<Property>(static_cast<int>(Property::BorderTopRelief) + side), sides[0], source);
+		return;
+	}
+	for (int edge = 0; edge < 4; ++edge)
+		if (sides[edge] >= 0) setStyleValue(node, static_cast<Property>(static_cast<int>(Property::BorderTopRelief) + edge), sides[edge], source);
+}
+
 bool applyRuntimeLengthValue(NodeHandle node,
                              CssDeclarationId declaration,
                              const CssLengthSpec &length,
@@ -10919,6 +11147,9 @@ bool applyRuntimeLengthValue(NodeHandle node,
 	case CssDeclarationId::BorderLeftWidth: if (const int width = resolveBorderWidth(length, nodeId); width >= 0) setLengthStyleValue(node, length, Property::BorderLeftWidth, width, source); return true;
 	case CssDeclarationId::FontSize:
 		setLengthStyleValue(node, length, Property::FontSize, resolveFontSizeLength(length, nodeId), source);
+		return true;
+	case CssDeclarationId::LetterSpacing:
+		applyLetterSpacingLength(node, length, source);
 		return true;
 #if GEA_CSS_TRANSFORMS
 	case CssDeclarationId::Perspective: setLengthStyleValue(node, length, Property::Perspective, resolveCompiledLengthForNode(length, nodeId, LengthAxis::Horizontal), source); return true;
@@ -11900,6 +12131,12 @@ bool removeInlineStyleProperty(NodeHandle node, const std::string &property)
 	if (property == "text-decoration" || property == "text-decoration-line")
 		return removeInlineStyleProperties(id, {Property::TextDecoration});
 	if (property == "text-transform") return removeInlineStyleProperties(id, {Property::TextTransform});
+	if (property == "letter-spacing") return removeInlineStyleProperties(id, {Property::LetterSpacing});
+	if (property == "border-style") return removeInlineStyleProperties(id, {Property::BorderRelief, Property::BorderTopRelief, Property::BorderRightRelief, Property::BorderBottomRelief, Property::BorderLeftRelief});
+	if (property == "border-top-style") return removeInlineStyleProperties(id, {Property::BorderTopRelief});
+	if (property == "border-right-style") return removeInlineStyleProperties(id, {Property::BorderRightRelief});
+	if (property == "border-bottom-style") return removeInlineStyleProperties(id, {Property::BorderBottomRelief});
+	if (property == "border-left-style") return removeInlineStyleProperties(id, {Property::BorderLeftRelief});
 	if (property == "white-space") return removeInlineStyleProperties(id, {Property::WhiteSpace});
 	if (property == "text-overflow") return removeInlineStyleProperties(id, {Property::TextOverflow});
 	if (property == "transform-style") return removeInlineStyleProperties(id, {Property::TransformStyle});
@@ -16365,6 +16602,11 @@ struct ParentStyleSnapshot {
 #else
 	static constexpr std::uint8_t text_transform = 0;
 #endif
+#if GEA_CSS_LETTER_SPACING
+	std::int16_t letter_spacing;
+#else
+	static constexpr std::int16_t letter_spacing = 0;
+#endif
 #if GEA_CSS_WHITE_SPACE
 	std::uint8_t white_space;
 #else
@@ -16409,6 +16651,9 @@ ParentStyleSnapshot snapshotParentStyle(const ComputedStyle &s)
 #if GEA_CSS_TEXT_TRANSFORM
 	out.text_transform = s.text_transform;
 #endif
+#if GEA_CSS_LETTER_SPACING
+	out.letter_spacing = s.letter_spacing;
+#endif
 #if GEA_CSS_WHITE_SPACE
 	out.white_space = s.white_space;
 #endif
@@ -16430,6 +16675,7 @@ bool parentStylesDiffer(const ParentStyleSnapshot &a, const ParentStyleSnapshot 
 	       a.font_weight != b.font_weight ||
 	    a.font_stretch != b.font_stretch || a.line_height != b.line_height || a.line_height_multiplier != b.line_height_multiplier ||
 	       a.text_align != b.text_align || a.text_transform != b.text_transform ||
+	       a.letter_spacing != b.letter_spacing ||
 	       a.white_space != b.white_space || a.visibility != b.visibility || a.border_widths != b.border_widths;
 }
 
@@ -18873,7 +19119,9 @@ std::deque<std::string> &tagTable()
 {
 	static std::atomic<std::deque<std::string> *> ready{nullptr};
 	if (auto *table = ready.load(std::memory_order_acquire)) return *table;
-	static std::deque<std::string> table = {std::string()};
+	// Index 1 is "window" whatever the app declares first: node_model.h's
+	// kWindowTagId tests `<window>` (a detached viewport root) by this id.
+	static std::deque<std::string> table = {std::string(), std::string("window")};
 	ready.store(&table, std::memory_order_release);
 	return table;
 }
@@ -18986,7 +19234,9 @@ void Tree::setTagName(int node, const char *tagName)
 	if (node < 0 || node >= state.nodeCount) return;
 	const int16_t id = internTag(tagName ? tagName : "");
 	if (state.nodes[node].tag_id == id) return;
+	const bool wasDetached = gea::embedded::ui::isDetachedRoot(state.nodes[node]);
 	state.nodes[node].tag_id = id;
+	if (wasDetached != gea::embedded::ui::isDetachedRoot(state.nodes[node])) noteDetachedRootTagChanged(node, wasDetached);
 #if GEA_UI_SVG
 	svg::noteTagChanged(node);
 #endif

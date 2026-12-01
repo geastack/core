@@ -1,4 +1,5 @@
 #include "graphics/font.h"
+#include <string>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -6,6 +7,7 @@
 
 namespace gea::platform::storage {
 bool ensureMounted() { return true; }
+std::string hostPath(const std::string &path) { return path; }
 } // namespace gea::platform::storage
 
 extern "C" bool gea_embedded_assets_prepare();

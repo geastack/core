@@ -193,7 +193,7 @@ export function cssUsageObserver(features: Set<string>, resolve?: ((node: ts.Exp
       if (name === 'float' || name === 'clear') features.add('css-floats')
       if (name === 'writing-mode' || name === 'direction') features.add('css-writing-mode')
       if (/^border(?:-(?:top|right|bottom|left))?(?:-style)?$/.test(name) &&
-          (value === undefined || /(?:inset|outset|groove|ridge|var\s*\()/i.test(value))) features.add('css-border-relief')
+          (value === undefined || /(?:inset|outset|groove|ridge|dashed|dotted|var\s*\()/i.test(value))) features.add('css-border-relief')
     },
   }
 }

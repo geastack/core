@@ -1,4 +1,5 @@
 #include "host/media.h"
+#include <string>
 #include "host/worker.h"
 
 #include <cassert>
@@ -16,7 +17,10 @@ void platform_attach_track(NativeMediaTrackHandle) { ++attached; }
 void platform_detach_track(NativeMediaTrackHandle) { ++detached; }
 }
 #ifdef GEA_RTC_STANDALONE_MEDIA_TEST
-namespace gea::platform::storage { bool ensureMounted() { return false; } }
+namespace gea::platform::storage {
+bool ensureMounted() { return false; }
+std::string hostPath(const std::string &path) { return path; }
+}
 #endif
 
 int main() {

@@ -159,6 +159,7 @@ void rootScrollImageHoldTick();
 				gea::framework::graphics::pixel::native_t fromColor;
 				gea::framework::graphics::pixel::native_t toColor;
 				uint16_t stopPermille;
+				uint16_t fromPermille; // the from colour holds up to here
 				uint8_t fromAlpha;
 				uint8_t toAlpha;
 			} radialGradient;
@@ -497,6 +498,8 @@ void rootScrollImageHoldTick();
 		static std::size_t persistentLayoutPeakAllocations();
 		static std::size_t persistentLayoutStaticBytes();
 		static std::size_t memoStorageBytes();
+		// One node's entry in a pass's scratch array (memoStorageBytes = entries x this).
+		static std::size_t memoEntryBytes();
 		// ESP: allocator usable bytes, including slack; host: requested payload.
 		static std::size_t memoPeakHeapBytes();
 		class Pass {
@@ -518,6 +521,10 @@ void rootScrollImageHoldTick();
 		// same box, so ancestors need reflow after all).
 		bool layoutNodeScoped(int scope, int treeRoot);
 		void repositionChildren(int id);
+		// The box `id`'s children were last laid out for in this pass (layout.cpp).
+		bool childrenLaidFor(int id) const;
+		void noteChildrenLaid(int id);
+		void settleChildren(int id);
 		void resolveAbsoluteCoords(int id, int parentX, int parentY);
 		// True when `n` is an inline-level box (a span/text/image without an
 		// explicit block-level display) — the inline-formatting input that makes a

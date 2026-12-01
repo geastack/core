@@ -1,4 +1,5 @@
 #include "host/audio.h"
+#include <string>
 #include "audio_stream.h"
 #include <array>
 #include <atomic>
@@ -33,7 +34,10 @@ namespace gea::host::media {
 void platform_attach_track(NativeMediaTrackHandle) {}
 void platform_detach_track(NativeMediaTrackHandle) {}
 }
-namespace gea::platform::storage { bool ensureMounted() { return false; } }
+namespace gea::platform::storage {
+bool ensureMounted() { return false; }
+std::string hostPath(const std::string &path) { return path; }
+}
 
 using namespace gea::host;
 struct Processor final : AudioWorkletProcessor {

@@ -457,6 +457,7 @@ gea::framework::graphics::pixel::native_t presentedPixelAt(int x, int y)
 namespace gea::platform::storage {
 void setMountProvider(bool (*)(void)) {}
 bool ensureMounted() { return false; }
+std::string hostPath(const std::string &path) { return path; }
 }  // namespace gea::platform::storage
 #endif
 

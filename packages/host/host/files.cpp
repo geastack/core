@@ -16,6 +16,7 @@
 #include <unistd.h>
 #endif
 
+#include "platform/file_cache.h"
 #include "platform/internal_stack.h"
 
 namespace gea::host {
@@ -51,6 +52,9 @@ bool seek(std::FILE *file, double offset) {
 #endif
 }
 
+// Where `path` lives on this host (a desktop app's "/sdcard" is a folder of its own).
+std::string at(const std::string &path) { return gea::platform::storage::hostPath(path); }
+
 template <typename Action>
 auto onStack(Action action) -> decltype(action()) {
   decltype(action()) result{};
@@ -70,20 +74,20 @@ std::string FilesFacade::dataDirectory() const {
 }
 
 bool FilesFacade::makeDirectory(const std::string &path) const {
-  return onStack([&] { return makeAll(path); });
+  return onStack([&] { return makeAll(at(path)); });
 }
 
 bool FilesFacade::exists(const std::string &path) const {
   return onStack([&] {
     struct stat info {};
-    return !path.empty() && ::stat(path.c_str(), &info) == 0;
+    return !path.empty() && ::stat(at(path).c_str(), &info) == 0;
   });
 }
 
 double FilesFacade::size(const std::string &path) const {
   return onStack([&] {
     struct stat info {};
-    if (path.empty() || ::stat(path.c_str(), &info) != 0 || S_ISDIR(info.st_mode)) return -1.0;
+    if (path.empty() || ::stat(at(path).c_str(), &info) != 0 || S_ISDIR(info.st_mode)) return -1.0;
     return static_cast<double>(info.st_size);
   });
 }
@@ -92,7 +96,7 @@ std::vector<std::uint8_t> FilesFacade::read(const std::string &path, double offs
   return onStack([&] {
     std::vector<std::uint8_t> bytes;
     if (path.empty() || offset < 0 || length <= 0) return bytes;
-    std::FILE *file = std::fopen(path.c_str(), "rb");
+    std::FILE *file = std::fopen(at(path).c_str(), "rb");
     if (!file) return bytes;
     if (seek(file, offset)) {
       bytes.resize(static_cast<std::size_t>(length));
@@ -105,7 +109,7 @@ std::vector<std::uint8_t> FilesFacade::read(const std::string &path, double offs
 
 bool FilesFacade::append(const std::string &path, const std::vector<std::uint8_t> &bytes) const {
   return onStack([&] {
-    std::FILE *file = path.empty() ? nullptr : std::fopen(path.c_str(), "ab");
+    std::FILE *file = path.empty() ? nullptr : std::fopen(at(path).c_str(), "ab");
     if (!file) return false;
     const std::size_t written = bytes.empty() ? 0 : std::fwrite(bytes.data(), 1, bytes.size(), file);
     const bool closed = std::fclose(file) == 0;
@@ -116,8 +120,9 @@ bool FilesFacade::append(const std::string &path, const std::vector<std::uint8_t
 bool FilesFacade::writeAt(const std::string &path, double offset, const std::vector<std::uint8_t> &bytes) const {
   return onStack([&] {
     if (path.empty() || offset < 0) return false;
-    std::FILE *file = std::fopen(path.c_str(), "r+b");
-    if (!file) file = std::fopen(path.c_str(), "w+b");
+    const std::string host = at(path);
+    std::FILE *file = std::fopen(host.c_str(), "r+b");
+    if (!file) file = std::fopen(host.c_str(), "w+b");
     if (!file) return false;
     bool ok = seek(file, offset);
     if (ok && !bytes.empty()) ok = std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
@@ -129,28 +134,28 @@ bool FilesFacade::truncate(const std::string &path, double size) const {
   return onStack([&] {
     if (path.empty() || size < 0) return false;
 #if defined(_WIN32)
-    std::FILE *file = std::fopen(path.c_str(), "r+b");
+    std::FILE *file = std::fopen(at(path).c_str(), "r+b");
     if (!file) return false;
     const bool ok = _chsize_s(_fileno(file), static_cast<long long>(size)) == 0;
     std::fclose(file);
     return ok;
 #else
-    return ::truncate(path.c_str(), static_cast<off_t>(size)) == 0;
+    return ::truncate(at(path).c_str(), static_cast<off_t>(size)) == 0;
 #endif
   });
 }
 
 bool FilesFacade::remove(const std::string &path) const {
-  return onStack([&] { return !path.empty() && std::remove(path.c_str()) == 0; });
+  return onStack([&] { return !path.empty() && std::remove(at(path).c_str()) == 0; });
 }
 
 bool FilesFacade::rename(const std::string &from, const std::string &to) const {
   return onStack([&] {
     if (from.empty() || to.empty()) return false;
 #if defined(_WIN32)
-    std::remove(to.c_str());
+    std::remove(at(to).c_str());
 #endif
-    return std::rename(from.c_str(), to.c_str()) == 0;
+    return std::rename(at(from).c_str(), at(to).c_str()) == 0;
   });
 }
 
