@@ -78,6 +78,7 @@ export type {
   AudioProps,
   BatteryController,
   HapticsController,
+  BackgroundSessionController,
   CryptographyController,
   OpusController,
   FilesController,

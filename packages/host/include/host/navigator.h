@@ -49,7 +49,11 @@ public:
             gea::framework::sensors::AccelerometerBackend::accelerationZ),
         gyroscopeX(gea::framework::sensors::AccelerometerBackend::gyroscopeX),
         gyroscopeY(gea::framework::sensors::AccelerometerBackend::gyroscopeY),
-        gyroscopeZ(gea::framework::sensors::AccelerometerBackend::gyroscopeZ) {}
+        gyroscopeZ(gea::framework::sensors::AccelerometerBackend::gyroscopeZ),
+        attitudeX(gea::framework::sensors::AccelerometerBackend::attitudeX),
+        attitudeY(gea::framework::sensors::AccelerometerBackend::attitudeY),
+        attitudeZ(gea::framework::sensors::AccelerometerBackend::attitudeZ),
+        attitudeW(gea::framework::sensors::AccelerometerBackend::attitudeW) {}
 
   void start() const { gea::framework::sensors::AccelerometerBackend::init(); }
   void init() const { gea::framework::sensors::AccelerometerBackend::init(); }
@@ -69,6 +73,10 @@ public:
   AccelerometerValueProperty gyroscopeX;
   AccelerometerValueProperty gyroscopeY;
   AccelerometerValueProperty gyroscopeZ;
+  AccelerometerValueProperty attitudeX;
+  AccelerometerValueProperty attitudeY;
+  AccelerometerValueProperty attitudeZ;
+  AccelerometerValueProperty attitudeW;
 };
 
 using IMU = AccelerometerFacade;

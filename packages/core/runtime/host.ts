@@ -191,6 +191,10 @@ declare const navigator: {
 }
 
 declare const __gea_Accelerometer: {
+  readonly attitudeX: number
+  readonly attitudeY: number
+  readonly attitudeZ: number
+  readonly attitudeW: number
   readonly x: number
   readonly y: number
   readonly z: number
@@ -472,6 +476,12 @@ declare const __gea_MenuBar: {
 }
 declare const __gea_Haptics: {
   vibrate(durationMs: number, strength: number): boolean
+}
+declare const __gea_BackgroundSession: {
+  start(type: string): boolean
+  stop(): void
+  state(): string
+  active(): boolean
 }
 declare const __gea_Battery: {
   charging(): boolean
@@ -1420,6 +1430,20 @@ export const MenuBar = {
 export const Haptics = {
   vibrate(durationMs: number, strength = 100): boolean {
     return __gea_Haptics.vibrate(durationMs, strength)
+  },
+}
+export const BackgroundSession = {
+  start(type: string): boolean {
+    return __gea_BackgroundSession.start(type)
+  },
+  stop(): void {
+    __gea_BackgroundSession.stop()
+  },
+  state(): string {
+    return __gea_BackgroundSession.state()
+  },
+  active(): boolean {
+    return __gea_BackgroundSession.active()
   },
 }
 export const Battery = {

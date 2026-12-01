@@ -606,6 +606,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           MenuBar: "gea::host::MenuBar",
           __gea_MenuBar: "gea::host::MenuBar",
           Haptics: "gea::host::Haptics",
+          BackgroundSession: "gea::host::BackgroundSession",
           Profiler: "gea::host::Profiler",
           Battery: "gea::host::Battery",
           Notify: "gea::host::Notify",
@@ -628,6 +629,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           __gea_Led: "gea::host::Led",
           __gea_Clock: "gea::host::Clock",
           __gea_Haptics: "gea::host::Haptics",
+          __gea_BackgroundSession: "gea::host::BackgroundSession",
           __gea_Profiler: "gea::host::Profiler",
           __gea_Battery: "gea::host::Battery",
           __gea_Notify: "gea::host::Notify",
@@ -1680,12 +1682,24 @@ export function createGeaHostShims(): HostShimDefinitions {
           Haptics: {
             vibrate: "gea::host::Haptics.vibrate",
           },
+          BackgroundSession: {
+            start: "gea::host::BackgroundSession.start",
+            stop: "gea::host::BackgroundSession.stop",
+            state: "gea::host::BackgroundSession.state",
+            active: "gea::host::BackgroundSession.active",
+          },
           Battery: {
             charging: "gea::host::Battery.charging",
             level: "gea::host::Battery.level",
           },
           __gea_Haptics: {
             vibrate: "gea::host::Haptics.vibrate",
+          },
+          __gea_BackgroundSession: {
+            start: "gea::host::BackgroundSession.start",
+            stop: "gea::host::BackgroundSession.stop",
+            state: "gea::host::BackgroundSession.state",
+            active: "gea::host::BackgroundSession.active",
           },
           __gea_Battery: {
             charging: "gea::host::Battery.charging",
@@ -1825,6 +1839,10 @@ export function createGeaHostShims(): HostShimDefinitions {
             gyroscopeX: "gea::host::Accelerometer.gyroscopeX",
             gyroscopeY: "gea::host::Accelerometer.gyroscopeY",
             gyroscopeZ: "gea::host::Accelerometer.gyroscopeZ",
+            attitudeX: "gea::host::Accelerometer.attitudeX",
+            attitudeY: "gea::host::Accelerometer.attitudeY",
+            attitudeZ: "gea::host::Accelerometer.attitudeZ",
+            attitudeW: "gea::host::Accelerometer.attitudeW",
           },
           __gea_Accelerometer: {
             tiltX: "gea::host::Accelerometer.tiltX",
@@ -1838,6 +1856,10 @@ export function createGeaHostShims(): HostShimDefinitions {
             gyroscopeX: "gea::host::Accelerometer.gyroscopeX",
             gyroscopeY: "gea::host::Accelerometer.gyroscopeY",
             gyroscopeZ: "gea::host::Accelerometer.gyroscopeZ",
+            attitudeX: "gea::host::Accelerometer.attitudeX",
+            attitudeY: "gea::host::Accelerometer.attitudeY",
+            attitudeZ: "gea::host::Accelerometer.attitudeZ",
+            attitudeW: "gea::host::Accelerometer.attitudeW",
           },
           Camera: {
             width: "gea::host::Camera.width",
@@ -3612,6 +3634,24 @@ export function createGeaHostShims(): HostShimDefinitions {
               returnType: "bool",
             },
           },
+          BackgroundSession: {
+            start: {
+              emit: "gea::host::BackgroundSession.start({args})",
+              returnType: "bool",
+            },
+            stop: {
+              emit: "gea::host::BackgroundSession.stop({args})",
+              returnType: "void",
+            },
+            state: {
+              emit: "gea::host::BackgroundSession.state({args})",
+              returnType: "std::string",
+            },
+            active: {
+              emit: "gea::host::BackgroundSession.active({args})",
+              returnType: "bool",
+            },
+          },
           Battery: {
             charging: {
               emit: "gea::host::Battery.charging({args})",
@@ -3626,6 +3666,24 @@ export function createGeaHostShims(): HostShimDefinitions {
           __gea_Haptics: {
             vibrate: {
               emit: "gea::host::Haptics.vibrate({args})",
+              returnType: "bool",
+            },
+          },
+          __gea_BackgroundSession: {
+            start: {
+              emit: "gea::host::BackgroundSession.start({args})",
+              returnType: "bool",
+            },
+            stop: {
+              emit: "gea::host::BackgroundSession.stop({args})",
+              returnType: "void",
+            },
+            state: {
+              emit: "gea::host::BackgroundSession.state({args})",
+              returnType: "std::string",
+            },
+            active: {
+              emit: "gea::host::BackgroundSession.active({args})",
               returnType: "bool",
             },
           },

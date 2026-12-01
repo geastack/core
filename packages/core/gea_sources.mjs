@@ -95,7 +95,7 @@ export function cxxSources(env = process.env) {
     ...cpp(join(host, 'host'), [
       'timers', 'worker', 'input', 'device', 'display', 'fetch', 'media', 'rtc', 'websocket', 'http', 'wifi',
       'ble', 'audio', 'audio_worklet', 'audio_buffer_runtime', 'video', 'mjpeg', 'image', 'touch', 'imu', 'memory', 'camera', 'geolocation',
-      'tile_loader', 'crypto', 'opus', 'files', 'menu', 'menu_bar',
+      'tile_loader', 'crypto', 'opus', 'files', 'menu', 'menu_bar', 'background',
       // The no-GPIO backend; empty on ESP32, which builds host/gpio.cpp.
       'gpio_unavailable'
     ]),
