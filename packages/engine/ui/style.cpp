@@ -4099,7 +4099,7 @@ int lineHeightForLength(int nodeId, bool rootRelative)
 	    (basis == g_fontSizeBasisNode || basis == g_lineHeightBasisNode)) basis = state.nodes[basis].parent;
 	if (basis >= 0 && basis < state.nodeCount) {
 		const auto &style = state.nodes[basis].computedStyle();
-		if (style.line_height > 0) return style.line_height;
+		if (style.line_height != 0) return usedLineHeight(style.line_height, 0);
 		return TextRenderer::measureHeight(" ", style.font_id, currentFontSizeForNode(basis));
 	}
 	return TextRenderer::measureHeight(" ", gea::framework::graphics::FontRegistry::familyId("serif"),
@@ -4380,17 +4380,17 @@ int parseLineHeightForNode(const std::string &rawValue, int nodeId)
 	const double scalar = std::strtod(value.c_str(), &end);
 	if (end) {
 		while (*end == ' ') ++end;
-		if (*end == '\0') return roundToInt(static_cast<double>(currentFontSizeForNode(nodeId)) * scalar);
-		if (end[0] == '%') return roundToInt(static_cast<double>(currentFontSizeForNode(nodeId)) * scalar / 100.0);
+		if (*end == '\0') return storedLineHeight(roundToInt(static_cast<double>(currentFontSizeForNode(nodeId)) * scalar));
+		if (end[0] == '%') return storedLineHeight(roundToInt(static_cast<double>(currentFontSizeForNode(nodeId)) * scalar / 100.0));
 		const std::string unit = toLowerAscii(trimCssValue(end));
-		if (unit == "em") return roundToInt(currentFontSizeForNode(nodeId) * scalar);
+		if (unit == "em") return storedLineHeight(roundToInt(currentFontSizeForNode(nodeId) * scalar));
 		if (unit == "rem") {
 			int root = nodeId;
 			const auto &state = treeState();
 			while (root >= 0 && root < state.nodeCount && state.nodes[root].parent >= 0) root = state.nodes[root].parent;
-			return roundToInt(currentFontSizeForNode(root) * scalar);
+			return storedLineHeight(roundToInt(currentFontSizeForNode(root) * scalar));
 		}
-		if (unit == "pt") return cssPixelLength(scalar * 4.0 / 3.0);
+		if (unit == "pt") return storedLineHeight(cssPixelLength(scalar * 4.0 / 3.0));
 	}
 	return parseLengthForNode(value, nodeId, LengthAxis::Vertical);
 }
@@ -10649,13 +10649,13 @@ int resolveLineHeightMultiplier(int nodeId, int bits)
 {
 	float multiplier = 0;
 	std::memcpy(&multiplier, &bits, sizeof(multiplier));
-	return roundToInt(std::clamp(static_cast<double>(currentFontSizeForNode(nodeId)) * multiplier, 0.0, 32767.0));
+	return storedLineHeight(roundToInt(std::clamp(static_cast<double>(currentFontSizeForNode(nodeId)) * multiplier, 0.0, 32767.0)));
 }
 
 int resolveLineHeightExpression(int nodeId, int expression)
 {
 	LineHeightBasisScope scope(nodeId);
-	return std::max(0, resolveLayoutSizeExpression(nodeId, expression, false));
+	return storedLineHeight(resolveLayoutSizeExpression(nodeId, expression, false));
 }
 
 int resolveLayoutFlexBasis(int nodeId, int percentageBasis, bool horizontal)
@@ -12808,7 +12808,7 @@ bool applyRuntimeLineHeightValue(NodeHandle node,
 		}
 		setStyleValue(node,
 		              Property::LineHeight,
-		              resolveCompiledLengthForNode(length, nodeId, LengthAxis::Vertical),
+		              storedLineHeight(resolveCompiledLengthForNode(length, nodeId, LengthAxis::Vertical)),
 		              source);
 		return true;
 	}

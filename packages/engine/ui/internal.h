@@ -708,6 +708,11 @@ void rootScrollImageHoldTick();
 		static bool backfaceSubtreeHidden(const Node &node);
 		static bool isTransformableBox(const Node &node);
 		static int transformedDepth(const Node &node, bool usePrevious);
+		// The screen half-plane where `node`'s plane is in front of its opaque
+		// parent's in their 3D rendering context, when the planes cross along a
+		// vertical or horizontal screen line. The parent paints first, so the
+		// node is clipped there and the parent shows where it is in front.
+		static bool frontOfParentPlane(const Node &node, int *x0, int *y0, int *x1, int *y1);
 		// True iff any node in the tree carries a transform/perspective this frame
 		// or last (cached once per refresh). Lets paint-order sorting skip the 3D
 		// depth walk entirely for all-2D trees.

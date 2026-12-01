@@ -614,8 +614,8 @@ bool rasterizedTextInkBounds(const char *text,
 	if (maxWidth <= 0) maxWidth = 32767;
 
 	const int fontLineHeight = font.lineHeight();
-	const int lineAdvance = lineHeight > 0 ? lineHeight : fontLineHeight;
-	const int lineBoxOffset = lineHeight > 0 ? (lineAdvance - fontLineHeight) / 2 : 0;
+	const int lineAdvance = usedLineHeight(lineHeight, fontLineHeight);
+	const int lineBoxOffset = lineHeight != 0 ? (lineAdvance - fontLineHeight) / 2 : 0;
 	bool any = false;
 	int bx0 = 0;
 	int by0 = 0;
@@ -770,8 +770,8 @@ int rasterizedSingleLineInkCenterOffsetY(const char *text,
 	if (!ink.valid) return 0;
 
 	const int fontLineHeight = font.lineHeight();
-	const int lineAdvance = lineHeight > 0 ? lineHeight : fontLineHeight;
-	const int lineBoxOffset = lineHeight > 0 ? (lineAdvance - fontLineHeight) / 2 : 0;
+	const int lineAdvance = usedLineHeight(lineHeight, fontLineHeight);
+	const int lineBoxOffset = lineHeight != 0 ? (lineAdvance - fontLineHeight) / 2 : 0;
 	const int baseline = lineBoxOffset + font.ascender();
 	const int iy0 = baseline - ink.above;
 	const int offset = roundedHalf((lineAdvance - 1) - (iy0 + baseline - 1));
@@ -802,8 +802,8 @@ bool recordProjectedRasterText(const Node &node, const char *text, uint8_t /*par
  if (lineWidth <= 0) return true;
 
 	const int fontLineHeight = font.lineHeight();
-	const int lineAdvance = node.computedStyle().line_height > 0 ? node.computedStyle().line_height : fontLineHeight;
-	const int lineBoxOffset = node.computedStyle().line_height > 0 ? (lineAdvance - fontLineHeight) / 2 : 0;
+	const int lineAdvance = usedLineHeight(node.computedStyle().line_height, fontLineHeight);
+	const int lineBoxOffset = node.computedStyle().line_height != 0 ? (lineAdvance - fontLineHeight) / 2 : 0;
 	const int srcX = tx + alignedOffset(LayoutEngine::physicalTextAlign(node), tw, lineWidth);
 	const int srcY = ty + lineBoxOffset;
 	const int srcW = lineWidth;
@@ -926,10 +926,10 @@ public:
 			int hw = 0;
 			int hh = 0;
 			if ((letterSpacing != 0 &&
-			     gea_host_measure_text_with_spacing(text, maxWidth, fontId, fontSize, fontWeight, fontStretch, lineHeight, letterSpacing, &hw, &hh)) ||
-			    gea_host_measure_text_with_variations(text, maxWidth, fontId, fontSize, fontWeight, fontStretch, lineHeight, &hw, &hh) ||
-			    gea_host_measure_text_with_style(text, maxWidth, fontId, fontSize, fontWeight, lineHeight, &hw, &hh) ||
-			    gea_host_measure_text_with_line_height(text, maxWidth, fontId, fontSize, lineHeight, &hw, &hh) ||
+			     gea_host_measure_text_with_spacing(text, maxWidth, fontId, fontSize, fontWeight, fontStretch, std::max(0, lineHeight), letterSpacing, &hw, &hh)) ||
+			    gea_host_measure_text_with_variations(text, maxWidth, fontId, fontSize, fontWeight, fontStretch, std::max(0, lineHeight), &hw, &hh) ||
+			    gea_host_measure_text_with_style(text, maxWidth, fontId, fontSize, fontWeight, std::max(0, lineHeight), &hw, &hh) ||
+			    gea_host_measure_text_with_line_height(text, maxWidth, fontId, fontSize, std::max(0, lineHeight), &hw, &hh) ||
 			    gea_host_measure_text(text, maxWidth, fontId, fontSize, &hw, &hh)) {
 				TextMeasure m;
 				m.width = hw;
@@ -958,7 +958,7 @@ public:
 		int glyphHeight = static_cast<int>(kBitmapFontHeight * scale + 0.5f);
 		if (glyphWidth < 1) glyphWidth = 1;
 		if (glyphHeight < 1) glyphHeight = 1;
-		const int lineAdvance = lineHeight > 0 ? lineHeight : glyphHeight;
+		const int lineAdvance = usedLineHeight(lineHeight, glyphHeight);
 
 		int maxLineWidth = 0;
 		int lines = 1;
@@ -983,7 +983,7 @@ public:
 
 		gea::framework::graphics::RasterizedFont font = gea::framework::graphics::FontRegistry::rasterizedFamily(fontId, fontSize, fontWeight, fontStretch);
 		if (!font.valid()) return result;
-		const int lineAdvance = lineHeight > 0 ? lineHeight : font.lineHeight();
+		const int lineAdvance = usedLineHeight(lineHeight, font.lineHeight());
 
 		int maxLineWidth = 0;
 		int lines = 1;
@@ -1041,7 +1041,7 @@ GlyphAdvanceSource advanceSourceForNode(const Node &node)
 		if (src.font.valid()) {
 			src.rasterized = true;
 			src.valid = true;
-			src.lineAdvance = node.computedStyle().line_height > 0 ? node.computedStyle().line_height : src.font.lineHeight();
+			src.lineAdvance = usedLineHeight(node.computedStyle().line_height, src.font.lineHeight());
 			return src;
 		}
 	}
@@ -1051,7 +1051,7 @@ GlyphAdvanceSource advanceSourceForNode(const Node &node)
 	if (src.glyphWidth < 1) src.glyphWidth = 1;
 	int glyphHeight = static_cast<int>(kBitmapFontHeight * scale + 0.5f);
 	if (glyphHeight < 1) glyphHeight = 1;
-	src.lineAdvance = node.computedStyle().line_height > 0 ? node.computedStyle().line_height : glyphHeight;
+	src.lineAdvance = usedLineHeight(node.computedStyle().line_height, glyphHeight);
 	src.valid = true;
 	return src;
 }
@@ -1563,8 +1563,8 @@ private:
 		if (!font.valid()) return;
 
 		const int glyphHeight = font.lineHeight();
-		const int lineAdvance = lineHeight > 0 ? lineHeight : glyphHeight;
-		const int lineBoxOffset = lineHeight > 0 ? (lineAdvance - glyphHeight) / 2 : 0;
+		const int lineAdvance = usedLineHeight(lineHeight, glyphHeight);
+		const int lineBoxOffset = lineHeight != 0 ? (lineAdvance - glyphHeight) / 2 : 0;
 		// The space advance only serves hanging-space alignment, which a
 		// start-aligned run without text-align-last never does: skip the glyph
 		// lookup on that common path. lineAlignment() returns a non-zero
@@ -1709,8 +1709,8 @@ private:
 		if (!font.valid()) return;
 
 		const int glyphHeight = font.lineHeight();
-		const int lineAdvance = lineHeight > 0 ? lineHeight : glyphHeight;
-		const int lineBoxOffset = lineHeight > 0 ? (lineAdvance - glyphHeight) / 2 : 0;
+		const int lineAdvance = usedLineHeight(lineHeight, glyphHeight);
+		const int lineBoxOffset = lineHeight != 0 ? (lineAdvance - glyphHeight) / 2 : 0;
 		const int lineBoxY = y + lineBoxOffset;
 		if (lineBoxY > clipY1 || lineBoxY + glyphHeight - 1 < clipY0) return;
 		if (maxWidth <= 0) maxWidth = 32767;
@@ -1821,7 +1821,7 @@ private:
 		int glyphHeight = static_cast<int>(kBitmapFontHeight * scale + 0.5f);
 		if (glyphWidth < 1) glyphWidth = 1;
 		if (glyphHeight < 1) glyphHeight = 1;
-		const int lineAdvance = lineHeight > 0 ? lineHeight : glyphHeight;
+		const int lineAdvance = usedLineHeight(lineHeight, glyphHeight);
 
 		const char *lineStart = text;
 		int penY = y;
@@ -2180,9 +2180,9 @@ bool TextRenderer::canFragmentInlineRuns(const Node &node)
 	const int fontId = node.computedStyle().font_id;
 	const int fontSize = node.computedStyle().font_size > 0 ? node.computedStyle().font_size : kBitmapFontHeight;
 	const bool hostMeasures =
-	    gea_host_measure_text_with_variations("Mg",32767,fontId,fontSize,node.computedStyle().font_weight,node.computedStyle().font_stretch,node.computedStyle().line_height,&w,&h) ||
-	    gea_host_measure_text_with_style("Mg", 32767, fontId, fontSize, node.computedStyle().font_weight, node.computedStyle().line_height, &w, &h) ||
-	    gea_host_measure_text_with_line_height("Mg", 32767, fontId, fontSize, node.computedStyle().line_height, &w, &h) ||
+	    gea_host_measure_text_with_variations("Mg",32767,fontId,fontSize,node.computedStyle().font_weight,node.computedStyle().font_stretch,std::max<int>(0, node.computedStyle().line_height),&w,&h) ||
+	    gea_host_measure_text_with_style("Mg", 32767, fontId, fontSize, node.computedStyle().font_weight, std::max<int>(0, node.computedStyle().line_height), &w, &h) ||
+	    gea_host_measure_text_with_line_height("Mg", 32767, fontId, fontSize, std::max<int>(0, node.computedStyle().line_height), &w, &h) ||
 	    gea_host_measure_text("Mg", 32767, fontId, fontSize, &w, &h);
 	cached = hostMeasures ? 0 : 1;
 	return cached != 0;
@@ -2201,7 +2201,7 @@ TextRenderer::InlineFontMetrics TextRenderer::inlineFontMetrics(const ComputedSt
 		gea::framework::graphics::Glyph x{};
 		if (font.glyph('x', &x) && x.bearingY > 0) metrics.xHeight = x.bearingY;
 	}
-	const int lineAdvance = style.line_height > 0 ? style.line_height : glyphHeight;
+	const int lineAdvance = usedLineHeight(style.line_height, glyphHeight);
 	metrics.strutAscent = (lineAdvance - glyphHeight) / 2 + metrics.ascent;
 	metrics.strutDescent = lineAdvance - metrics.strutAscent;
 	return metrics;
@@ -2212,8 +2212,8 @@ int TextRenderer::baselineOffset(const Node &node, bool last)
 	const int fontSize = node.computedStyle().font_size > 0 ? node.computedStyle().font_size : 16;
 	const auto font = gea::framework::graphics::FontRegistry::rasterizedFamily(node.computedStyle().font_id, fontSize, node.computedStyle().font_weight, node.computedStyle().font_stretch);
 	if (!font.valid()) return node.layout.height + node.computedStyle().margin[2];
-	const int lineAdvance = node.computedStyle().line_height > 0 ? node.computedStyle().line_height : font.lineHeight();
-	const int halfLeading = node.computedStyle().line_height > 0 ? (lineAdvance - font.lineHeight()) / 2 : 0;
+	const int lineAdvance = usedLineHeight(node.computedStyle().line_height, font.lineHeight());
+	const int halfLeading = node.computedStyle().line_height != 0 ? (lineAdvance - font.lineHeight()) / 2 : 0;
 	int offset = boxInset(node.computedStyle(), 0) + halfLeading + font.ascender();
 	// A line clamp keeps the first line_clamp_lines lines: the last baseline is
 	// the last kept line's.
@@ -2803,7 +2803,7 @@ void GEA_TEXT_HOT_SRAM TextRenderer::record(const Node &node, uint8_t parentAlph
 		const int projectedFontSize = static_cast<int>(textScale * kBitmapFontHeight + 0.5f);
 		const int projectedLineHeight = n->computedStyle().line_height > 0
 		                                  ? static_cast<int>(static_cast<float>(n->computedStyle().line_height) * projectedScale + 0.5f)
-		                                  : 0;
+		                                  : n->computedStyle().line_height;
 		commandLineHeight = projectedLineHeight;
 		const TextMeasure projectedMeasure =
 		    TextMetrics::measure(measureText, 32767, n->computedStyle().font_id, projectedFontSize, projectedLineHeight, n->computedStyle().font_weight, n->computedStyle().font_stretch);
@@ -3168,7 +3168,7 @@ void TextDrawer::drawVerticalLines(const DisplayCommand &command, const char *te
 	const int whiteSpace = command.text.whiteSpace;
 	const int maxWidth = whiteSpace == 1 || whiteSpace == 2 ? 32767 : command.text.maxWidth;
 	const int indent = command.text.firstLineIndent;
-	const int lineAdvance = command.text.lineHeight > 0 ? command.text.lineHeight : glyphHeight;
+	const int lineAdvance = usedLineHeight(command.text.lineHeight, glyphHeight);
 	const int align = command.text.align;
 	int clipX0, clipY0, clipX1, clipY1;
 	gea::platform::display::Display::clip(&clipX0, &clipY0, &clipX1, &clipY1);
@@ -3242,8 +3242,8 @@ __attribute__((noinline)) void TextDrawer::drawVertical(const DisplayCommand &co
 	    gea::framework::graphics::FontRegistry::rasterizedFamily(command.text.fontId, fontSize);
 	if (command.text.fontId >= 0 && font.valid()) {
 		const int glyphHeight = font.lineHeight();
-		const int lineAdvance = command.text.lineHeight > 0 ? command.text.lineHeight : glyphHeight;
-		const int lineBoxOffset = command.text.lineHeight > 0 ? (lineAdvance - glyphHeight) / 2 : 0;
+		const int lineAdvance = usedLineHeight(command.text.lineHeight, glyphHeight);
+		const int lineBoxOffset = command.text.lineHeight != 0 ? (lineAdvance - glyphHeight) / 2 : 0;
 		gea::framework::graphics::Glyph space{};
 		const int spaceAdvance = hangSpaces ? (font.glyph(' ', &space) ? space.advance : font.sizePx() / 2) : 0;
 		drawVerticalLines(command, text, glyphHeight, spaceAdvance, [&font](int cp, int next) { return font.advance(cp, next); },
