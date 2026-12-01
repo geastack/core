@@ -38,9 +38,10 @@ class TextBackgroundClipScope {
 	bool active_ = false;
 public:
 	// background-clip: text (3), or the text half of border-area text (5).
-	TextBackgroundClipScope(const Node &node, int clip) : active_(clip == 3 || clip == 5) {
-		if (active_) previous_ = DisplayList::instance().setRecordingTextClipOwner(
-		    static_cast<int>(&node - Tree::instance().nodes()));
+	// `outside` records paint outside the text instead (an owner of -2 - id).
+	TextBackgroundClipScope(const Node &node, int clip, bool outside = false) : active_(clip == 3 || clip == 5) {
+		const int id = static_cast<int>(&node - Tree::instance().nodes());
+		if (active_) previous_ = DisplayList::instance().setRecordingTextClipOwner(outside ? -2 - id : id);
 	}
 	~TextBackgroundClipScope() { if (active_) DisplayList::instance().setRecordingTextClipOwner(previous_); }
 };
@@ -283,13 +284,14 @@ uint8_t backgroundLayerBlend(const Node &node, int layer)
 // background-blend-mode of an image layer whose replay blends with the
 // canvas: only where its lower layers (or the colour, which takes the bottom
 // layer's clip) paint all of its own painting area, since past them the canvas
-// holds what is behind the element. The blended replay has no text mask, so a
-// text-clipped layer paints normally.
+// holds what is behind the element. A text-clipped layer replays inside the
+// text mask, where the element's lower layers have painted.
 uint8_t imageLayerBlend(const Node &node, int layer, int clip)
 {
-	if (clip == 3 || clip == 5) return 0;
+	if (clip == 5) return 0;
 	const uint8_t mode = backgroundLayerBlend(node, layer);
 	if (!mode) return 0;
+	if (clip == 3) return mode;
 	// border-box (0) holds padding-box (1) holds content-box (2), and holds
 	// the border area (4); the border area and text hold only themselves.
 	auto covers = [](int below, int above) { return below == above || (below <= 2 && above <= 2 && below <= above) || (below == 0 && above == 4); };
@@ -2182,6 +2184,32 @@ bool recordPlacedBackgrounds(const Node &geometry, const Node &source, bool canv
 				}
 				for (const auto &rect : ring)
 					if (!paintArea(rect[0], rect[1], rect[2], rect[3], true)) return true;
+				blendOverride = -1;
+				continue;
+			}
+		}
+#endif
+#if GEA_CSS_BACKGROUND_LAYERS && GEA_CSS_BACKGROUND_IMAGES
+		// A blended image layer whose lower paint is all clipped to the text
+		// blends inside the text and paints normally outside it.
+		if (raster && clip != 3 && clip != 5 && !canvas && !imageLayerBlend(source, layer, clip)) {
+			const uint8_t mode = backgroundLayerBlend(source, layer);
+			bool textBelow = mode != 0;
+			for (int lower = layer + 1; lower < r.bg_image_layer_count && textBelow; ++lower)
+				textBelow = StyleValues::backgroundClip(source.computedStyle(), lower) == 3;
+			if (textBelow && source.computedStyle().has_bg)
+				textBelow = StyleValues::backgroundClip(source.computedStyle(), r.bg_image_layer_count - 1) == 3;
+			if (textBelow) {
+				blendOverride = mode;
+				{
+					TextBackgroundClipScope inside(source, 3);
+					if (!paintArea(x, y, w, h, false)) return true;
+				}
+				blendOverride = 0;
+				{
+					TextBackgroundClipScope outside(source, 3, true);
+					if (!paintArea(x, y, w, h, false)) return true;
+				}
 				blendOverride = -1;
 				continue;
 			}

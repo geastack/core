@@ -201,6 +201,21 @@ extern "C" __attribute__((weak)) void gea_replay_stage_pipeline(bool) {}
 // its rows sit dirty in the cache until the publish writes them back.
 extern "C" __attribute__((weak)) void gea_display_note_direct_draw() {}
 namespace {
+// Splits an 8-bit channel for an ordered dither into an RGB565 level `q` and
+// how far the value lies toward the next level (0-254). Levels are measured as
+// the panel expands them back to 8 bits (bit replication), so a value a level
+// shows exactly, such as a colour already rounded to RGB565, does not dither.
+void rgb565DitherSplit(int value, int levels, std::uint8_t &q, std::uint8_t &rem)
+{
+	value = value < 0 ? 0 : value > 255 ? 255 : value;
+	const auto expand = [levels](int level) { return levels == 63 ? (level << 2) | (level >> 4) : (level << 3) | (level >> 2); };
+	int level = value * levels / 255;
+	while (level < levels && expand(level + 1) <= value) ++level;
+	while (level > 0 && expand(level) > value) --level;
+	q = static_cast<std::uint8_t>(level);
+	rem = static_cast<std::uint8_t>(level >= levels ? 0 : (value - expand(level)) * 255 / (expand(level + 1) - expand(level)));
+}
+
 // A repaint this large (a quarter of an 800x480 panel) is a burst: a tab's
 // first scroll, a content swap. Raster it through the display's SRAM strips
 // even where per-frame repaints go direct -- unstaged, its PSRAM writes starve
@@ -1355,12 +1370,8 @@ int gLastScrollUiFrame = -1000;
 
 		int quantizeDithered(int value, int maxValue, int threshold)
 		{
-			value = clampByte(value);
-			const int scaled = value * maxValue;
-			const int base = scaled / 255;
-			if (base >= maxValue)
-				return maxValue;
-			const int remainder = scaled - base * 255;
+			std::uint8_t base = 0, remainder = 0;
+			rgb565DitherSplit(value, maxValue, base, remainder);
 			return base + (remainder * 64 > threshold * 255 ? 1 : 0);
 		}
 
@@ -4365,25 +4376,7 @@ int gLastScrollUiFrame = -1000;
 					slot = &slots[slotRR];
 					slotRR = (slotRR + 1) % kTransformedGradientLutSlots;
 				}
-				auto split = [](int value, int levels, std::uint8_t *q, std::uint8_t *rem)
-				{
-					if (value <= 0)
-					{
-						*q = 0;
-						*rem = 0;
-						return;
-					}
-					if (value >= 255)
-					{
-						*q = static_cast<std::uint8_t>(levels);
-						*rem = 0;
-						return;
-					}
-					const int scaled = value * levels;
-					const int qq = scaled / 255;
-					*q = static_cast<std::uint8_t>(qq);
-					*rem = static_cast<std::uint8_t>(scaled - qq * 255);
-				};
+				auto split = [](int value, int levels, std::uint8_t *q, std::uint8_t *rem) { rgb565DitherSplit(value, levels, *q, *rem); };
 				for (int b = 0; b <= 250; b++)
 				{
 					const int permille = b * 4;
@@ -6828,11 +6821,7 @@ int gLastScrollUiFrame = -1000;
 			static DitherStop ditherStop(int r, int g, int b, uint8_t alpha)
 			{
 				DitherStop stop{};
-				auto split = [](int value, int levels, uint8_t &q, uint8_t &rem) {
-					const int scaled = std::clamp(value, 0, 255) * levels;
-					q = static_cast<uint8_t>(scaled / 255);
-					rem = static_cast<uint8_t>(scaled % 255);
-				};
+				const auto split = rgb565DitherSplit;
 				split(r, 31, stop.qR, stop.remR);
 				split(g, 63, stop.qG, stop.remG);
 				split(b, 31, stop.qB, stop.remB);
@@ -7990,12 +7979,29 @@ int gLastScrollUiFrame = -1000;
 #if GEA_CSS_MULTICOL
 				copyOffset = columnCopyOffset(command);
 #endif
-				collectTextInk(command.textClipOwner, command.textClipOwner, x0, y0, x1, y1, ink, true, copyOffset);
-				if (ink.empty()) return;
+				// An owner below -1 inverts the mask: the command paints outside the
+				// text of node -2 - owner.
+				const bool inverted = command.textClipOwner < -1;
+				const int owner = inverted ? -2 - command.textClipOwner : command.textClipOwner;
+				collectTextInk(owner, owner, x0, y0, x1, y1, ink, true, copyOffset);
 				DisplayCommand paint = command;
 				paint.textClipOwner = -1;
+				if (ink.empty()) {
+					if (inverted) replay(paint);
+					return;
+				}
 				int index = -1;
-				const int groupStart = textClipGroupStart(command, &index);
+				const int groupStart = inverted ? -1 : textClipGroupStart(command, &index);
+				// The same layer painted outside the text follows (an opaque layer
+				// blended only over text-clipped paint): it covers each partly
+				// covered pixel's remainder, so this copy writes its full colour there.
+				bool outsideFollows = false;
+				for (int k = index + 1; !inverted && index >= 0 && k < state.commandCount; ++k) {
+					const DisplayCommand &next = state.commands[k];
+					if (next.textClipOwner == -2 - owner) { outsideFollows = true; break; }
+					if (next.textClipOwner != owner && next.type != DisplayCommandType::PushClip &&
+					    next.type != DisplayCommandType::PopClip && next.type != DisplayCommandType::SetAlpha) break;
+				}
 				// Stack-local, bounded scratch remains safe if independent dirty rows
 				// are replayed on separate workers. No viewport-sized backing store.
 				constexpr int chunkSize = 128;
@@ -8018,6 +8024,8 @@ int gLastScrollUiFrame = -1000;
 								coverage[px-x] = 255;
 						Display::popClip();
 					}
+					if (inverted)
+						for (int i = 0; i < width; ++i) coverage[i] = static_cast<uint8_t>(255 - coverage[i]);
 					if (std::any_of(coverage, coverage+width, [](uint8_t a) { return a != 0; })) {
 						for (int i = 0; i < width; ++i) before[i] = canvas->readPixelNative(x+i, y);
 						replay(paint);
@@ -8034,7 +8042,7 @@ int gLastScrollUiFrame = -1000;
 							for (int i = 0; i < width; ++i) under[i] = canvas->readPixelNative(x+i, y);
 							replay(paint);
 							for (int i = 0; i < width; ++i) {
-								if (coverage[i] == 255 || coverage[i] == 0) {
+								if (coverage[i] == 255 || coverage[i] == 0 || outsideFollows) {
 									canvas->writePixelNativeExact(x+i, y, coverage[i] ? painted[i] : before[i]);
 									continue;
 								}
@@ -8046,7 +8054,7 @@ int gLastScrollUiFrame = -1000;
 								canvas->writePixelNativeExact(x+i, y, pixel::packNative8(b[0], b[1], b[2]));
 							}
 						} else {
-							for (int i = 0; i < width; ++i) if (coverage[i] != 255)
+							for (int i = 0; i < width; ++i) if (coverage[i] != 255 && (!outsideFollows || coverage[i] == 0))
 								canvas->writePixelNativeExact(x+i, y, coverage[i] == 0 ? before[i] :
 								    pixel::blendNative(canvas->readPixelNative(x+i, y), before[i], coverage[i]));
 						}
@@ -8084,7 +8092,7 @@ int gLastScrollUiFrame = -1000;
 
 			static void GEA_RENDER_HOT_SRAM replay(const DisplayCommand &c)
 			{
-				if (c.textClipOwner >= 0 && c.type != DisplayCommandType::SetAlpha &&
+				if (c.textClipOwner != -1 && c.type != DisplayCommandType::SetAlpha &&
 				    c.type != DisplayCommandType::PushClip && c.type != DisplayCommandType::PopClip) {
 					replayTextClipped(c);
 					return;
@@ -8878,7 +8886,7 @@ int gLastScrollUiFrame = -1000;
 
 			bool append(const DisplayCommand &c)
 			{
-				if (c.textClipOwner >= 0) return false;
+				if (c.textClipOwner != -1) return false;
 				if (c.type == DisplayCommandType::FillRoundedRect)
 					return appendBox(c.fillRoundedRect.x,
 													 c.fillRoundedRect.y,
@@ -11045,7 +11053,7 @@ int gLastScrollUiFrame = -1000;
 						spanX0 = x0;
 					if (spanX1 > x1)
 						spanX1 = x1;
-					if (spanX0 > spanX1 || c.textClipOwner >= 0)
+					if (spanX0 > spanX1 || c.textClipOwner != -1)
 						continue;
 					// The recorded paint bbox must also cover the span (guards against
 					// any recording that paints less than the command rect suggests).
@@ -11220,7 +11228,7 @@ int gLastScrollUiFrame = -1000;
 
 			static bool replayFillRectInRegion(const DisplayCommand &c, const DisplayReplayRegion &region)
 			{
-				if (c.textClipOwner >= 0) return false;
+				if (c.textClipOwner != -1) return false;
 				if (c.type != DisplayCommandType::FillRect || !commandOverlapsRegion(c, region))
 					return false;
 				int x0 = c.fill.x;
@@ -11244,7 +11252,7 @@ int gLastScrollUiFrame = -1000;
 
 			static bool replayContainedRoundedRectFillInRegion(const DisplayCommand &c, int x0, int y0, int x1, int y1)
 			{
-				if (c.textClipOwner >= 0) return false;
+				if (c.textClipOwner != -1) return false;
 				if (c.type != DisplayCommandType::FillRoundedRect)
 					return false;
 				if (!regionInsideRetainedBackground(c, x0, y0, x1, y1))
@@ -11870,13 +11878,13 @@ int gLastScrollUiFrame = -1000;
 					// Only a fill spanning the whole viewport width, with the clip
 					// leaving it whole, is the same at every offset.
 					const bool spans = curX0 <= vx && curX1 >= vx1;
-					if (spans && c.type == DisplayCommandType::FillRect && c.textClipOwner < 0 &&
+					if (spans && c.type == DisplayCommandType::FillRect && c.textClipOwner == -1 &&
 					    c.fill.x <= vx && c.fill.x + c.fill.w - 1 >= vx1)
 					{
 						band(c.fill.y, c.fill.y + c.fill.h - 1, c.fill.color);
 						continue;
 					}
-					if (spans && c.type == DisplayCommandType::FillRoundedRect && c.textClipOwner < 0 &&
+					if (spans && c.type == DisplayCommandType::FillRoundedRect && c.textClipOwner == -1 &&
 					    c.fillRoundedRect.x <= vx && c.fillRoundedRect.x + c.fillRoundedRect.w - 1 >= vx1)
 					{
 						const auto &f = c.fillRoundedRect;
@@ -12175,7 +12183,7 @@ int gLastScrollUiFrame = -1000;
 
 	DisplayCommand *DisplayList::append()
 	{
-		if (recordingTextClipOwner >= 0) state.textClippedBackgrounds = true;
+		if (recordingTextClipOwner != -1) state.textClippedBackgrounds = true;
 		if (state.appendOverride)
 		{
 			if (!state.appendOverrideCount || *state.appendOverrideCount >= state.appendOverrideCapacity)

@@ -442,7 +442,9 @@ bool styleEqualExceptTextPaint(const ComputedStyle &a, const ComputedStyle &b)
 	    a.align_self != b.align_self ||
 	    a.gap != b.gap ||
 	    ar.grid_column_count != br.grid_column_count ||
-	    ar.grid_row_count != br.grid_row_count) return false;
+	    ar.grid_row_count != br.grid_row_count ||
+	    ar.grid_column_repeat != br.grid_column_repeat ||
+	    ar.grid_row_repeat != br.grid_row_repeat) return false;
 #if GEA_CSS_GRID
 	for (int i = 0; i < kMaxGridTracks; ++i) {
 		if (ar.grid_column_type[i] != br.grid_column_type[i] ||
@@ -700,7 +702,9 @@ bool styleEqualExceptLocalDisplayCommands(const ComputedStyle &a, const Computed
 	    a.align_self != b.align_self ||
 	    a.gap != b.gap ||
 	    ar.grid_column_count != br.grid_column_count ||
-	    ar.grid_row_count != br.grid_row_count) return false;
+	    ar.grid_row_count != br.grid_row_count ||
+	    ar.grid_column_repeat != br.grid_column_repeat ||
+	    ar.grid_row_repeat != br.grid_row_repeat) return false;
 #if GEA_CSS_GRID
 	for (int i = 0; i < kMaxGridTracks; ++i) {
 		if (ar.grid_column_type[i] != br.grid_column_type[i] ||
@@ -1404,6 +1408,8 @@ CssDeclarationId classifyDeclaration(const char *property)
 	if (std::strcmp(property, "column-width") == 0) return CssDeclarationId::ColumnWidth;
 	if (std::strcmp(property, "column-fill") == 0) return CssDeclarationId::ColumnFill;
 	if (std::strcmp(property, "column-span") == 0) return CssDeclarationId::ColumnSpan;
+	if (std::strcmp(property, "break-before") == 0) return CssDeclarationId::BreakBefore;
+	if (std::strcmp(property, "break-after") == 0) return CssDeclarationId::BreakAfter;
 	if (std::strcmp(property, "clear") == 0) return CssDeclarationId::Clear;
 	if (std::strcmp(property, "direction") == 0) return CssDeclarationId::Direction;
 	if (std::strcmp(property, "writing-mode") == 0) return CssDeclarationId::WritingMode;
@@ -1828,6 +1834,8 @@ struct CssCompiledGridTrack {
 
 struct CssCompiledGridTemplate {
 	std::uint8_t count = 0;
+	// RareStyle::grid_column_repeat's encoding of an automatic repeat.
+	std::uint8_t autoRepeat = 0;
 	CssCompiledGridTrack tracks[kMaxGridTracks];
 };
 
@@ -7187,10 +7195,24 @@ bool parseGridTemplateSpec(const std::string &value, CssCompiledGridTemplate &gr
 		if (startsWith(lower, "repeat(")) {
 			if (lower.back() != ')') return false;
 			const auto parts = splitTopLevel(functionInner(token, "repeat"), ',');
-			int count;
-			if (parts.size() != 2 || !parseOrder(parts[0], count) || count <= 0) return false;
+			if (parts.size() != 2) return false;
 			const auto tracks = splitFunctionAwareWords(parts[1]);
 			if (tracks.empty()) return false;
+			// An automatic repeat (one per template) of fixed sizes is kept once
+			// and repeated by grid layout (CSS Grid 7.2.3.2).
+			const std::string countWord = toLowerAscii(trimCssValue(parts[0]));
+			if (countWord == "auto-fill" || countWord == "auto-fit") {
+				if (grid.autoRepeat || grid.count + tracks.size() > static_cast<std::size_t>(kMaxGridTracks)) return false;
+				const int start = grid.count;
+				for (const auto &track : tracks) {
+					if (!appendCompiledGridTrackToken(track, grid)) return false;
+					if (grid.tracks[grid.count - 1].type != 1) return false;
+				}
+				grid.autoRepeat = static_cast<std::uint8_t>(0x80 | (countWord == "auto-fit" ? 0x40 : 0) | (start << 3) | (grid.count - start - 1));
+				continue;
+			}
+			int count;
+			if (!parseOrder(parts[0], count) || count <= 0) return false;
 			for (int i = 0; i < std::min(count, kMaxGridTracks); ++i)
 				for (const auto &track : tracks)
 					if (!appendCompiledGridTrackToken(track, grid)) return false;
@@ -7896,6 +7918,17 @@ int textFillWrites(CssDeclarationId declaration, const std::string &value, Stati
 int multicolWrites(CssDeclarationId declaration, const std::string &value, StaticStylePropertyValue out[4])
 {
 	const auto words = splitWords(toLowerAscii(trimCssValue(value)));
+	if (declaration == CssDeclarationId::BreakBefore || declaration == CssDeclarationId::BreakAfter) {
+		static const char *const kKeywords[] = {"auto", "avoid", "always", "all", "avoid-page", "page", "left", "right",
+		                                        "recto", "verso", "avoid-column", "column", "avoid-region", "region"};
+		if (words.size() != 1 || std::find_if(std::begin(kKeywords), std::end(kKeywords), [&](const char *k) { return words[0] == k; }) == std::end(kKeywords))
+			return 0;
+		// Only column breaks fragment here: column, and always (the innermost
+		// fragmentation context, the columns).
+		out[0] = {declaration == CssDeclarationId::BreakBefore ? Property::BreakBeforeColumn : Property::BreakAfterColumn,
+		          words[0] == "column" || words[0] == "always"};
+		return 1;
+	}
 	if (declaration == CssDeclarationId::ColumnSpan) {
 		if (words.size() != 1 || (words[0] != "none" && words[0] != "all")) return 0;
 		out[0] = {Property::ColumnSpanAll, words[0] == "all"};
@@ -8975,6 +9008,7 @@ void applyCompiledGridTemplateValue(NodeHandle node, const CssCompiledGridTempla
 		    : track.value;
 	}
 	count = static_cast<std::int8_t>(trackCount);
+	(columns ? rs.grid_column_repeat : rs.grid_row_repeat) = grid.autoRepeat;
 	target.render.dirty = 1;
 	target.render.layout_dirty = 1;
 #if GEA_CSS_SCROLLING
@@ -9115,6 +9149,15 @@ bool setClassRuleValueFastUnchecked(Node &target, Property property, int value)
 	case Property::ColumnSpanAll: {
 		const int bit = lineClampFlagBit(property);
 		auto &flags = rstyleMut(style).line_clamp_flags;
+		flags = static_cast<uint8_t>(value ? flags | bit : flags & ~bit);
+		return true;
+	}
+#endif
+#if GEA_CSS_MULTICOL
+	case Property::BreakBeforeColumn:
+	case Property::BreakAfterColumn: {
+		const int bit = property == Property::BreakBeforeColumn ? 1 : 2;
+		auto &flags = rstyleMut(style).break_flags;
 		flags = static_cast<uint8_t>(value ? flags | bit : flags & ~bit);
 		return true;
 	}
@@ -11188,6 +11231,8 @@ bool applyKnownResolvedPropertyWithSource(NodeHandle node, CssDeclarationId decl
 	case CssDeclarationId::ColumnWidth:
 	case CssDeclarationId::ColumnFill:
 	case CssDeclarationId::ColumnSpan:
+	case CssDeclarationId::BreakBefore:
+	case CssDeclarationId::BreakAfter:
 	case CssDeclarationId::BorderStyle:
 	case CssDeclarationId::BorderTopStyle:
 	case CssDeclarationId::BorderRightStyle:
@@ -13408,6 +13453,8 @@ bool removeInlineStyleProperty(NodeHandle node, const std::string &property)
 	if (property == "column-width") return removeInlineStyleProperties(id, {Property::ColumnWidthSet, Property::ColumnWidth});
 	if (property == "column-fill") return removeInlineStyleProperties(id, {Property::ColumnFillAuto});
 	if (property == "column-span") return removeInlineStyleProperties(id, {Property::ColumnSpanAll});
+	if (property == "break-before") return removeInlineStyleProperties(id, {Property::BreakBeforeColumn});
+	if (property == "break-after") return removeInlineStyleProperties(id, {Property::BreakAfterColumn});
 	if (property == "clear") return removeInlineStyleProperties(id, {Property::Clear});
 	if (property == "direction") return removeInlineStyleProperties(id, {Property::Direction});
 	if (property == "writing-mode") return removeInlineStyleProperties(id, {Property::WritingMode});
