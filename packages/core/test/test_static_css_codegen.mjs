@@ -29,6 +29,7 @@ fs.writeFileSync(path.join(appDir, 'styles.css'), `
 .scale-depth { transform: scaleZ(2) scaleZ(3); }
 .motion-control { transition: width 650ms ease, border-radius 650ms linear; animation-play-state: paused; }
 .shaded-border { border: 10px groove #000000; border-left: 8px ridge #804020; }
+.broken-border { border: 1px dashed #0a4a20; border-top: 1px dashed #0a4a20; border-bottom: 2px dotted #ff0000; }
 
 .zoom:hover { background-color: #00ff00; }
 
@@ -109,6 +110,12 @@ const generated = fs.readFileSync(path.join(outDir, 'gea-style-registration.cppf
 
 assert.match(generated, /registerStaticRule\("shaded-border", "border", "10px groove #000000"/)
 assert.match(generated, /registerStaticRule\("shaded-border", "border-left", "8px ridge #804020"/)
+// Dashed/dotted are per-side border-style codes 5/6: a full `border` keeps the
+// runtime shorthand (the compact width+colour rule cannot carry a style), and
+// side shorthands write the style code beside width and colour.
+assert.match(generated, /registerStaticRule\("broken-border", "border", "1px dashed #0a4a20"/)
+assert.match(generated, /registerStaticPropertyRule\([^;]*"broken-border"[^;]*Property::BorderTopRelief,\s*5/)
+assert.match(generated, /registerStaticPropertyRule\([^;]*"broken-border"[^;]*Property::BorderBottomRelief,\s*6/)
 assert.match(generated, /registerStaticPropertyGroupRule\([^;]*"zoom"[^;]*Property::BorderRelief,\s*0/)
 assert.match(generated, /registerStaticPropertyRule\([^;]*"zoom"[^;]*Property::BorderBottomRelief,\s*0/)
 assert.match(generated, /registerStaticPropertyGroupRule\([^;]*"zoom"[^;]*Property::BorderColorCurrent,\s*1/)

@@ -2530,7 +2530,9 @@ function cssStaticBorderRadiusValue(property, rawValue) {
 
 function cssStaticBorderValue(property, rawValue) {
   if (property !== 'border') return null
-  if (/\b(?:groove|ridge|inset|outset)\b/i.test(rawValue)) return null
+  // registerStaticBorderRule carries width and colour only; a border-style
+  // keyword other than solid needs the shorthand path that also sets it.
+  if (/\b(?:groove|ridge|inset|outset|dashed|dotted)\b/i.test(rawValue)) return null
   const parts = splitCssWords(rawValue.trim())
   if (parts.length === 0) return null
   const width = parseStaticCssLengthSpec(parts[0])
@@ -2575,7 +2577,9 @@ function cssStaticBorderShorthandValue(property, rawValue) {
     }
   }
   if (!targets.side && color && !colorVar) return null
-  return { setup: width.setup, widthTarget: targets.width, reliefTarget: targets.width.replace('Width', 'Relief'),
+  // Per-side border-style codes (engine RareStyle::border_relief): 5 dashed, 6 dotted.
+  const relief = /\bdashed\b/i.test(rawValue) ? 5 : /\bdotted\b/i.test(rawValue) ? 6 : 0
+  return { setup: width.setup, widthTarget: targets.width, reliefTarget: targets.width.replace('Width', 'Relief'), relief,
     currentColorTarget: `${targets.color}ColorCurrent`, width: width.spec, color, colorVar }
 }
 
@@ -2824,6 +2828,11 @@ function parseStaticRadialGradientRefLayer(rawLayer) {
   const from = parseStaticGradientStopRef(parts[colorStart])
   const to = parseStaticGradientStopRef(parts[parts.length - 1])
   if (!from || !to) return null
+  // The static registration carries only a percent end stop. A positioned
+  // start stop, or a px/em stop (`circle, red 1px, transparent 1.4px`), is
+  // left to the native parser, which keeps both stops and their units.
+  const positioned = raw => splitCssWords(raw.trim()).length > 1
+  if (positioned(parts[colorStart]) || (positioned(parts[parts.length - 1]) && to.stopPermille === null)) return null
   let stopPermille = to.stopPermille === null ? 1000 : Math.max(0, Math.min(1000, to.stopPermille))
   if (stopPermille <= 0) stopPermille = 1
   return {
@@ -3665,7 +3674,7 @@ function emitCssRuleRegistrations(kind, selector, name, value, mediaCondition) {
       const calls = [
         ...borderShorthand.setup,
         `__gea_stylesheet.registerStaticLengthSpecRule(${staticSelectorKind(kind)}, ${JSON.stringify(selector)}, gea::embedded::ui::StaticStyleLengthProperty::${borderShorthand.widthTarget}, ${staticLengthSpecCode(borderShorthand.width)}${mediaArg});`,
-        `__gea_stylesheet.registerStaticPropertyRule(${staticSelectorKind(kind)}, ${JSON.stringify(selector)}, gea::embedded::ui::Property::${borderShorthand.reliefTarget}, 0${mediaArg});`,
+        `__gea_stylesheet.registerStaticPropertyRule(${staticSelectorKind(kind)}, ${JSON.stringify(selector)}, gea::embedded::ui::Property::${borderShorthand.reliefTarget}, ${borderShorthand.relief}${mediaArg});`,
       ]
       if (borderShorthand.colorVar) {
         const colorVar = borderShorthand.colorVar

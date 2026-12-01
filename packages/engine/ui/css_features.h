@@ -139,6 +139,10 @@
 #define GEA_CSS_TEXT_TRANSFORM 1
 #endif
 
+#ifndef GEA_CSS_LETTER_SPACING
+#define GEA_CSS_LETTER_SPACING 1
+#endif
+
 #ifndef GEA_CSS_VISIBILITY
 #define GEA_CSS_VISIBILITY 1
 #endif

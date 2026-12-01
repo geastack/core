@@ -294,13 +294,31 @@ DisplayCommand *appendRadialGradientRectRaw(const Node &node, int x, int y, int 
 	cmd->radialGradient.tr = node.computedStyle().border_radius[GEA_CSS_RADIUS_INDEX(1)];
 	cmd->radialGradient.br = node.computedStyle().border_radius[GEA_CSS_RADIUS_INDEX(2)];
 	cmd->radialGradient.bl = node.computedStyle().border_radius[GEA_CSS_RADIUS_INDEX(3)];
-	cmd->radialGradient.cxPermille = rstyle(node.computedStyle()).bg_radial_gradient_cx;
-	cmd->radialGradient.cyPermille = rstyle(node.computedStyle()).bg_radial_gradient_cy;
-	cmd->radialGradient.rxPermille = rstyle(node.computedStyle()).bg_radial_gradient_rx;
-	cmd->radialGradient.ryPermille = rstyle(node.computedStyle()).bg_radial_gradient_ry;
-	cmd->radialGradient.fromColor = rstyle(node.computedStyle()).bg_radial_gradient_from_color;
-	cmd->radialGradient.toColor = rstyle(node.computedStyle()).bg_radial_gradient_to_color;
-	cmd->radialGradient.stopPermille = rstyle(node.computedStyle()).bg_radial_gradient_stop;
+	const auto &r = rstyle(node.computedStyle());
+	cmd->radialGradient.cxPermille = r.bg_radial_gradient_cx;
+	cmd->radialGradient.cyPermille = r.bg_radial_gradient_cy;
+	cmd->radialGradient.rxPermille = r.bg_radial_gradient_rx;
+	cmd->radialGradient.ryPermille = r.bg_radial_gradient_ry;
+	cmd->radialGradient.fromColor = r.bg_radial_gradient_from_color;
+	cmd->radialGradient.toColor = r.bg_radial_gradient_to_color;
+	cmd->radialGradient.stopPermille = r.bg_radial_gradient_stop;
+	cmd->radialGradient.fromPermille = r.bg_radial_gradient_from_stop;
+	if ((r.bg_radial_gradient_units & kRadialGradientPxStops) && w > 0 && h > 0) {
+		// Absolute stops (centi-px from the centre). The rasterizer measures in
+		// permille of a radius relative to this box, so pick a radius R that
+		// covers the stops and express both stops and radii against it. The
+		// ellipse keeps its aspect; `circle` has equal radii in px.
+		const double toPx = r.bg_radial_gradient_stop / 100.0, fromPx = r.bg_radial_gradient_from_stop / 100.0;
+		const double aspect = (r.bg_radial_gradient_units & kRadialGradientCircle) || r.bg_radial_gradient_rx <= 0
+		    ? 1.0 : (static_cast<double>(h) * r.bg_radial_gradient_ry) / (static_cast<double>(w) * r.bg_radial_gradient_rx);
+		const double radius = std::max({toPx, static_cast<double>(w), static_cast<double>(h)});
+		auto permille = [](double v) { return static_cast<int>(std::min(32767.0, std::max(1.0, v + 0.5))); };
+		cmd->radialGradient.rxPermille = static_cast<int16_t>(permille(radius * 1000.0 / w));
+		cmd->radialGradient.ryPermille = static_cast<int16_t>(permille(radius * aspect * 1000.0 / h));
+		cmd->radialGradient.stopPermille = static_cast<uint16_t>(std::min(1000, permille(toPx * 1000.0 / radius)));
+		cmd->radialGradient.fromPermille = static_cast<uint16_t>(std::min<int>(cmd->radialGradient.stopPermille - 1,
+		    static_cast<int>(fromPx * 1000.0 / radius + 0.5)));
+	}
 	cmd->radialGradient.fromAlpha = rstyle(node.computedStyle()).bg_radial_gradient_from_alpha;
 	cmd->radialGradient.toAlpha = rstyle(node.computedStyle()).bg_radial_gradient_to_alpha;
 	return cmd;
@@ -1525,7 +1543,7 @@ void appendReliefBordersWithAlpha(const Node &node, uint8_t parentAlpha)
 			const bool inset = relief == 3 || (relief == 1 && band == 0) || (relief == 2 && band == 1);
 			const bool shadedDark = (side == 0 || side == 3) == inset;
 			int bx0, by0, bx1, by1; boundsFromCorners(xs, ys, &bx0, &by0, &bx1, &by1);
-			appendFillQuadWithAlpha(xs, ys, relief == 0 ? color : shadedDark ? dark : light,
+			appendFillQuadWithAlpha(xs, ys, !isShadedBorderRelief(relief) ? color : shadedDark ? dark : light,
 			                        borderPaintAlpha(node.computedStyle(), side), parentAlpha, bx0, by0, bx1 - bx0 + 1, by1 - by0 + 1);
 		}
 	}
@@ -2396,6 +2414,9 @@ gea::host::DOMRect NodeHandle::getBoundingClientRect() const
 	int remaining = tree.nodeCount();
 	for (int ancestor = id(); ancestor >= 0 && ancestor < tree.nodeCount() && remaining-- > 0;
 	     ancestor = tree.node(ancestor).parent) {
+		// A `<window>` root is `display: none` only to the tree around it; its
+		// subtree is laid out as its own root and its boxes are window-relative.
+		if (tree.isDetachedRoot(ancestor)) break;
 		if (tree.node(ancestor).computedStyle().display == kDisplayNone)
 			return gea::host::DOMRect::create();
 	}

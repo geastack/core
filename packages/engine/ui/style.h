@@ -233,6 +233,7 @@ enum class Property : int {
 	SvgStrokeLinecap,
 	SvgStrokeLinejoin,
 	SvgFillRule,
+	LetterSpacing,
 	Count
 };
 
@@ -376,7 +377,13 @@ enum class StyleDeclaration : std::uint8_t {
 	SvgStrokeOpacity,
 	SvgStrokeLinecap,
 	SvgStrokeLinejoin,
-	SvgFillRule
+	SvgFillRule,
+	LetterSpacing,
+	BorderStyle,
+	BorderTopStyle,
+	BorderRightStyle,
+	BorderBottomStyle,
+	BorderLeftStyle
 };
 
 class Style {

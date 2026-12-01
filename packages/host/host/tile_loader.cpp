@@ -69,7 +69,7 @@ std::int64_t nowUs() {
 
 std::vector<std::uint8_t> readWholeFile(const std::string &path) {
   std::vector<std::uint8_t> out;
-  std::FILE *f = std::fopen(path.c_str(), "rb");
+  std::FILE *f = std::fopen(gea::platform::storage::hostPath(path).c_str(), "rb");
   if (!f) return out;
   std::fseek(f, 0, SEEK_END);
   const long size = std::ftell(f);
@@ -193,7 +193,8 @@ volatile bool g_prune_pending = false;
 
 // Delete every tiles/<z> level directory whose z is NOT in the keep CSV.
 // Depth-2 tree remove (z/x/y.png) over FAT — worker core only.
-void pruneTileLevels(const std::string &root, const std::string &keepCsv) {
+void pruneTileLevels(const std::string &logicalRoot, const std::string &keepCsv) {
+  const std::string root = gea::platform::storage::hostPath(logicalRoot);
   std::unordered_set<std::string> keep;
   std::string token;
   for (char c : keepCsv + ",") {
@@ -244,7 +245,8 @@ void pruneTileLevels(const std::string &root, const std::string &keepCsv) {
 // One-time census of the persistent tile cache: logs how many tiles each zoom
 // level holds (tiles/<z>/<x>/<y>.png). Runs once on the worker core before the
 // first job — readdir over FAT is slow, so it must never touch the frame task.
-void logTileCensus(const std::string &root) {
+void logTileCensus(const std::string &logicalRoot) {
+  const std::string root = gea::platform::storage::hostPath(logicalRoot);
   DIR *zDir = opendir(root.c_str());
   if (!zDir) return;
   int totalFiles = 0;

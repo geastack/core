@@ -13,7 +13,7 @@ if [[ "$(uname)" == "Darwin" ]]; then
   SOURCES+=("$ROOT/packages/host/host/files_apple.mm")
   EXTRA+=(-fobjc-arc)
 fi
-"$CXX_BIN" -std=c++20 -O1 -I"$ROOT/packages/host/include" "${EXTRA[@]}" "${SOURCES[@]}" -o "$BUILD_DIR/files"
+"$CXX_BIN" -std=c++20 -O1 -I"$ROOT/packages/host/include" -I"$ROOT/packages/core/include" "${EXTRA[@]}" "${SOURCES[@]}" -o "$BUILD_DIR/files"
 APPLE_DATA="$HOME/Library/Application Support/files"
 APPLE_DATA_EXISTED=0
 [[ -d "$APPLE_DATA" ]] && APPLE_DATA_EXISTED=1

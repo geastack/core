@@ -12,6 +12,7 @@
 #include "gea/embedded.h"
 #include "host/backends.h"
 #include "host/gpio.h"
+#include "host/menu.h"
 #include "host/worker.h"
 #include "ui/canvas_element.h"
 #include "ui/node_features.h"
@@ -212,6 +213,7 @@ void Application::unmount()
 	gea::embedded::ui::CanvasRenderingContext2D::releaseAllStates();
 #endif
 	gea::host::gpio::pendingCallbacks = nullptr;
+	gea::host::menu::reset();
 	gea::framework::display::Underlay::clear();
 	gea::framework::graphics::Canvas::invalidateTextRasterCache();
 	gea::framework::graphics::Canvas::releaseShapeCaches();
@@ -343,8 +345,9 @@ void Application::frame(int timestampMs)
 #if defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) && GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
 	applicationFramePhaseSet(ApplicationFramePhase::DrainMicrotasks);
 	drainProgramMicrotasks();
-	// Pin edges first, so state they change renders in this frame.
+	// Pin edges and menu clicks first, so state they change renders in this frame.
 	gea::host::gpio::runCallbacks();
+	gea::host::menu::runCallbacks();
 	applicationFramePhaseSet(ApplicationFramePhase::AnimationFrameCallbacks);
 	gea::host::runAnimationFrameCallbacks(timestampMs);
 	drainProgramMicrotasks();
@@ -372,7 +375,9 @@ void Application::frame(int timestampMs)
 
 	// Pin edges (Gpio/Digital callbacks): after the microtasks, before rAF, so
 	// state they change renders in this frame. Their microtasks drain with rAF's.
+	// Menu clicks (MenuItem onClick) run at the same point, for the same reason.
 	gea::host::gpio::runCallbacks();
+	gea::host::menu::runCallbacks();
 
 	startUs = phaseClockUs();
 	applicationFramePhaseSet(ApplicationFramePhase::AnimationFrameCallbacks);

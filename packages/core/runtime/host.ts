@@ -38,6 +38,7 @@ import type {
   AudioContext,
   WiFiController,
 } from '../index'
+import type { Menu } from './menu'
 
 // These 17 used to be declared HERE as well as in `../index`, byte for byte.
 // A duplicate is not free: the record-alias candidate registry is keyed by
@@ -467,6 +468,7 @@ declare const __gea_MenuBar: {
   shown(): boolean
   show(): void
   hide(): void
+  setMenu(menu: number): void
 }
 declare const __gea_Haptics: {
   vibrate(durationMs: number, strength: number): boolean
@@ -1409,6 +1411,10 @@ export const MenuBar = {
   },
   hide(): void {
     __gea_MenuBar.hide()
+  },
+  /** The right-click menu; null restores the built-in "Quit <App>" menu. */
+  setMenu(menu: Menu | null): void {
+    __gea_MenuBar.setMenu(menu === null ? -1 : menu.nativeHandle())
   },
 }
 export const Haptics = {

@@ -1,4 +1,5 @@
 #include "audio_oscillator.h"
+#include <string>
 #include "audio_stream.h"
 #include "host/audio.h"
 
@@ -69,6 +70,7 @@ void platform_detach_track(NativeMediaTrackHandle) {}
 
 namespace gea::platform::storage {
 bool ensureMounted() { return false; }
+std::string hostPath(const std::string &path) { return path; }
 } // namespace gea::platform::storage
 
 using namespace gea::host;

@@ -265,6 +265,18 @@ class HTMLAudioElement {
   bool autoplay() const;
   void setAutoplay(bool enabled) const;
   bool paused() const;
+  // File playback position in seconds (`src` only; a srcObject stream reads 0).
+  // Live while playing, held while paused, 0 before the first play().
+  double currentTime() const;
+  // Seek: clamped to [0, duration]. While playing, playback continues from
+  // there; while paused, the next play() starts there. At or past the end the
+  // element ends (paused and ended turn true).
+  void setCurrentTime(double seconds) const;
+  // Length of `src` in seconds, read from the file on first use. NaN while no
+  // src is set or the file cannot be opened; +Infinity for a srcObject stream.
+  double duration() const;
+  // The file played (or was seeked) to its end. play() then restarts at 0.
+  bool ended() const;
   explicit operator bool() const { return static_cast<bool>(state_); }
   bool operator==(std::nullptr_t) const { return !state_; }
   bool operator==(const HTMLAudioElement& other) const { return state_ == other.state_; }

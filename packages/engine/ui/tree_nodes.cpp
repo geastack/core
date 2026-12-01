@@ -178,6 +178,9 @@ void Tree::clear()
 	auto &state = treeState();
 	state.refreshSerial++;
 	if (state.refreshSerial == 0) state.refreshSerial = 1;
+	state.detachedRootChanges = Tree::kDetachedRepaint | Tree::kDetachedLayout;
+	state.detachedLayoutNodes.clear();
+	state.detachedLayoutFull = true;
 	for (int i = 0; i < state.nodeCount; i++) {
 		forgetNodeCssAnimations(i);
 		// Listener captures stay owned until ALL structural clear writes finish.

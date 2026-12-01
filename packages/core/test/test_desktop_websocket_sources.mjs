@@ -27,7 +27,7 @@ assert.equal(count(manifest.cxxSources(env), curl), 0, 'unrelated framework/brow
 assert.equal(count(manifest.cxxSources({ ...env, GEA_DESKTOP_WEBSOCKET_CURL: '1' }), curl), 1,
   'native Linux source selection must link the real curl provider exactly once')
 assert.equal(typeof manifest.objcxxSources, 'function', 'Apple has a shared framework provider manifest')
-const appleSources = [nativeApple, ...['bluetooth_central_apple', 'crypto_apple', 'opus_apple', 'files_apple', 'menu_bar_apple']
+const appleSources = [nativeApple, ...['bluetooth_central_apple', 'crypto_apple', 'opus_apple', 'files_apple', 'menu_apple', 'menu_bar_apple']
   .map((name) => `${env.GEA_HOST_DIR}/host/${name}.mm`)]
 assert.deepEqual(manifest.objcxxSources(env), appleSources)
 assert.ok(existsSync(nativeApple) && existsSync(curl))

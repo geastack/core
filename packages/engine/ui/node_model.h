@@ -71,6 +71,13 @@ inline constexpr int kMaxGridTracks = 8;
 // template are implicit (auto-sized), so only the layout locals grow.
 inline constexpr int kMaxGridLayoutTracks = 96;
 inline constexpr int kGridLineSpan = 65536;
+// RareStyle::bg_radial_gradient_units flags. With kRadialGradientPxStops the
+// from/to stops are absolute distances from the centre in 1/100 px (CSS
+// `radial-gradient(circle, red 1px, transparent 1.4px)`), so they do not
+// depend on the gradient box; otherwise they are permille of the radius.
+// kRadialGradientCircle marks the `circle` shape: equal radii in px.
+inline constexpr uint8_t kRadialGradientPxStops = 1;
+inline constexpr uint8_t kRadialGradientCircle = 2;
 
 #ifndef GEA_EMBEDDED_RARE_STYLE_SRAM_POOL_ENTRIES
 #define GEA_EMBEDDED_RARE_STYLE_SRAM_POOL_ENTRIES 0
@@ -376,7 +383,9 @@ struct RareStyle {
 #else
 	static constexpr int16_t border_side_width[4] = {};
 #endif
-	// 0: flat; 1: groove; 2: ridge; 3: inset; 4: outset.
+	// Per-side CSS border-style: 0 solid; 1 groove; 2 ridge; 3 inset; 4 outset;
+	// 5 dashed; 6 dotted (kBorderStyleDashed/kBorderStyleDotted). Only 1-4 are
+	// shaded relief; dashed/dotted are stroked by renderers that support them.
 #if GEA_CSS_BORDER_RELIEF
 	uint8_t border_relief[4] = {};
 #else
@@ -443,6 +452,11 @@ struct RareStyle {
 	uint8_t bg_radial_gradient_from_alpha = 255;
 	uint8_t bg_radial_gradient_to_alpha = 255;
 	uint16_t bg_radial_gradient_stop = 1000;
+	// Where the from colour ends: permille of the radius, or centi-px when
+	// bg_radial_gradient_units has kRadialGradientPxStops (then
+	// bg_radial_gradient_stop is centi-px too). See kRadialGradient* below.
+	uint16_t bg_radial_gradient_from_stop = 0;
+	uint8_t bg_radial_gradient_units = 0;
 	int16_t bg_radial_gradient_cx = 500;
 	int16_t bg_radial_gradient_cy = 500;
 	int16_t bg_radial_gradient_rx = 1000;
@@ -483,6 +497,8 @@ struct RareStyle {
 	static constexpr uint8_t bg_radial_gradient_from_alpha = 255;
 	static constexpr uint8_t bg_radial_gradient_to_alpha = 255;
 	static constexpr uint16_t bg_radial_gradient_stop = 1000;
+	static constexpr uint16_t bg_radial_gradient_from_stop = 0;
+	static constexpr uint8_t bg_radial_gradient_units = 0;
 	static constexpr int16_t bg_radial_gradient_cx = 500;
 	static constexpr int16_t bg_radial_gradient_cy = 500;
 	static constexpr int16_t bg_radial_gradient_rx = 1000;
@@ -901,6 +917,15 @@ struct ComputedStyle {
 	int8_t text_transform;
 #else
 	static constexpr int8_t text_transform = 0;
+#endif
+	// CSS `letter-spacing` in hundredths of a layout pixel (0 = normal). Lengths
+	// (px, em, ...) resolve when the declaration applies, so the inherited value
+	// is the computed absolute length, as CSS specifies. Text measurement adds
+	// it after every character, which is what renderers draw.
+#if GEA_CSS_LETTER_SPACING
+	int16_t letter_spacing;
+#else
+	static constexpr int16_t letter_spacing = 0;
 #endif
 	// CSS `white-space`: 0 normal, 1 nowrap, 2 pre, 3 pre-wrap, 4 pre-line,
 	// 5 break-spaces. Inherited; space preservation and soft wrapping differ.
@@ -1379,10 +1404,32 @@ inline bool hasAnyBorder(const ComputedStyle &style)
 	return style.border_width > 0 || hasSideBorder(style);
 }
 
+constexpr uint8_t kBorderStyleDashed = 5;
+constexpr uint8_t kBorderStyleDotted = 6;
+
+inline bool isShadedBorderRelief(int value) { return value >= 1 && value <= 4; }
+
 inline bool hasBorderRelief(const ComputedStyle &style)
 {
 	const auto &r = rstyle(style);
-	return r.border_relief[0] || r.border_relief[1] || r.border_relief[2] || r.border_relief[3];
+	return isShadedBorderRelief(r.border_relief[0]) || isShadedBorderRelief(r.border_relief[1]) ||
+	       isShadedBorderRelief(r.border_relief[2]) || isShadedBorderRelief(r.border_relief[3]);
+}
+
+// CSS border-style of one side (see RareStyle::border_relief for the codes).
+inline int borderSideStyle(const ComputedStyle &style, int side)
+{
+	return rstyle(style).border_relief[side & 3];
+}
+
+// True when any side is dashed or dotted.
+inline bool hasBrokenBorderStyle(const ComputedStyle &style)
+{
+	for (int side = 0; side < 4; ++side) {
+		const int value = borderSideStyle(style, side);
+		if (value == kBorderStyleDashed || value == kBorderStyleDotted) return true;
+	}
+	return false;
 }
 
 #ifndef GEA_EMBEDDED_SHARED_STYLES
@@ -1656,6 +1703,16 @@ struct Node {
 #endif
 	RenderState render;
 };
+
+// `<window>` is a detached viewport root: its subtree is ordinary tree content
+// (reconciled, styled and dispatched like any other), but it takes no part in
+// its parent's layout, painting or hit testing -- its computed `display` is
+// held at `none` (tree_style.cpp). A host that can show another window lays it
+// out as its own root with `Tree::computeLayout(node, w, h)` at that window's
+// size; a host that cannot shows nothing of it. The tag table interns "window"
+// at index 1 (style.cpp `tagTable`), so the test is one compare.
+inline constexpr int16_t kWindowTagId = 1;
+inline bool isDetachedRoot(const Node &node) { return node.tag_id == kWindowTagId; }
 
 // Structural DOM nodes never participate in visual layout, regardless of authored styles.
 inline bool isLayoutExcluded(const Node &node)

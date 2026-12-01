@@ -64,6 +64,7 @@ const geaGeolocationHostMethods = [
 ]
 const geaInputHostMethods = ['consumeBackButton']
 const geaGpioHostMethods = ['configureOutput', 'configureInput', 'write', 'read', 'open', 'get', 'set', 'close']
+const geaMenuHostMethods = ['create', 'item', 'separator', 'append', 'clear', 'setLabel', 'setEnabled', 'setChecked', 'setVisible', 'setSymbol', 'setSubmenu', 'release']
 const geaButtonsHostMethods = ['count', 'code', 'key', 'pin', 'pressed']
 const geaMagnetometerHostMethods = ['open', 'close', 'count', 'read']
 const geaEspNowHostMethods = ['open', 'isOpen', 'canSend', 'setMaxTxPower', 'getMaxTxPower', 'close', 'addPeer', 'send', 'receive']
@@ -154,6 +155,7 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ...geaMemoryHostMethods.map((method): [string, string[]] => [`gea::host::Memory.${method}`, geaHostDeclarations]),
       ...geaInputHostMethods.map((method): [string, string[]] => [`gea::host::Input.${method}`, geaHostDeclarations]),
       ...geaGpioHostMethods.map((method): [string, string[]] => [`gea::host::Gpio.${method}`, geaHostDeclarations]),
+      ...geaMenuHostMethods.map((method): [string, string[]] => [`gea::host::Menu.${method}`, geaHostDeclarations]),
       ...geaButtonsHostMethods.map((method): [string, string[]] => [`gea::host::Buttons.${method}`, geaHostDeclarations]),
       ...geaMagnetometerHostMethods.map((method): [string, string[]] => [`gea::host::Magnetometer.${method}`, geaHostDeclarations]),
       ...geaEspNowHostMethods.map((method): [string, string[]] => [`gea::host::EspNow.${method}`, geaHostDeclarations]),
@@ -219,6 +221,7 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ['gea::host::MenuBar.shown', geaHostDeclarations],
       ['gea::host::MenuBar.show', geaHostDeclarations],
       ['gea::host::MenuBar.hide', geaHostDeclarations],
+      ['gea::host::MenuBar.setMenu', geaHostDeclarations],
       ['gea::host::Haptics.vibrate', geaHostDeclarations],
       ['gea::host::HttpServer', geaHostDeclarations],
       ['gea::host::media::get_user_media_audio', geaHostDeclarations],

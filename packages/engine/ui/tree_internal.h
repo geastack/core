@@ -86,6 +86,13 @@ public:
 	gea::framework::events::EventListenerId setEventListener(int node, const char *type, gea::framework::events::EventListener listener);
 	bool removeEventListener(int node, const char *type, gea::framework::events::EventListenerId listenerId);
 	bool hasEventListener(int node) const;
+	// A delegated JSX handler of `type` was registered for `node` (see
+	// gea_ui_note_delegated_listener).
+	void noteDelegatedListener(int node, const char *type);
+	// True when `node` reacts to pointer input itself: a listener of its own or
+	// a delegated JSX pointer handler. Window chrome (a drag area) leaves such a
+	// node alone so its press reaches the app.
+	bool handlesPointerEvents(int node) const;
 	// True if any node currently has a listener for `type` (a DOM event-type
 	// string, e.g. "touchmove"). Dispatchers query this to skip building and
 	// walking an event nobody listens to. Conservatively returns true for
@@ -121,6 +128,25 @@ public:
 	// rendering / dirty-region / present side effects. computeLayout is that
 	// pass in isolation; other targets keep calling refresh() unchanged.
 	void computeLayout(int root, int width, int height);
+	// `<window>` subtrees (node_model.h `isDetachedRoot`). The node itself, or
+	// the nearest `<window>` at or above `node` (-1 when it is in the main
+	// tree). computeLayout(window, w, h) lays a window out as its own root, at
+	// the origin, with the display its styles give it.
+	bool isDetachedRoot(int node) const;
+	int detachedRootOf(int node) const;
+	// What changed in `<window>` subtrees since the last call, as a mask, and
+	// clears the record: kDetachedRepaint for any dirty node in one,
+	// kDetachedLayout when one of those needs layout. The window host lays its windows out again only on
+	// kDetachedLayout or a resize, and re-syncs them only when anything changed.
+	static constexpr int kDetachedRepaint = 1;
+	static constexpr int kDetachedLayout = 2;
+	int takeDetachedRootChanges();
+	// Lays `<window>` `root` out again after a kDetachedLayout change by
+	// re-laying only the stable boxes around the nodes that changed, as the
+	// engine's own refresh does for the mounted tree. False when that cannot
+	// be done (nothing recorded, a box that changed size up to the window):
+	// the caller lays the window out in full.
+	bool relayoutDetachedRoot(int root);
 	void flushLayoutFor(int node);
 	void frame(int timestampMs);
 	void clear();
@@ -218,12 +244,25 @@ void resetRootEventListeners() noexcept;
 // if any listener ran. Caller invokes this only when no UI tree is mounted.
 bool dispatchDocumentPointer(gea::framework::events::PointerEvent &event);
 
+// Producers fill client/page/screen coordinates in layout px; listeners get
+// them in CSS px, as on the web (layout px ÷ the device pixel ratio). Dispatch
+// converts once per event, before any listener runs.
+void toCssPixels(gea::framework::events::PointerEvent &event);
+
 // Tag interning: the per-node tag is stored as a small int16 id (Node::tag_id)
 // indexing a global table of unique tag strings, instead of a 16-byte inline
 // buffer. internTag returns the id for a tag string (creating it on first use);
 // tagFromId returns the stable interned string (id 0 = "").
 int16_t internTag(const char *tag);
 const char *tagFromId(int16_t id);
+
+// A `<window>`'s computed display is held at `none`; these keep the display its
+// styles give it, which applies only while computeLayout lays the window out as
+// its own root (tree_style.cpp). `none` reads back as `block`: a rule hiding the
+// element where windows do not exist must not empty the window where they do.
+void setDetachedRootDisplay(int node, int display);
+int8_t detachedRootDisplay(int node);
+void noteDetachedRootTagChanged(int node, bool wasDetached);
 
 inline bool isDocumentCanvasRoot(const Node &node)
 {

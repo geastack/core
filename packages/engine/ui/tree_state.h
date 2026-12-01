@@ -216,6 +216,10 @@ struct NodeRareData {
 	// Both members remain ordinary embedded fields with fixed-offset access.
 	[[no_unique_address]] NodeEventListeners listeners;
 	InlineStaticPosition inlineStaticPosition;
+	// A JSX pointer handler (onClick, onPointerDown, ...) is delegated to the
+	// body, so `listeners` never shows it; the runtime names the node it was
+	// written on and this records that the node handles pointer events itself.
+	bool delegatedPointerListener = false;
 	[[no_unique_address]] NodeAttributeStore attributes;
 	[[no_unique_address]] NodeCustomPropertyStore customProperties;
 	// Authored inline values survive rebuilding the computed custom-property map.
@@ -257,6 +261,7 @@ struct NodeRareData {
 		childNodeListIdentity.reset();
 		attributes.clear();
 		listeners.clear();
+		delegatedPointerListener = false;
 		customProperties.clear();
 		inlineCustomProperties.clear();
 		defaultStyles.clear();
@@ -310,6 +315,18 @@ struct TreeState {
 	// re-sync when the tree hasn't changed since the last frame, instead of
 	// diffing the whole view tree at 60Hz while idle.
 	uint64_t refreshSerial = 0;
+	// What changed inside `<window>` subtrees since the window host last asked
+	// (Tree::takeDetachedRootChanges): a Tree::kDetached* mask. refreshSerial
+	// cannot answer that: it bumps for any refresh anywhere, so a canvas
+	// repainting in the main window would relayout every `<window>` with it.
+	int detachedRootChanges = 3;
+	// The `<window>` nodes that needed layout since their window was last laid
+	// out (Tree::relayoutDetachedRoot re-lays only the stable boxes around
+	// them). The mounted refresh clears the dirty flags before the window host
+	// runs, so they are kept here. Overflowing -- or a mount or clear -- asks
+	// for a full pass.
+	std::vector<int> detachedLayoutNodes;
+	bool detachedLayoutFull = true;
 #if GEA_CSS_SCROLLING
 	uint64_t scrollDirtyNodes[kScrollDirtyWordCount]{};
 	bool scrollDirtyAny = false;

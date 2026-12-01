@@ -254,6 +254,7 @@ const STYLE_DECLARATION_ENUM_BY_PROPERTY = new Map<string, string>([
   ['text-decoration', 'TextDecoration'],
   ['text-decoration-line', 'TextDecoration'],
   ['text-transform', 'TextTransform'],
+  ['letter-spacing', 'LetterSpacing'],
   ['white-space', 'WhiteSpace'],
   ['text-overflow', 'TextOverflow'],
   ['backface-visibility', 'BackfaceVisibility'],
@@ -309,6 +310,7 @@ const PX_LENGTH_STYLE_PROPERTIES = new Set<string>([
   'perspective',
   'translate-x',
   'translate-y',
+  'letter-spacing',
 ])
 
 const STYLE_PERCENT_PROPERTY_ENUM_BY_PROPERTY = new Map<string, string>([

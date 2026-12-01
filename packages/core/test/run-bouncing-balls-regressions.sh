@@ -74,8 +74,9 @@ if mutation == 'minima':
     old = '(node.computedStyle().min_width != kUnset && node.computedStyle().min_width != 0) ||\n\t    (node.computedStyle().min_height != kUnset && node.computedStyle().min_height != 0)'
     new = 'node.computedStyle().min_width != 0 || node.computedStyle().min_height != 0'
 elif mutation == 'memo':
-    old = 'if (memo.valid1 &&'
-    new = 'if (persistent.memo_pass &&'
+    # A fresh pass's zeroed scratch trusted on the persistent available box alone.
+    old = '\t\tfor (int k = 0; k < memo.slots; ++k) {\n\t\t\tif (memo.avail_w[k] != avail_w || memo.avail_h[k] != avail_h) continue;'
+    new = '\t\tfor (int k = 0; k < (memo.slots ? memo.slots : persistent.memo_pass && persistent.memo_avail_w == avail_w && persistent.memo_avail_h == avail_h); ++k) {\n\t\t\tif (memo.slots && (memo.avail_w[k] != avail_w || memo.avail_h[k] != avail_h)) continue;'
 elif mutation == 'epochs':
     old = '\t\tif (serial == 0) {\n\t\t\tfor (std::uint8_t &mark : marks) mark = 0;\n'
     new = '\t\tif (serial == 0) {\n'

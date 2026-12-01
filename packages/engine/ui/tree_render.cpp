@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 #if defined(ESP_PLATFORM) && CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
 #include "esp_timer.h"
@@ -1871,6 +1872,9 @@ namespace gea::embedded::ui
 		if (root < 0 || root >= state.nodeCount)
 			return;
 		state.refreshSerial++;
+		state.detachedRootChanges = kDetachedRepaint | kDetachedLayout;
+		state.detachedLayoutNodes.clear();
+		state.detachedLayoutFull = true;
 
 		state.mountedRoot = root;
 		state.mountedWidth = width;
@@ -1966,11 +1970,143 @@ namespace gea::embedded::ui
 		markDisplayListDirty();
 	}
 
+	bool Tree::isDetachedRoot(int node) const
+	{
+		const auto &state = treeState();
+		return node >= 0 && node < state.nodeCount && gea::embedded::ui::isDetachedRoot(state.nodes[node]);
+	}
+
+	namespace
+	{
+		// Records a change inside a `<window>` subtree before refresh() clears the
+		// frame's dirt. Walks up only from dirty nodes, so a quiet tree costs one
+		// pass over the dirty flags.
+#if GEA_CSS_SCROLLING
+		// Where each scroll container's first child sat, unscrolled, when its
+		// `<window>` was last laid out in full: the child's box plus the scroll
+		// the pass resolved it at. A later scroll then needs no relayout -- the
+		// descendants move by the difference, as the engine's own scroll-only
+		// refresh moves them -- and since the shift is measured against this
+		// base rather than accumulated, applying it again is a no-op.
+		struct ScrollBase {
+			int child = -1;
+			int x = 0;
+			int y = 0;
+		};
+		std::vector<ScrollBase> gScrollBases;
+
+		void recordScrollBases(TreeState &state, int root)
+		{
+			if (static_cast<int>(gScrollBases.size()) < state.nodeCount) gScrollBases.resize(state.nodeCount);
+			auto visit = [&](auto &&self, int id) -> void {
+				const Node &node = state.nodes[id];
+				const int child = node.first_child;
+				gScrollBases[id] = ScrollBase{};
+				if (node.computedStyle().overflow == 2 && child >= 0)
+					gScrollBases[id] = {child, state.nodes[child].layout.x + node.layout.scroll_x, state.nodes[child].layout.y + node.layout.scroll_y};
+				for (int c = child; c >= 0; c = state.nodes[c].next_sibling) self(self, c);
+			};
+			visit(visit, root);
+		}
+
+		void shiftDescendants(TreeState &state, int id, int dx, int dy)
+		{
+			for (int c = state.nodes[id].first_child; c >= 0; c = state.nodes[c].next_sibling) {
+				state.nodes[c].layout.x += dx;
+				state.nodes[c].layout.y += dy;
+				shiftDescendants(state, c, dx, dy);
+			}
+		}
+
+		// A pure scroll of a container laid out by its window's last full pass:
+		// moves its descendants to the new offset and answers true, so the change
+		// costs neither a relayout nor a re-sync (AppKit already scrolled the views).
+		bool applyDetachedScroll(TreeState &state, int id)
+		{
+			const Node &node = state.nodes[id];
+			if (!node.render.scroll_dirty || node.render.non_scroll_dirty || node.type == NodeType::VirtualList) return false;
+			if (node.layout.x != node.layout.previous_x || node.layout.y != node.layout.previous_y ||
+			    node.layout.width != node.layout.previous_width || node.layout.height != node.layout.previous_height)
+				return false;
+			if (id >= static_cast<int>(gScrollBases.size())) return false;
+			const ScrollBase &base = gScrollBases[id];
+			if (base.child < 0 || base.child != node.first_child) return false;
+			const Node &child = state.nodes[base.child];
+			const int dx = base.x - node.layout.scroll_x - child.layout.x;
+			const int dy = base.y - node.layout.scroll_y - child.layout.y;
+			if (dx || dy) shiftDescendants(state, id, dx, dy);
+			return true;
+		}
+#endif
+
+		constexpr std::size_t kMaxDetachedLayoutNodes = 8192;
+
+		void noteDetachedRootChanges(TreeState &state)
+		{
+			// Per node, not the display list's structural flag: that one is global,
+			// and the main window sets it for its own reasons (a class flipping on
+			// every paint). An insert or a removal marks the parent and the child
+			// layout-dirty, which this scan sees.
+			constexpr int all = Tree::kDetachedRepaint | Tree::kDetachedLayout;
+			for (int i = 0; i < state.nodeCount; i++) {
+				const Node &node = state.nodes[i];
+				if (!node.render.dirty && !state.nodeCommandDirty[i]) continue;
+#if GEA_CSS_SCROLLING
+				if (node.render.scroll_dirty && Tree::instance().detachedRootOf(i) >= 0 && applyDetachedScroll(state, i)) continue;
+#endif
+				const bool layout = node.render.dirty && node.render.layout_dirty;
+				const int change = layout ? all : Tree::kDetachedRepaint;
+				if (!layout && (state.detachedRootChanges & change) == change) continue;
+				for (int id = i, left = state.nodeCount; left > 0 && id >= 0 && id < state.nodeCount; --left, id = state.nodes[id].parent) {
+					if (gea::embedded::ui::isDetachedRoot(state.nodes[id])) {
+						state.detachedRootChanges |= change;
+						if (layout && !state.detachedLayoutFull) {
+							if (state.detachedLayoutNodes.size() >= kMaxDetachedLayoutNodes) {
+								state.detachedLayoutNodes.clear();
+								state.detachedLayoutFull = true;
+							} else {
+								state.detachedLayoutNodes.push_back(i);
+							}
+						}
+						break;
+					}
+				}
+			}
+		}
+	} // namespace
+
+	int Tree::takeDetachedRootChanges()
+	{
+		auto &state = treeState();
+		noteDetachedRootChanges(state);
+		const int changes = state.detachedRootChanges;
+		state.detachedRootChanges = 0;
+		return changes;
+	}
+
+	int Tree::detachedRootOf(int node) const
+	{
+		const auto &state = treeState();
+		for (int id = node, left = state.nodeCount; left > 0 && id >= 0 && id < state.nodeCount; --left, id = state.nodes[id].parent)
+			if (gea::embedded::ui::isDetachedRoot(state.nodes[id])) return id;
+		return -1;
+	}
+
 	void Tree::computeLayout(int root, int width, int height)
 	{
 		auto &state = treeState();
 		if (root < 0 || root >= state.nodeCount)
 			return;
+		// A `<window>` is `display: none` to the tree around it; laid out as its
+		// own root it takes the display its styles give it, for this pass only.
+		struct DetachedRootPass {
+			Node *node = nullptr;
+			~DetachedRootPass() { if (node) node->mutableStyle().display = kDisplayNone; }
+		} detachedRootPass;
+		if (gea::embedded::ui::isDetachedRoot(state.nodes[root])) {
+			detachedRootPass.node = &state.nodes[root];
+			detachedRootPass.node->mutableStyle().display = detachedRootDisplay(root);
+		}
 		// Whether the tree was last laid out for THIS viewport. Both cheap paths
 		// below are keyed on the dirty flags, which answer "has the tree
 		// changed" -- and that is only half of this entry point's question. A
@@ -2018,6 +2154,13 @@ namespace gea::embedded::ui
 			applyPendingScrollIntoView();
 			LayoutEngine::instance().resolveAbsoluteCoords(root, 0, 0);
 			noteLaidOutViewport(root, width, height);
+#if GEA_CSS_SCROLLING
+			if (gea::embedded::ui::isDetachedRoot(state.nodes[root])) recordScrollBases(state, root);
+#endif
+			if (gea::embedded::ui::isDetachedRoot(state.nodes[root])) {
+				state.detachedLayoutNodes.clear();
+				state.detachedLayoutFull = false;
+			}
 		}
 		state.refreshSerial++;
 		if (state.refreshSerial == 0)
@@ -2031,6 +2174,11 @@ namespace gea::embedded::ui
 		int remaining = state.nodeCount;
 		for (int ancestor = node; ancestor >= 0 && ancestor < state.nodeCount && remaining-- > 0;
 		     ancestor = state.nodes[ancestor].parent) {
+			// Inside a `<window>`: the host lays that subtree out as its own root,
+			// at the window's size, every frame. Its boxes are current; laying out
+			// the mounted tree here would not reach them (the window is
+			// `display: none` to it) and would make the two viewports thrash.
+			if (gea::embedded::ui::isDetachedRoot(state.nodes[ancestor])) return;
 			if (ancestor == gLayoutViewportRoot) belongsToViewport = true;
 			if (ancestor != state.mountedRoot) continue;
 			if (belongsToViewport && gLayoutViewportRoot != state.mountedRoot)
@@ -2206,6 +2354,67 @@ namespace gea::embedded::ui
 		}
 	} // namespace
 
+	bool Tree::relayoutDetachedRoot(int root)
+	{
+		auto &state = treeState();
+		if (root < 0 || root >= state.nodeCount || !gea::embedded::ui::isDetachedRoot(state.nodes[root])) return false;
+		if (state.detachedLayoutFull) return false;
+		// One stable scope per changed node, nested scopes dropped (as
+		// stableRelayoutScopes does for the mounted tree). A recorded node no
+		// longer in this window was removed; its parent was recorded with it.
+		constexpr int kMaxScopes = 16;
+		int scopes[kMaxScopes];
+		int count = 0;
+		for (const int node : state.detachedLayoutNodes) {
+			if (node < 0 || node >= state.nodeCount || detachedRootOf(node) != root) continue;
+			if (node == root) return false;
+			const int scope = stableScopeAt(state, state.nodes[node].parent, root);
+			if (scope < 0) return false;
+			bool covered = false;
+			for (int k = 0; k < count && !covered; k++) covered = scopeIsAncestorOrSelf(state, scope, scopes[k]);
+			if (covered) continue;
+			int kept = 0;
+			for (int k = 0; k < count; k++)
+				if (!scopeIsAncestorOrSelf(state, scopes[k], scope)) scopes[kept++] = scopes[k];
+			count = kept;
+			if (count >= kMaxScopes) return false;
+			scopes[count++] = scope;
+		}
+		struct DetachedRootPass {
+			Node *node = nullptr;
+			~DetachedRootPass() { if (node) node->mutableStyle().display = kDisplayNone; }
+		} detachedRootPass;
+		detachedRootPass.node = &state.nodes[root];
+		detachedRootPass.node->mutableStyle().display = detachedRootDisplay(root);
+#if GEA_CSS_SCROLLING
+		PreservedScrollOffset scrollOffsets[kMaxNodes];
+		preserveScrollOffsets(scrollOffsets, kMaxNodes);
+#endif
+		bool laid = true;
+		for (int k = 0; k < count && laid; k++) {
+			int scope = scopes[k];
+			laid = false;
+			// A scope that resized to its new content is rejected; retry from the
+			// next stable ancestor up (a failed attempt's partial layout is redone
+			// by the retry or by the caller's full pass).
+			for (int attempt = 0; scope >= 0 && attempt < 4 && !laid; attempt++) {
+				laid = LayoutEngine::instance().layoutNodeScoped(scope, root);
+				if (!laid) scope = stableScopeAt(state, state.nodes[scope].parent, root);
+			}
+			scopes[k] = scope;
+		}
+#if GEA_CSS_SCROLLING
+		restoreScrollOffsetsAfterLayout(scrollOffsets, kMaxNodes);
+		if (laid)
+			for (int k = 0; k < count; k++) recordScrollBases(state, scopes[k]);
+#endif
+		if (!laid) return false;
+		state.detachedLayoutNodes.clear();
+		state.refreshSerial++;
+		if (state.refreshSerial == 0) state.refreshSerial = 1;
+		return true;
+	}
+
 	namespace {
 		bool gSoftwareRasterSuppressed = false;
 		bool gSoftwareRasterStale = false;  // frames went unrasterized since the last repaint
@@ -2221,6 +2430,7 @@ namespace gea::embedded::ui
 		auto &state = treeState();
 		if (root < 0 || root >= state.nodeCount)
 			return;
+		noteDetachedRootChanges(state);
 #if GEA_UI_IMAGE_NODES
 		gea::framework::graphics::ImageStore::instance().releaseIdleDecodes();
 #endif

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // macOS menu bar mode for the `MenuBar` host API (host/menu_bar.h): a status
 // item with an SF Symbol, the app's window restyled as a borderless panel that
-// drops down under it, accessory activation (no Dock icon), and a timer that
+// drops down under it, accessory activation (no Dock icon), the right-click
+// menu (the app's `Menu` from setMenu, else Quit), and a timer that
 // keeps the app delegate's frames coming while the panel is hidden -- the
 // window's display link stops with the window.
 #if defined(__APPLE__)
@@ -11,10 +12,18 @@
 
 #import <AppKit/AppKit.h>
 
+#include <cstdlib>
+
+#include "host/menu.h"
 #include "host/menu_bar.h"
 
 static const CGFloat kPanelGap = 6;
 static const NSTimeInterval kHiddenTick = 1.0 / 20.0;
+
+// The app's right-click menu handle (host/menu.h), -1 for the built-in one.
+// Kept as a handle and resolved per click, so setMenu() before install() just
+// works and a destroyed menu falls back to Quit.
+static double gCustomMenu = -1;
 
 @interface GeaMenuBar : NSObject
 @property(nonatomic, strong) NSStatusItem *item;
@@ -79,6 +88,13 @@ static const NSTimeInterval kHiddenTick = 1.0 / 20.0;
                                              name:NSApplicationDidResignActiveNotification
                                            object:nil];
 
+  // Another of the app's windows (a `<window>` element) taking the keyboard
+  // closes the panel, the way clicking into another app does.
+  [NSNotificationCenter.defaultCenter addObserver:self
+                                         selector:@selector(otherWindowBecameKey:)
+                                             name:NSWindowDidBecomeKeyNotification
+                                           object:nil];
+
   self.timer = [NSTimer timerWithTimeInterval:kHiddenTick
                                        target:self
                                      selector:@selector(tickWhileHidden:)
@@ -86,6 +102,10 @@ static const NSTimeInterval kHiddenTick = 1.0 / 20.0;
                                       repeats:YES];
   self.timer.tolerance = kHiddenTick / 4;
   [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSRunLoopCommonModes];
+
+  // A scripted replay (the macOS target's GEA_MACOS_REPLAY_PLAN) drives the
+  // panel's window, so it opens the panel the way a click on the icon does.
+  if (std::getenv("GEA_MACOS_REPLAY_PLAN")) dispatch_async(dispatch_get_main_queue(), ^{ [self show]; });
 }
 
 - (void)setSymbol:(NSString *)symbol {
@@ -99,11 +119,18 @@ static const NSTimeInterval kHiddenTick = 1.0 / 20.0;
   return self.window.isVisible;
 }
 
+// The menu a right-click or control-click shows: the app's from setMenu(),
+// else the built-in Quit menu.
+- (NSMenu *)secondaryMenu {
+  NSMenu *custom = gCustomMenu >= 0 ? (__bridge NSMenu *)gea::host::menu_platform::nativeMenu(gCustomMenu) : nil;
+  return custom ?: self.menu;
+}
+
 - (void)clicked:(id)sender {
   NSEvent *event = NSApp.currentEvent;
   const BOOL secondary = event.type == NSEventTypeRightMouseUp || (event.modifierFlags & NSEventModifierFlagControl);
   if (secondary) {
-    self.item.menu = self.menu;
+    self.item.menu = [self secondaryMenu];
     [self.item.button performClick:nil];
     self.item.menu = nil;
     return;
@@ -125,6 +152,9 @@ static const NSTimeInterval kHiddenTick = 1.0 / 20.0;
   [window setFrameOrigin:NSMakePoint(x, y)];
   [NSApp activateIgnoringOtherApps:YES];
   [window makeKeyAndOrderFront:nil];
+  // Keys go to the app as soon as the panel opens, without a click first.
+  NSView *content = window.contentView;
+  if (window.firstResponder == window && content.acceptsFirstResponder) [window makeFirstResponder:content];
 }
 
 - (void)hide {
@@ -135,9 +165,19 @@ static const NSTimeInterval kHiddenTick = 1.0 / 20.0;
   [self hide];
 }
 
+- (void)otherWindowBecameKey:(NSNotification *)notification {
+  NSWindow *window = notification.object;
+  if (window != self.window && window.canBecomeMainWindow && self.shown) [self hide];
+}
+
 - (void)tickWhileHidden:(NSTimer *)timer {
   if (self.shown) return;
   id delegate = NSApp.delegate;
+  // An open `<window>` element's own display link drives frames then.
+  const SEL drives = @selector(geaAuxiliaryWindowDrivesFrames);
+  if ([delegate respondsToSelector:drives] &&
+      reinterpret_cast<BOOL (*)(id, SEL)>([delegate methodForSelector:drives])(delegate, drives))
+    return;
   if ([delegate respondsToSelector:@selector(tick)]) [delegate performSelector:@selector(tick)];
 }
 
@@ -161,6 +201,8 @@ bool install(const std::string &symbol) {
   return true;
 }
 
+bool active() { return installed != nil; }
+
 void setSymbol(const std::string &symbol) { [installed setSymbol:nsString(symbol)]; }
 
 bool shown() { return installed ? installed.shown : true; }
@@ -168,6 +210,10 @@ bool shown() { return installed ? installed.shown : true; }
 void show() { [installed show]; }
 
 void hide() { [installed hide]; }
+
+void setMenu(double menu) { gCustomMenu = menu; }
+
+void *nativeSecondaryMenu() { return (__bridge void *)[installed secondaryMenu]; }
 
 }  // namespace gea::host::menu_bar_platform
 

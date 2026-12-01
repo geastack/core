@@ -7,6 +7,7 @@ export * from './runtime/ble'
 export * from './runtime/images'
 export * from './runtime/color'
 export * from './runtime/gpio'
+export * from './runtime/menu'
 export { mount } from './runtime/primitives'
 // The embedded/geatsc pipeline aliases '@geastack/core' to runtime.ts, so an
 // app's `import type { GeaCanvasElement, GeaEmbeddedImage } from
@@ -182,6 +183,9 @@ export type {
   RTCTrackEvent,
   RotaryEvent,
   RotaryEventHandler,
+  WheelEvent,
+  WheelEventHandler,
+  WheelPhase,
   ScrollIntoViewOptions,
   Style,
   StyleBox,

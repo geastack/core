@@ -54,6 +54,7 @@ const EVENT_RECEIVER_TYPES = [
   "PressEventArgument",
   "TouchEvent",
   "RotaryEvent",
+  "WheelEvent",
   // `InputEvent` and `KeyEvent` (index.d.ts) are the same one runtime struct:
   // the engine dispatches `PointerEvent&` for `input`/`keydown` exactly as it
   // does for the pointer types, with `target`/`currentTarget`/`keyCode` already
@@ -351,6 +352,9 @@ export function createGeaHostShims(): HostShimDefinitions {
           PressEventArgument: "gea::framework::events::PointerEvent",
           TouchEvent: "gea::framework::events::PointerEvent",
           RotaryEvent: "gea::framework::events::PointerEvent",
+          // `onWheel={e => ...}` -- the engine dispatches the same struct with
+          // its wheel fields (`deltaX`/`deltaY`/`phase`...) filled by the host.
+          WheelEvent: "gea::framework::events::PointerEvent",
           // The base interface, for `onScroll={e => ...}` and any listener typed by
           // `EventTarget.addEventListener`. Without it `e` lowered to a synthesized
           // record the listener adapter cannot build from `PointerEvent&`, so the
@@ -615,6 +619,8 @@ export function createGeaHostShims(): HostShimDefinitions {
           __gea_Memory: "gea::host::Memory",
           __gea_Input: "gea::host::Input",
           __gea_Gpio: "gea::host::Gpio",
+          // `Menu`/`MenuItem` are TS classes (core runtime/menu.ts) over `__gea_Menu`.
+          __gea_Menu: "gea::host::Menu",
           __gea_Buttons: "gea::host::Buttons",
           __gea_EspNow: "gea::host::EspNow",
           __gea_Magnetometer: "gea::host::Magnetometer",
@@ -1503,6 +1509,21 @@ export function createGeaHostShims(): HostShimDefinitions {
             set: "gea::host::Gpio.set",
             close: "gea::host::Gpio.close",
           },
+          // The handle API under the `Menu` and `MenuItem` classes.
+          __gea_Menu: {
+            create: "gea::host::Menu.create",
+            item: "gea::host::Menu.item",
+            separator: "gea::host::Menu.separator",
+            append: "gea::host::Menu.append",
+            clear: "gea::host::Menu.clear",
+            setLabel: "gea::host::Menu.setLabel",
+            setEnabled: "gea::host::Menu.setEnabled",
+            setChecked: "gea::host::Menu.setChecked",
+            setVisible: "gea::host::Menu.setVisible",
+            setSymbol: "gea::host::Menu.setSymbol",
+            setSubmenu: "gea::host::Menu.setSubmenu",
+            release: "gea::host::Menu.release",
+          },
           Buttons: {
             count: "gea::host::Buttons.count",
             code: "gea::host::Buttons.code",
@@ -1645,6 +1666,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             shown: "gea::host::MenuBar.shown",
             show: "gea::host::MenuBar.show",
             hide: "gea::host::MenuBar.hide",
+            setMenu: "gea::host::MenuBar.setMenu",
           },
           __gea_MenuBar: {
             supported: "gea::host::MenuBar.supported",
@@ -1653,6 +1675,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             shown: "gea::host::MenuBar.shown",
             show: "gea::host::MenuBar.show",
             hide: "gea::host::MenuBar.hide",
+            setMenu: "gea::host::MenuBar.setMenu",
           },
           Haptics: {
             vibrate: "gea::host::Haptics.vibrate",
@@ -1701,6 +1724,8 @@ export function createGeaHostShims(): HostShimDefinitions {
           __gea_Input: ["consumeBackButton"],
           // open() stores its callback; it runs later, from Application::frame.
           __gea_Gpio: ["configureOutput", "configureInput", "write", "read", "open", "get", "set", "close"],
+          // item() stores its callback; it runs later, from Application::frame.
+          __gea_Menu: ["create", "item", "separator", "append", "clear", "setLabel", "setEnabled", "setChecked", "setVisible", "setSymbol", "setSubmenu", "release"],
           Buttons: ["count", "code", "key", "pin", "pressed"],
           __gea_Buttons: ["count", "code", "key", "pin", "pressed"],
           __gea_EspNow: ["open", "isOpen", "canSend", "setMaxTxPower", "getMaxTxPower", "close"],
@@ -2363,6 +2388,16 @@ export function createGeaHostShims(): HostShimDefinitions {
               ],
             },
           ],
+          // `WheelEvent` (index.d.ts): the engine's own wheel fields, written by
+          // the host's wheel bridge (macOS `geaDispatchWheel`) before dispatch
+          // and converted to CSS px with clientX/clientY. `phase` /
+          // `momentumPhase` are the gea trackpad-phase extension.
+          deltaX: [{ emit: "(({receiver}).deltaX)", returnType: "double", receiverTypes: EVENT_RECEIVER_TYPES }],
+          deltaY: [{ emit: "(({receiver}).deltaY)", returnType: "double", receiverTypes: EVENT_RECEIVER_TYPES }],
+          deltaZ: [{ emit: "(({receiver}).deltaZ)", returnType: "double", receiverTypes: EVENT_RECEIVER_TYPES }],
+          deltaMode: [{ emit: "static_cast<double>(({receiver}).deltaMode)", returnType: "double", receiverTypes: EVENT_RECEIVER_TYPES }],
+          phase: [{ emit: "(({receiver}).wheelPhase)", returnType: "std::string", receiverTypes: EVENT_RECEIVER_TYPES }],
+          momentumPhase: [{ emit: "(({receiver}).momentumPhase)", returnType: "std::string", receiverTypes: EVENT_RECEIVER_TYPES }],
           // `<virtual-list>`'s scroll geometry, read off the engine's own
           // accessors rather than through the dynamic element-property table.
           // `scrollTop`/`scrollLeft` are the standard layout scroll offsets every
@@ -3536,6 +3571,10 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "gea::host::MenuBar.hide({args})",
               returnType: "void",
             },
+            setMenu: {
+              emit: "gea::host::MenuBar.setMenu({args})",
+              returnType: "void",
+            },
           },
           __gea_MenuBar: {
             supported: {
@@ -3560,6 +3599,10 @@ export function createGeaHostShims(): HostShimDefinitions {
             },
             hide: {
               emit: "gea::host::MenuBar.hide({args})",
+              returnType: "void",
+            },
+            setMenu: {
+              emit: "gea::host::MenuBar.setMenu({args})",
               returnType: "void",
             },
           },
