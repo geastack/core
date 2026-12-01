@@ -3838,7 +3838,9 @@ struct CollapsedBorderSide {
 	style_color_t color = 0;
 	uint8_t alpha = 255;
 	uint8_t relief = 0;
-	bool operator==(const CollapsedBorderSide &o) const { return width == o.width && color == o.color && alpha == o.alpha && relief == o.relief; }
+	// border-style none or hidden: the side has no border (borderSideHasStyle).
+	bool none = false;
+	bool operator==(const CollapsedBorderSide &o) const { return width == o.width && color == o.color && alpha == o.alpha && relief == o.relief && none == o.none; }
 };
 // A table part's cascaded borders, and what the collapsing model wrote over
 // them. When its style no longer holds what was written, the cascade ran
@@ -3855,12 +3857,14 @@ CollapsedBorderSide readBorderSide(const ComputedStyle &style, int side)
 	b.color = borderPaintColor(style, side);
 	b.alpha = borderPaintAlpha(style, side);
 	b.relief = rstyle(style).border_relief[side];
+	b.none = !borderSideHasStyle(style, side);
 	return b;
 }
 
 void writeBorderSide(ComputedStyle &style, int side, const CollapsedBorderSide &b)
 {
 	rstyleMut(style).border_relief[side] = b.relief;
+	setBorderSideStyle(style, side, !b.none);
 	setComputedBorderWidth(style, side, b.width, nullptr);
 	rstyleMut(style).border_side_color[side] = b.color;
 	rstyleMut(style).border_side_alpha[side] = b.alpha;
@@ -4360,7 +4364,7 @@ public:
 			return cascadedBorders(nodes_, id).cascaded[side];
 		};
 		auto wins = [](const Candidate &a, const Candidate &b) {
-			const bool aNone = a.border.relief & kBorderStyleNone, bNone = b.border.relief & kBorderStyleNone;
+			const bool aNone = a.border.none, bNone = b.border.none;
 			if (aNone != bNone) return bNone;
 			if (a.border.width != b.border.width) return a.border.width > b.border.width;
 			static constexpr int kRank[5] = {5, 2, 3, 1, 4};  // flat (solid), groove, ridge, inset, outset
@@ -4370,10 +4374,10 @@ public:
 		};
 		auto resolve = [&](const std::vector<Candidate> &candidates) {
 			CollapsedBorderSide none;
-			none.relief = kBorderStyleNone;
+			none.none = true;
 			Candidate best{none, 99};
 			for (const auto &c : candidates) if (wins(c, best)) best = c;
-			if (best.border.relief & kBorderStyleNone) { best.border.width = 0; }
+			if (best.border.none) { best.border.width = 0; }
 			return best.border;
 		};
 		enum { kCell = 0, kRow = 1, kGroup = 2, kColumn = 3, kColumnGroup = 4, kTable = 5 };
@@ -4419,7 +4423,7 @@ public:
 				writeCollapsedBorders(nodes_, cells[r][c], sides);
 			}
 		CollapsedBorderSide empty[4];
-		for (int side = 0; side < 4; ++side) empty[side].relief = kBorderStyleNone;
+		for (int side = 0; side < 4; ++side) empty[side].none = true;
 		for (const int part : parts)
 			if (tableRole(nodes_[part].computedStyle()) != kTableRoleCell) writeCollapsedBorders(nodes_, part, empty);
 	}
@@ -7820,16 +7824,18 @@ namespace {
 #endif
 constexpr int kLayoutMemoSlots = GEA_LAYOUT_MEMO_SLOTS;
 static_assert(kLayoutMemoSlots >= 1 && kLayoutMemoSlots <= 255, "GEA_LAYOUT_MEMO_SLOTS must be 1..255");
+// Sizes are layout extents, as wide as the boxes they restore: a 16-bit
+// memo truncated a 44000px box laid out with 32-bit extents.
 struct LayoutPassMemo {
-	int16_t avail_w[kLayoutMemoSlots], avail_h[kLayoutMemoSlots];
-	int16_t result_w[kLayoutMemoSlots], result_h[kLayoutMemoSlots];
+	layout_extent_t avail_w[kLayoutMemoSlots], avail_h[kLayoutMemoSlots];
+	layout_extent_t result_w[kLayoutMemoSlots], result_h[kLayoutMemoSlots];
 	// The box the node's children were last laid out for (laid_valid).
-	int16_t laid_w, laid_h;
+	layout_extent_t laid_w, laid_h;
 	// The whole array is zeroed for each pass, so counts and validity bytes
 	// replace generation tags without a global counter or invalidation scan.
 	uint8_t slots, next, laid_valid;
 };
-static_assert(sizeof(LayoutPassMemo) <= 8 * kLayoutMemoSlots + 8);
+static_assert(sizeof(LayoutPassMemo) <= sizeof(layout_extent_t) * (4 * kLayoutMemoSlots + 2) + 4);
 LayoutPassMemo *gLayoutMemo = nullptr;
 int gLayoutMemoCapacity = 0;
 std::size_t gLayoutMemoPeakBytes = 0;
@@ -8120,8 +8126,8 @@ void LayoutEngine::layoutNode(int id, int avail_w, int avail_h, bool intrinsicBo
 				memo.next = static_cast<uint8_t>((memo.next + 1) % kLayoutMemoSlots);
 			}
 		}
-		memo.avail_w[slot] = static_cast<std::int16_t>(avail_w);
-		memo.avail_h[slot] = static_cast<std::int16_t>(avail_h);
+		memo.avail_w[slot] = static_cast<layout_extent_t>(avail_w);
+		memo.avail_h[slot] = static_cast<layout_extent_t>(avail_h);
 		memo.result_w[slot] = node.layout.width;
 		memo.result_h[slot] = node.layout.height;
 	} else {
