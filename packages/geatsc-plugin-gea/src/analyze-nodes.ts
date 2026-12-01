@@ -11,7 +11,7 @@ export const svgNodeAnalysisVersion = 'node-svg-analysis-v1'
 const nodeFreeCoreExports = new RegExp('^(?:' + [
   'Component', 'ReactiveComponent', 'Store', 'mount', 'Display', 'rgb', 'rgba',
   'touch', 'Input', 'Accelerometer', 'Magnetometer', 'Geolocation', 'geolocation', 'Clock', 'Battery', 'Memory', 'Profiler',
-  'WiFi', 'wifi', 'BLE', 'bluetooth', 'BLEServer', 'registerBleServer', 'initBleServers', 'EspNow', 'Uart', 'Gpio', 'Digital', 'Buttons', 'Led', 'Haptics', 'Notify', 'DeviceControl', 'Cryptography', 'Opus', 'Files', 'MenuBar', 'Menu', 'MenuItem',
+  'WiFi', 'wifi', 'BLE', 'bluetooth', 'BLEServer', 'registerBleServer', 'initBleServers', 'EspNow', 'Uart', 'Gpio', 'Digital', 'Buttons', 'Led', 'Haptics', 'BackgroundSession', 'Notify', 'DeviceControl', 'Cryptography', 'Opus', 'Files', 'MenuBar', 'Menu', 'MenuItem',
   'Audio', 'audioContext', 'flushAudioWorkletOutput',
   'writeCacheFile', 'readCacheFile', 'removeCacheFile', 'listCacheFiles', 'readFileRange', 'readMapArchive',
   'http', 'fetchBytes', 'fetchText', 'fetchAsync', 'fetchReady', 'fetchResult', 'fetchRelease',

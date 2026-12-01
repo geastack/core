@@ -23,6 +23,10 @@ public:
   static double gyroscopeX();
   static double gyroscopeY();
   static double gyroscopeZ();
+  static double attitudeX();
+  static double attitudeY();
+  static double attitudeZ();
+  static double attitudeW();
 };
 
 } // namespace gea::framework::sensors

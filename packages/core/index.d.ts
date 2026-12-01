@@ -2266,6 +2266,24 @@ export interface HapticsController {
 
 export declare const Haptics: HapticsController
 
+export interface BackgroundSessionController {
+  /**
+   * Keep the app running while it is off screen. On watchOS this starts a
+   * WKExtendedRuntimeSession of the given type -- "physical-therapy" (an
+   * hour, sensors included), "self-care", "mindfulness" or "alarm" -- which
+   * the app's watchos.json must list under infoPlist.WKBackgroundModes. It
+   * has to be started while the app is on screen. False where unsupported.
+   */
+  start(type: string): boolean
+  stop(): void
+  /** "unsupported", "idle", "starting", "running", "expiring" or "ended". */
+  state(): string
+  /** True while a session keeps the app running. */
+  active(): boolean
+}
+
+export declare const BackgroundSession: BackgroundSessionController
+
 export interface NotifyController {
   // Transient host->app notification channel (e.g. pushed from the companion
   // via GEADEV NOTIFY). text() is the latest message; seq() increments on each
@@ -2406,6 +2424,17 @@ export interface AccelerometerController {
   readonly gyroscopeZ: number
   readonly tiltX: number
   readonly tiltY: number
+  /**
+   * Fused orientation as a unit quaternion (x, y, z, w) that turns device axes
+   * -- the axes of acceleration and gyroscope* -- into world axes, world Z up.
+   * Apple targets use Core Motion's magnetometer-corrected frame, so the
+   * heading does not drift; its zero is arbitrary. All four read 0 where the
+   * platform has no sensor fusion.
+   */
+  readonly attitudeX: number
+  readonly attitudeY: number
+  readonly attitudeZ: number
+  readonly attitudeW: number
   start(): void
   close(): void
   calibrateBias(): void

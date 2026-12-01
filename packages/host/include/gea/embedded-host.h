@@ -34,6 +34,7 @@
 #include "host/profiler.h"
 #include "host/storage.h"
 #include "host/battery.h"
+#include "host/background.h"
 #include "host/crypto.h"
 #include "host/opus.h"
 #include "host/files.h"
