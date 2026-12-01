@@ -335,6 +335,11 @@ struct RareStyle {
 	int8_t grid_row_type[kMaxGridTracks] = {};
 	int16_t grid_column_value[kMaxGridTracks] = {};
 	int16_t grid_row_value[kMaxGridTracks] = {};
+	// A repeat(auto-fill | auto-fit, ...) in the template (0: none): bit 7
+	// set, bit 6 auto-fit, bits 3-5 its first track, bits 0-2 its track count
+	// less one. Grid layout repeats those tracks to fill the container.
+	uint8_t grid_column_repeat = 0;
+	uint8_t grid_row_repeat = 0;
 
 #else
 	static constexpr int8_t grid_column_count = 0;
@@ -343,6 +348,8 @@ struct RareStyle {
 	static constexpr int8_t grid_row_type[kMaxGridTracks] = {};
 	static constexpr int16_t grid_column_value[kMaxGridTracks] = {};
 	static constexpr int16_t grid_row_value[kMaxGridTracks] = {};
+	static constexpr uint8_t grid_column_repeat = 0;
+	static constexpr uint8_t grid_row_repeat = 0;
 
 #endif
 
@@ -655,6 +662,13 @@ struct RareStyle {
 	uint8_t line_clamp_flags = 0;
 #else
 	static constexpr uint8_t line_clamp_flags = 0;
+#endif
+	// Forced column breaks: 1 = break-before, 2 = break-after (column or
+	// always; CSS Fragmentation 3.1).
+#if GEA_CSS_MULTICOL
+	uint8_t break_flags = 0;
+#else
+	static constexpr uint8_t break_flags = 0;
 #endif
 	// A table part's kTableRole* (ComputedStyle::table_part says it has one),
 	// border-collapse: collapse, and border-spacing in px.

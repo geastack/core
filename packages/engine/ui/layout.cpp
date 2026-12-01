@@ -872,6 +872,48 @@ int ellipsisEmptiedLineDrop(Node *nodes, int container, int runId)
 	return std::max(0, advance - (strut.strutAscent + strut.strutDescent));
 }
 
+// When the block ellipsis empties the last kept line's final inline box (its
+// run's only word gives way to the ellipsis), that box holds nothing on the
+// line any more: it is hidden, the items before it on the line rise to the
+// line's top, as they would without the taller box, and the ellipsis follows
+// the text before it instead. Returns the run that takes the ellipsis, or -1
+// when the line has no such text.
+int handEmptiedLineEllipsis(Node *nodes, int container, int runId)
+{
+	const Node &run = nodes[runId];
+	if (run.layout.line_clamp_lines > 1) return -1;
+	int item = runId;
+	while (nodes[item].parent >= 0 && nodes[item].parent != container) {
+		const int box = nodes[item].parent;
+		if (!(LayoutEngine::isCssInlineLevelBox(nodes[box]) && LayoutEngine::isInlineLevelNode(nodes[box]))) return -1;
+		for (int c = nodes[box].first_child; c >= 0; c = nodes[c].next_sibling)
+			if (c != item && !isDisplayNone(nodes[c].computedStyle()) && (nodes[c].type != NodeType::Text ||
+			    nodes[c].text.find_first_not_of(" \t\r\n\f") != std::string::npos)) return -1;
+		item = box;
+	}
+	if (item == runId || nodes[item].parent != container) return -1;
+	const int top = nodes[item].layout.y, bottom = top + nodes[item].layout.height;
+	int previous = -1, lineTop = bottom;
+	for (int c = nodes[container].first_child; c >= 0 && c != item; c = nodes[c].next_sibling) {
+		const Node &other = nodes[c];
+		if ((other.layout.line_clamp_hidden & 1) || isDisplayNone(other.computedStyle()) ||
+		    isOutOfFlowPosition(other.computedStyle().position) || other.computedStyle().float_side) continue;
+		if (other.layout.y >= bottom || other.layout.y + other.layout.height <= top) continue;
+		if (other.type != NodeType::Text || other.layout.height > bottom - top) return -1;
+		previous = c;
+		lineTop = std::min(lineTop, static_cast<int>(other.layout.y));
+	}
+	if (previous < 0) return -1;
+	const int rise = lineTop - top;
+	hideAfterLineClamp(nodes, item);
+	for (int c = nodes[container].first_child; c >= 0; c = nodes[c].next_sibling) {
+		Node &other = nodes[c];
+		if (c == item || (other.layout.line_clamp_hidden & 1) || isOutOfFlowPosition(other.computedStyle().position)) continue;
+		if (other.layout.y >= top && other.layout.y < bottom) other.layout.y = clampInt16(other.layout.y - rise);
+	}
+	return previous;
+}
+
 // The block ellipsis is part of the last kept line, so a centred or end-
 // aligned line makes room for it: the line's items move back by the
 // ellipsis width (half of it when centred). Only a line of single-line items
@@ -949,9 +991,13 @@ void applyLineClamp(int id)
 	}
 	// The block ellipsis ends the last line before the clamp point.
 	if (walk.clamped && (rstyle(node.computedStyle()).line_clamp_flags & 2) && walk.lastRun >= 0) {
-		nodes[walk.lastRun].layout.line_clamp_hidden |= 2;
-		walk.keptBottom -= ellipsisEmptiedLineDrop(nodes, id, walk.lastRun);
-		alignEllipsisLine(nodes, id, walk.lastRun);
+		int run = walk.lastRun;
+		if (const int drop = ellipsisEmptiedLineDrop(nodes, id, run); drop > 0) {
+			walk.keptBottom -= drop;
+			if (const int previous = handEmptiedLineEllipsis(nodes, id, run); previous >= 0) run = previous;
+		}
+		nodes[run].layout.line_clamp_hidden |= 2;
+		alignEllipsisLine(nodes, id, run);
 	}
 	if (!walk.clamped || hasExplicitHeight(node)) return;
 	const int height = clampBorderBoxSize(node.computedStyle(), walk.keptBottom + boxInset(node.computedStyle(), 2), false);
@@ -3325,13 +3371,48 @@ private:
         constexpr bool wrapReversed = false;
 #endif
 		const int alignment = crossAlignFor(childNode);
-		int align = physicalSelfAlignment(node_, childNode, alignment, lineCrossSize - crossTotal, !isRow_);
-		if (align < 0 && usesBaselineFallback(childNode))
-			align = baselineFallbackAlignment(node_, childNode, alignment, lineCrossSize - crossTotal, !isRow_, false);
-		if (align >= 0) {
-			const bool reversed = gridAxisReversed(node_, !isRow_) != (wrapReversed);
-			if (reversed) align = align == 2 ? 6 : 2;
-		} else align = usedAlignment(alignment, lineCrossSize - crossTotal, wrapReversed);
+		auto resolveAlign = [&] {
+			int used = physicalSelfAlignment(node_, childNode, alignment, lineCrossSize - crossTotal, !isRow_);
+			if (used < 0 && usesBaselineFallback(childNode))
+				used = baselineFallbackAlignment(node_, childNode, alignment, lineCrossSize - crossTotal, !isRow_, false);
+			if (used >= 0) {
+				const bool reversed = gridAxisReversed(node_, !isRow_) != (wrapReversed);
+				if (reversed) used = used == 2 ? 6 : 2;
+			} else used = usedAlignment(alignment, lineCrossSize - crossTotal, wrapReversed);
+			return used;
+		};
+		int align = resolveAlign();
+		// A column item that is not stretched is fit-content in the cross axis
+		// (CSS Flexbox 9.4 step 11, csswg-drafts#11784): once a line of a
+		// multi-line container grows wider than the container, the item fits
+		// into the line instead, keeping its main size.
+		if (align != 0 && !isRow_ && lineCrossSize > padWidth_ && childNode.type == NodeType::View &&
+		    !hasExplicitWidth(childNode) && childNode.computedStyle().width_percent == kUnset &&
+		    childNode.computedStyle().width_expression == -1 && writingMode(childNode) == 0) {
+			const int room = lineCrossSize - crossMarginBefore - crossMarginAfter;
+			if (room > childNode.layout.width) {
+				const int x = childNode.layout.x, y = childNode.layout.y, width = childNode.layout.width, height = childNode.layout.height;
+				int sizes[2] = {0, 0};
+				{
+					IntrinsicSizeScope scope(childNode, 1, true);
+					for (int mode = 1; mode <= 2; ++mode) {
+						scope.constraint = mode;
+						engine_.layoutNode(child, mode == 1 ? 1 : 32767, height, true);
+						sizes[mode - 1] = childNode.layout.width;
+					}
+				}
+				const int fitted = std::max(width, std::min(sizes[1], std::max(sizes[0], room)));
+				childNode.layout.x = x;
+				childNode.layout.y = y;
+				childNode.layout.width = fitted;
+				childNode.layout.height = height;
+				engine_.repositionChildren(child);
+				childNode.layout.width = fitted;
+				childNode.layout.height = height;
+				crossTotal += fitted - width;
+				align = resolveAlign();
+			}
+		}
 		switch (align) {
 			case 0:
 			// Stretching re-lays the item's subtree only when its box actually
@@ -4365,6 +4446,69 @@ public:
 			flow = node_.first_child >= 0 ? std::max(0, node_.layout.scroll_content_height - insetsY) : 0;
 		}
 		const int flags = rstyle(node_.computedStyle()).line_clamp_flags;
+		// Forced column breaks (break-before / break-after: column) between the
+		// container's children before its first spanner start new columns.
+		std::vector<int> breakChildren;  // first child of each later segment
+		int columnSetEnd = flow;         // where the first spanner ends the column set
+		{
+			bool breakAfter = false;
+			for (int c = node_.first_child; c >= 0; c = nodes_[c].next_sibling) {
+				const Node &child = nodes_[c];
+				if (isLayoutExcluded(child) || isOutOfFlowPosition(child.computedStyle().position) || child.computedStyle().float_side ||
+				    (child.type == NodeType::Text && child.layout.height == 0)) continue;
+				if (rstyle(child.computedStyle()).line_clamp_flags & 64) {
+					columnSetEnd = std::max(0, child.layout.y - child.computedStyle().margin[0] - boxInset(node_.computedStyle(), 0));
+					break;
+				}
+				const int breaks = rstyle(child.computedStyle()).break_flags;
+				if ((breakAfter || (breaks & 1)) && c != node_.first_child) breakChildren.push_back(c);
+				breakAfter = (breaks & 2) != 0;
+			}
+		}
+		int forcedHeight = 0;
+		if (!breakChildren.empty()) {
+			// Segment lengths, then the shortest column height that fits them
+			// into the columns, each segment starting a column.
+			const int top = boxInset(node_.computedStyle(), 0);
+			std::vector<int> lengths;
+			int start = 0;
+			for (const int c : breakChildren) {
+				const int at = std::max(start, nodes_[c].layout.y - nodes_[c].computedStyle().margin[0] - top);
+				lengths.push_back(at - start);
+				start = at;
+			}
+			lengths.push_back(std::max(0, columnSetEnd - start));
+			int tallest = 1;
+			for (const int length : lengths) tallest = std::max(tallest, length);
+			auto columnsFor = [&](int height) {
+				int columns = 0;
+				for (const int length : lengths) columns += std::max(1, (length + height - 1) / height);
+				return columns;
+			};
+			int lo = 1, hi = tallest;
+			if (columnsFor(hi) <= g.count) {
+				while (lo < hi) {
+					const int mid = lo + (hi - lo) / 2;
+					(columnsFor(mid) <= g.count ? hi : lo) = mid + (columnsFor(mid) <= g.count ? 0 : 1);
+				}
+			}
+			forcedHeight = hi;
+			if (definite && (flags & 16)) forcedHeight = std::max(1, given);
+			// Each segment moves down to the start of the column after the last.
+			int shift = 0, end = 0;
+			std::size_t next = 0;
+			for (int c = node_.first_child; c >= 0; c = nodes_[c].next_sibling) {
+				if (next < breakChildren.size() && c == breakChildren[next]) {
+					const int at = nodes_[c].layout.y - nodes_[c].computedStyle().margin[0] - top + shift;
+					const int column = std::max(1, (std::max(at, end) + forcedHeight - 1) / forcedHeight);
+					shift += column * forcedHeight - at;
+					++next;
+				}
+				nodes_[c].layout.y = clampInt16(nodes_[c].layout.y + shift);
+				end = std::max(end, nodes_[c].layout.y + nodes_[c].layout.height + nodes_[c].computedStyle().margin[2] - top);
+			}
+			flow += shift;
+		}
 		// With continue: discard the first spanner ends the only column set
 		// shown (isMulticolContainer): it and the content after it balance no
 		// columns and are discarded below.
@@ -4374,7 +4518,7 @@ public:
 					flow = std::min(flow, std::max(0, nodes_[c].layout.y - nodes_[c].computedStyle().margin[0] - boxInset(node_.computedStyle(), 0)));
 					break;
 				}
-		int height = definite && (flags & 16) ? given : balancedColumnHeight(flow, g.count);
+		int height = forcedHeight > 0 ? forcedHeight : definite && (flags & 16) ? given : balancedColumnHeight(flow, g.count);
 		if (definite) height = std::min(height, given);
 		height = std::max(1, height);
 		if (!definite) node_.layout.height = clampLayoutExtent(clampLayoutSize(node_, height + insetsY, false));
@@ -5567,17 +5711,73 @@ private:
 		if (resized) engine_.repositionChildren(child);
 	}
 
+	// One axis of the explicit grid, with any automatic repeat expanded.
+	struct GridTemplateAxis {
+		int count = 0;
+		int8_t types[kMaxGridLayoutTracks] = {};
+		int16_t values[kMaxGridLayoutTracks] = {};
+		int repeatStart = 0, repeatEnd = 0;  // the repeated tracks
+		bool fit = false;                    // auto-fit: empty ones collapse
+	};
+
+	// repeat(auto-fill | auto-fit, ...) repeats its fixed tracks as often as
+	// they fit a definite size of the container, at least once (CSS Grid
+	// 7.2.3.2); a size that is not definite takes one repetition.
+	GridTemplateAxis gridTemplateAxis(bool columns, int padWidth, int padHeight) const
+	{
+		GridTemplateAxis axis;
+		const RareStyle &rs = rstyle(node_.computedStyle());
+		const int stored = std::min<int>(columns ? rs.grid_column_count : rs.grid_row_count, kMaxGridTracks);
+		const int8_t *types = columns ? rs.grid_column_type : rs.grid_row_type;
+		const int16_t *values = columns ? rs.grid_column_value : rs.grid_row_value;
+		const int repeat = columns ? rs.grid_column_repeat : rs.grid_row_repeat;
+		const int start = (repeat >> 3) & 7, length = (repeat & 7) + 1;
+		int times = 1;
+		if (repeat & 0x80) {
+			const ComputedStyle &style = node_.computedStyle();
+			const bool definite = writingMode(node_) == 0 && (columns
+			    ? hasExplicitWidth(node_) || (intrinsicWidthConstraint(node_) == 0 && !isAtomicInline(style) && !style.float_side &&
+			                                  !isOutOfFlowPosition(style.position))
+			    : hasExplicitHeight(node_));
+			if (definite) {
+				const int available = columns ? padWidth : padHeight;
+				const int gap = resolvedGap(node_, !columns, padWidth, padHeight);
+				int others = 0, repeated = 0;
+				for (int t = 0; t < stored; ++t) (t >= start && t < start + length ? repeated : others) += types[t] == 1 ? values[t] : 0;
+				const int otherTracks = stored - length;
+				auto total = [&](int n) { return others + n * repeated + gap * std::max(0, otherTracks + n * length - 1); };
+				while (otherTracks + (times + 1) * length <= kMaxGridLayoutTracks && total(times + 1) <= available) ++times;
+			}
+			axis.repeatStart = start;
+			axis.repeatEnd = start + times * length;
+			axis.fit = (repeat & 0x40) != 0;
+		}
+		for (int t = 0; t < stored && axis.count < kMaxGridLayoutTracks; ++t) {
+			const bool repeated = (repeat & 0x80) && t >= start && t < start + length;
+			if (repeated && t != start) continue;
+			for (int n = 0; n < (repeated ? times : 1); ++n)
+				for (int k = 0; k < (repeated ? length : 1) && axis.count < kMaxGridLayoutTracks; ++k) {
+					axis.types[axis.count] = types[t + k];
+					axis.values[axis.count] = values[t + k];
+					++axis.count;
+				}
+		}
+		return axis;
+	}
+
 	void layoutGridChildren(int *children, int childCount, int padWidth, int padHeight, bool allowAutosizeParent)
 	{
 #if GEA_CSS_GRID
-		if (!childCount && !rstyle(node_.computedStyle()).grid_column_count && !rstyle(node_.computedStyle()).grid_row_count) {
+		const bool vertical = writingMode(node_) != 0;
+		const GridTemplateAxis columnTemplate = gridTemplateAxis(true, padWidth, padHeight);
+		const GridTemplateAxis rowTemplate = gridTemplateAxis(false, padWidth, padHeight);
+		if (!childCount && !columnTemplate.count && !rowTemplate.count) {
 			if (auto *rare = rareDataFor(id_)) rare->gridLayout.reset();
 			if (allowAutosizeParent) autosizeEmptyNode();
 			return;
 		}
-		const bool vertical = writingMode(node_) != 0;
-		int columnCount = std::max(childCount ? 1 : 0, int(rstyle(node_.computedStyle()).grid_column_count));
-		int rowCount = std::max(childCount ? 1 : 0, int(rstyle(node_.computedStyle()).grid_row_count));
+		int columnCount = std::max(childCount ? 1 : 0, columnTemplate.count);
+		int rowCount = std::max(childCount ? 1 : 0, rowTemplate.count);
 		// shim: how far below its row's shared baseline the item's own lies.
 		struct Placement { GridAxisPlacement column, row; int shim = 0; };
 		std::vector<Placement> placements(childCount);
@@ -5585,8 +5785,8 @@ private:
 		for (int i = 0; i < childCount; ++i) {
 			const auto &rs = rstyle(nodes_[children[i]].computedStyle());
 			auto &p = placements[i];
-			p.column = gridAxisPlacement(rs.grid_line[1], rs.grid_line[3], rstyle(node_.computedStyle()).grid_column_count, false);
-			p.row = gridAxisPlacement(rs.grid_line[0], rs.grid_line[2], rstyle(node_.computedStyle()).grid_row_count, false);
+			p.column = gridAxisPlacement(rs.grid_line[1], rs.grid_line[3], columnTemplate.count, false);
+			p.row = gridAxisPlacement(rs.grid_line[0], rs.grid_line[2], rowTemplate.count, false);
 			if (p.column.start != kUnset) columnOrigin = std::max(columnOrigin, -p.column.start);
 			if (p.row.start != kUnset) rowOrigin = std::max(rowOrigin, -p.row.start);
 			columnCount = std::max(columnCount, p.column.end == kUnset ? p.column.span : p.column.end);
@@ -5648,13 +5848,35 @@ private:
 			occupy(p);
 			cursorColumn = p.column.end;
 		}
+		// auto-fit collapses the repeated tracks no item occupies (CSS Grid
+		// 7.2.3.2): they size to zero.
+		bool columnCollapsed[kMaxGridLayoutTracks] = {}, rowCollapsed[kMaxGridLayoutTracks] = {};
+		for (bool columns : {true, false}) {
+			const GridTemplateAxis &axis = columns ? columnTemplate : rowTemplate;
+			if (!axis.fit) continue;
+			bool *collapsed = columns ? columnCollapsed : rowCollapsed;
+			const int origin = columns ? columnOrigin : rowOrigin;
+			for (int t = axis.repeatStart + origin; t < axis.repeatEnd + origin && t < kMaxGridLayoutTracks; ++t) {
+				collapsed[t] = true;
+				for (const auto &placement : placements) {
+					const auto &p = columns ? placement.column : placement.row;
+					if (p.start <= t && t < p.end) collapsed[t] = false;
+				}
+			}
+		}
 		// CSS Box 4 margin-trim: an item in the first or last row or column has
 		// no margin against that edge of the grid, until this pass ends.
+		// Collapsed tracks do not count.
 		TrimmedMargins trimmed;
 		if (const int trim = rstyle(node_.computedStyle()).margin_trim) {
+			int firstRow = 0, lastRow = rowCount, firstColumn = 0, lastColumn = columnCount;
+			while (firstRow < rowCount && rowCollapsed[firstRow]) ++firstRow;
+			while (lastRow > 0 && rowCollapsed[lastRow - 1]) --lastRow;
+			while (firstColumn < columnCount && columnCollapsed[firstColumn]) ++firstColumn;
+			while (lastColumn > 0 && columnCollapsed[lastColumn - 1]) --lastColumn;
 			for (int i = 0; i < childCount; ++i) {
 				const auto &p = placements[i];
-				const bool atEdge[4] = {p.row.start == 0, p.row.end == rowCount, p.column.start == 0, p.column.end == columnCount};
+				const bool atEdge[4] = {p.row.start == firstRow, p.row.end == lastRow, p.column.start == firstColumn, p.column.end == lastColumn};
 				for (int flag = 0; flag < 4; ++flag)
 					if ((trim & (1 << flag)) && atEdge[flag]) trimmed.cut(children[i], marginTrimSide(node_, flag));
 			}
@@ -5697,13 +5919,15 @@ private:
 		int16_t rowValues[kMaxGridLayoutTracks] = {0};
 		for (int i = 0; i < columnCount; ++i) {
 			const int track = i - columnOrigin;
-			columnTypes[i] = track >= 0 && track < rstyle(node_.computedStyle()).grid_column_count ? rstyle(node_.computedStyle()).grid_column_type[track] : 0;
-			columnValues[i] = track >= 0 && track < rstyle(node_.computedStyle()).grid_column_count ? rstyle(node_.computedStyle()).grid_column_value[track] : 0;
+			columnTypes[i] = track >= 0 && track < columnTemplate.count ? columnTemplate.types[track] : 0;
+			columnValues[i] = track >= 0 && track < columnTemplate.count ? columnTemplate.values[track] : 0;
+			if (columnCollapsed[i]) { columnTypes[i] = 1; columnValues[i] = 0; }
 		}
 		for (int i = 0; i < rowCount; ++i) {
 			const int track = i - rowOrigin;
-			rowTypes[i] = track >= 0 && track < rstyle(node_.computedStyle()).grid_row_count ? rstyle(node_.computedStyle()).grid_row_type[track] : 0;
-			rowValues[i] = track >= 0 && track < rstyle(node_.computedStyle()).grid_row_count ? rstyle(node_.computedStyle()).grid_row_value[track] : 0;
+			rowTypes[i] = track >= 0 && track < rowTemplate.count ? rowTemplate.types[track] : 0;
+			rowValues[i] = track >= 0 && track < rowTemplate.count ? rowTemplate.values[track] : 0;
+			if (rowCollapsed[i]) { rowTypes[i] = 1; rowValues[i] = 0; }
 		}
 
 		int autoColumns[kMaxGridLayoutTracks] = {0};
@@ -5751,7 +5975,7 @@ private:
 		computeTrackSizes(columnCount, columnTypes, columnValues, autoColumns, vertical ? padHeight : padWidth, columnGap, columnSizes);
 		computeTrackSizes(rowCount, rowTypes, rowValues, autoRows, vertical ? padWidth : padHeight, rowGap, rowSizes);
 		if (allowAutosizeParent && !hasExplicitWidth(node_) &&
-		    rstyle(node_.computedStyle()).grid_column_count == 0 && columnCount == 1 &&
+		    columnTemplate.count == 0 && columnCount == 1 &&
 		    writingMode(node_) == 0 && node_.computedStyle().justify_content == 0) columnSizes[0] = padWidth;
 
 		if (allowAutosizeParent && !hasExplicitWidth(node_)) {

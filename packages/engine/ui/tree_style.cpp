@@ -104,6 +104,8 @@ bool isLayoutProperty(Property prop)
 	case Property::LineClampDiscard:
 	case Property::LineClampAuto:
 	case Property::ColumnSpanAll:
+	case Property::BreakBeforeColumn:
+	case Property::BreakAfterColumn:
 	case Property::VerticalAlign:
 #if GEA_CSS_TEXT_ALIGN
 	// Line shifts and inline static positions follow physicalTextAlign.
@@ -429,6 +431,16 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 		if (prop == Property::LineClampAuto) flags &= ~lineClampFlagBit(Property::LineClampDiscard);
 		const int next = value ? flags | bit : flags & ~bit;
 		if (rstyle(style).line_clamp_flags != next) { rstyleMut(style).line_clamp_flags = next; changed = 1; }
+		break;
+	}
+#endif
+#if GEA_CSS_MULTICOL
+	case Property::BreakBeforeColumn:
+	case Property::BreakAfterColumn: {
+		const int bit = prop == Property::BreakBeforeColumn ? 1 : 2;
+		const int flags = rstyle(style).break_flags;
+		const int next = value ? flags | bit : flags & ~bit;
+		if (flags != next) { rstyleMut(style).break_flags = static_cast<uint8_t>(next); changed = 1; }
 		break;
 	}
 #endif
