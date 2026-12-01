@@ -3212,6 +3212,66 @@ int GEA_VIEW_HOT_SRAM_SECTION("view_renderer_transformed_depth") ViewRenderer::t
 	return ViewGeometry::averageDepth(node, usePrevious);
 }
 
+bool ViewRenderer::frontOfParentPlane(const Node &node, int *x0, int *y0, int *x1, int *y1)
+{
+	const auto &state = treeState();
+	if (node.parent < 0 || node.parent >= state.nodeCount) return false;
+	const Node &parent = state.nodes[node.parent];
+	const ComputedStyle &ps = parent.computedStyle();
+	if (!preserves3D(ps) || !ViewGeometry::hasTransformableBox(node) || !ViewGeometry::hasTransformableBox(parent) ||
+	    !ps.has_bg || ps.bg_alpha != 255 || ps.opacity != 255 || node.layout.width <= 0 || node.layout.height <= 0)
+		return false;
+	// The context root: depth is compared before its flat parent flattens it,
+	// which must leave positions as they are for them to be screen positions.
+	int root = node.parent;
+	while (state.nodes[root].parent >= 0 && preserves3D(state.nodes[state.nodes[root].parent].computedStyle())) root = state.nodes[root].parent;
+	if (state.nodes[root].parent >= 0 && ViewGeometry::hasTransformChain(state.nodes[state.nodes[root].parent], false)) return false;
+	// Positions before perspective are screen positions only without it.
+	if (ViewGeometry::nearestPerspectiveNode(node, false) >= 0) return false;
+	auto place = [&](const Node &box, float x, float y) {
+		ViewGeometry::Point3 p{x, y, 0.0f};
+		for (int id = ViewGeometry::nodeIndex(box); id >= 0 && id < state.nodeCount; id = state.nodes[id].parent) {
+			ViewGeometry::applyNodeTransform(state.nodes[id], false, p);
+			if (id == root) break;
+		}
+		return p;
+	};
+	// Each plane's depth as a function of screen position: z = a x + b y + c.
+	struct Plane { double a, b, c; bool valid; };
+	auto plane = [&](const Node &box) {
+		const float x = box.layout.x, y = box.layout.y;
+		const auto p0 = place(box, x, y);
+		const auto p1 = place(box, x + box.layout.width, y);
+		const auto p2 = place(box, x, y + box.layout.height);
+		const double ux = p1.x - p0.x, uy = p1.y - p0.y, uz = p1.z - p0.z;
+		const double vx = p2.x - p0.x, vy = p2.y - p0.y, vz = p2.z - p0.z;
+		const double det = ux * vy - uy * vx;
+		if (std::fabs(det) < 1e-3) return Plane{0, 0, 0, false};
+		const double a = (uz * vy - uy * vz) / det, b = (ux * vz - uz * vx) / det;
+		return Plane{a, b, p0.z - a * p0.x - b * p0.y, true};
+	};
+	const Plane child = plane(node), back = plane(parent);
+	if (!child.valid || !back.valid) return false;
+	const double da = child.a - back.a, db = child.b - back.b, dc = child.c - back.c;
+	constexpr double kFlat = 1e-4;
+	*x0 = *y0 = -16384;
+	*x1 = *y1 = 16383;
+	if (std::fabs(da) < kFlat && std::fabs(db) < kFlat) return false;
+	if (std::fabs(db) < kFlat * std::fabs(da)) {
+		const double cross = -dc / da;
+		if (da > 0) *x0 = static_cast<int>(std::ceil(cross));
+		else *x1 = static_cast<int>(std::floor(cross)) - 1;
+		return true;
+	}
+	if (std::fabs(da) < kFlat * std::fabs(db)) {
+		const double cross = -dc / db;
+		if (db > 0) *y0 = static_cast<int>(std::ceil(cross));
+		else *y1 = static_cast<int>(std::floor(cross)) - 1;
+		return true;
+	}
+	return false;
+}
+
 bool ViewRenderer::isTransformableBox(const Node &node)
 {
 	return ViewGeometry::hasTransformableBox(node);

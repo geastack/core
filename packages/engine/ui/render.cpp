@@ -8613,6 +8613,25 @@ int gLastScrollUiFrame = -1000;
 				uint8_t cur_alpha = parent_alpha;
 				const Node *active_mask = mask_node;
 
+				// A plane crossing its parent's in a 3D rendering context paints only
+				// where it is in front of it (ViewRenderer::frontOfParentPlane).
+				bool planeClip = false;
+				{
+					int px0, py0, px1, py1;
+					if (ViewRenderer::anyTransformActive() && ViewRenderer::frontOfParentPlane(*n, &px0, &py0, &px1, &py1)) {
+						if (DisplayCommand *cmd = list.append()) {
+							cmd->type = DisplayCommandType::PushClip;
+							cmd->bx = cmd->clip.x = static_cast<int16_t>(px0);
+							cmd->by = cmd->clip.y = static_cast<int16_t>(py0);
+							cmd->bw = cmd->clip.w = static_cast<int16_t>(std::clamp(px1 - px0 + 1, 0, 32767));
+							cmd->bh = cmd->clip.h = static_cast<int16_t>(std::clamp(py1 - py0 + 1, 0, 32767));
+							cmd->clip.nodeId = -1;
+							cmd->clip.shaped = 0;
+							planeClip = true;
+						}
+					}
+				}
+
 				if (n->computedStyle().opacity < 255 || retainedTextAlpha)
 				{
 					cur_alpha = (parent_alpha * n->computedStyle().opacity) / 255;
@@ -8794,6 +8813,13 @@ int gLastScrollUiFrame = -1000;
 
 				if (pushed_clip)
 					ViewRenderer::recordClipEnd(*n);
+				if (planeClip)
+					if (DisplayCommand *cmd = list.append()) {
+						cmd->type = DisplayCommandType::PopClip;
+						cmd->bx = cmd->by = 0;
+						cmd->bw = cmd->bh = 0;
+						cmd->clip.nodeId = -1;
+					}
 			}
 		};
 

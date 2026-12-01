@@ -594,7 +594,7 @@ void applyFirstLineRun(Node *nodes, int id, const FirstLineText &text)
 		if (style.line_height_multiplier >= 0) {
 			float multiplier;
 			std::memcpy(&multiplier, &style.line_height_multiplier, sizeof multiplier);
-			style.line_height = static_cast<decltype(style.line_height)>(std::lround(multiplier * text.fontSize));
+			style.line_height = static_cast<decltype(style.line_height)>(storedLineHeight(static_cast<int>(std::lround(multiplier * text.fontSize))));
 		}
 #endif
 	}
@@ -3431,7 +3431,7 @@ private:
 		// not drop to its last.
 		if (childNode.type == NodeType::Text && !last) {
 			const ComputedStyle &style = childNode.computedStyle();
-			const int firstLineBottom = boxInset(style, 0) + (style.line_height > 0 ? style.line_height : style.font_size > 0 ? style.font_size : 16);
+			const int firstLineBottom = boxInset(style, 0) + usedLineHeight(style.line_height, style.font_size > 0 ? style.font_size : 16);
 			if (childNode.layout.height > firstLineBottom) return firstLineBottom;
 		}
 		return childNode.layout.height + (inlineRow_ ? childNode.computedStyle().margin[2] : 0);
@@ -3670,6 +3670,71 @@ private:
 	static inline std::vector<SavedStyle> saved_;
 	static inline std::vector<int> placed_;
 };
+#endif
+
+#if GEA_CSS_TABLES && GEA_CSS_SIDE_BORDERS && GEA_CSS_BORDER_RELIEF
+// One side of a border, as cascaded or as border-collapse resolved it.
+struct CollapsedBorderSide {
+	int width = 0;
+	style_color_t color = 0;
+	uint8_t alpha = 255;
+	uint8_t relief = 0;
+	bool operator==(const CollapsedBorderSide &o) const { return width == o.width && color == o.color && alpha == o.alpha && relief == o.relief; }
+};
+// A table part's cascaded borders, and what the collapsing model wrote over
+// them. When its style no longer holds what was written, the cascade ran
+// again and its values are the cascaded ones.
+struct CollapsedBorderState {
+	CollapsedBorderSide cascaded[4], written[4];
+};
+std::unordered_map<int, CollapsedBorderState> gCollapsedBorders;
+
+CollapsedBorderSide readBorderSide(const ComputedStyle &style, int side)
+{
+	CollapsedBorderSide b;
+	b.width = computedBorderWidth(style, side);
+	b.color = borderPaintColor(style, side);
+	b.alpha = borderPaintAlpha(style, side);
+	b.relief = rstyle(style).border_relief[side];
+	return b;
+}
+
+void writeBorderSide(ComputedStyle &style, int side, const CollapsedBorderSide &b)
+{
+	rstyleMut(style).border_relief[side] = b.relief;
+	setComputedBorderWidth(style, side, b.width, nullptr);
+	rstyleMut(style).border_side_color[side] = b.color;
+	rstyleMut(style).border_side_alpha[side] = b.alpha;
+	style.border_color_flags = static_cast<decltype(style.border_color_flags)>((style.border_color_flags | (1u << side)) & ~(1u << (side + 5)));
+}
+
+// The cascaded borders of table part `id`.
+const CollapsedBorderState &cascadedBorders(Node *nodes, int id)
+{
+	auto found = gCollapsedBorders.find(id);
+	const ComputedStyle &style = nodes[id].computedStyle();
+	bool current = found != gCollapsedBorders.end();
+	for (int side = 0; side < 4 && current; ++side) current = readBorderSide(style, side) == found->second.written[side];
+	if (!current) {
+		CollapsedBorderState state;
+		for (int side = 0; side < 4; ++side) state.cascaded[side] = state.written[side] = readBorderSide(style, side);
+		found = gCollapsedBorders.insert_or_assign(id, state).first;
+	}
+	return found->second;
+}
+
+void writeCollapsedBorders(Node *nodes, int id, const CollapsedBorderSide sides[4])
+{
+	cascadedBorders(nodes, id);
+	auto &state = gCollapsedBorders[id];
+	bool same = true;
+	for (int side = 0; side < 4; ++side) same &= readBorderSide(nodes[id].computedStyle(), side) == sides[side];
+	if (!same) {
+		ComputedStyle &style = nodes[id].mutableStyle();
+		for (int side = 0; side < 4; ++side) writeBorderSide(style, side, sides[side]);
+	}
+	for (int side = 0; side < 4; ++side) state.written[side] = readBorderSide(nodes[id].computedStyle(), side);
+}
 #endif
 
 class LayoutNodePass {
@@ -4088,14 +4153,147 @@ public:
 	// spacing separates the cells, and border-collapse: collapse removes it.
 	// Captions sit above the rows, inside the table box. `assigned`: the table's
 	// own size is already set (repositionChildren).
+#if GEA_CSS_TABLES && GEA_CSS_SIDE_BORDERS && GEA_CSS_BORDER_RELIEF
+	// CSS 2.2 17.6.2: in the collapsing border model the borders of the cells,
+	// rows, row groups, columns, column groups and table meeting at each edge
+	// resolve to one (17.6.2.1): a wider one wins, then by style (solid over
+	// outset, groove, ridge, inset), then by origin (cell, row, row group,
+	// column, column group, table), then the one nearer the top left. The
+	// cells paint the result, an interior edge split between its two cells
+	// and an outer edge whole; the other parts paint none.
+	void collapseTableBorders(const TableRow *rows, int rowCount)
+	{
+		struct Candidate { CollapsedBorderSide border; int origin; };
+		std::vector<std::vector<int>> cells(rowCount);
+		int columns = 0;
+		for (int r = 0; r < rowCount; ++r) {
+			forEachTableRowItem(rows[r], [&](int item) {
+				if (tableRole(nodes_[item].computedStyle()) == kTableRoleCell) cells[r].push_back(item);
+			});
+			columns = std::max(columns, static_cast<int>(cells[r].size()));
+		}
+		// Column and column group of each column.
+		std::vector<int> columnNode(columns, -1), columnGroup(columns, -1);
+		std::vector<bool> groupStart(columns, false), groupEnd(columns, false);
+		{
+			int c = 0;
+			for (int child = node_.first_child; child >= 0 && c < columns; child = nodes_[child].next_sibling) {
+				const int role = tableRole(nodes_[child].computedStyle());
+				if (role == kTableRoleColumn) { columnNode[c] = child; groupStart[c] = groupEnd[c] = true; ++c; }
+				else if (role == kTableRoleColumnGroup) {
+					const int first = c;
+					for (int col = nodes_[child].first_child; col >= 0 && c < columns; col = nodes_[col].next_sibling)
+						if (tableRole(nodes_[col].computedStyle()) == kTableRoleColumn) { columnNode[c] = col; columnGroup[c] = child; ++c; }
+					if (c == first) columnGroup[c++] = child;
+					groupStart[first] = true;
+					groupEnd[c - 1] = true;
+				}
+			}
+		}
+		std::vector<int> parts;
+		auto cascaded = [&](int id, int side) {
+			if (std::find(parts.begin(), parts.end(), id) == parts.end()) parts.push_back(id);
+			return cascadedBorders(nodes_, id).cascaded[side];
+		};
+		auto wins = [](const Candidate &a, const Candidate &b) {
+			const bool aNone = a.border.relief & kBorderStyleNone, bNone = b.border.relief & kBorderStyleNone;
+			if (aNone != bNone) return bNone;
+			if (a.border.width != b.border.width) return a.border.width > b.border.width;
+			static constexpr int kRank[5] = {5, 2, 3, 1, 4};  // flat (solid), groove, ridge, inset, outset
+			const int ra = kRank[std::min(a.border.relief & 7, 4)], rb = kRank[std::min(b.border.relief & 7, 4)];
+			if (ra != rb) return ra > rb;
+			return a.origin < b.origin;
+		};
+		auto resolve = [&](const std::vector<Candidate> &candidates) {
+			CollapsedBorderSide none;
+			none.relief = kBorderStyleNone;
+			Candidate best{none, 99};
+			for (const auto &c : candidates) if (wins(c, best)) best = c;
+			if (best.border.relief & kBorderStyleNone) { best.border.width = 0; }
+			return best.border;
+		};
+		enum { kCell = 0, kRow = 1, kGroup = 2, kColumn = 3, kColumnGroup = 4, kTable = 5 };
+		auto rowGroup = [&](int r) { return rows[r].group; };
+		auto horizontal = [&](int r, int c) {  // the edge above row r in column c
+			std::vector<Candidate> list;
+			if (r > 0 && c < static_cast<int>(cells[r - 1].size())) list.push_back({cascaded(cells[r - 1][c], 2), kCell});
+			if (r < rowCount && c < static_cast<int>(cells[r].size())) list.push_back({cascaded(cells[r][c], 0), kCell});
+			if (r > 0 && rows[r - 1].node >= 0) list.push_back({cascaded(rows[r - 1].node, 2), kRow});
+			if (r < rowCount && rows[r].node >= 0) list.push_back({cascaded(rows[r].node, 0), kRow});
+			if (r > 0 && rowGroup(r - 1) >= 0 && (r == rowCount || rowGroup(r) != rowGroup(r - 1))) list.push_back({cascaded(rowGroup(r - 1), 2), kGroup});
+			if (r < rowCount && rowGroup(r) >= 0 && (r == 0 || rowGroup(r) != rowGroup(r - 1))) list.push_back({cascaded(rowGroup(r), 0), kGroup});
+			if (r == 0 || r == rowCount) {
+				const int side = r == 0 ? 0 : 2;
+				if (columnNode[c] >= 0) list.push_back({cascaded(columnNode[c], side), kColumn});
+				if (columnGroup[c] >= 0) list.push_back({cascaded(columnGroup[c], side), kColumnGroup});
+				list.push_back({cascaded(id_, side), kTable});
+			}
+			return resolve(list);
+		};
+		auto vertical = [&](int r, int c) {  // the edge left of column c in row r
+			std::vector<Candidate> list;
+			const int count = static_cast<int>(cells[r].size());
+			if (c > 0 && c - 1 < count) list.push_back({cascaded(cells[r][c - 1], 1), kCell});
+			if (c < count) list.push_back({cascaded(cells[r][c], 3), kCell});
+			if ((c == 0 || c == columns) && rows[r].node >= 0) list.push_back({cascaded(rows[r].node, c == 0 ? 3 : 1), kRow});
+			if ((c == 0 || c == columns) && rowGroup(r) >= 0) list.push_back({cascaded(rowGroup(r), c == 0 ? 3 : 1), kGroup});
+			if (c > 0 && columnNode[c - 1] >= 0) list.push_back({cascaded(columnNode[c - 1], 1), kColumn});
+			if (c < columns && columnNode[c] >= 0) list.push_back({cascaded(columnNode[c], 3), kColumn});
+			if (c > 0 && columnGroup[c - 1] >= 0 && groupEnd[c - 1]) list.push_back({cascaded(columnGroup[c - 1], 1), kColumnGroup});
+			if (c < columns && columnGroup[c] >= 0 && groupStart[c]) list.push_back({cascaded(columnGroup[c], 3), kColumnGroup});
+			if (c == 0 || c == columns) list.push_back({cascaded(id_, c == 0 ? 3 : 1), kTable});
+			return resolve(list);
+		};
+		auto half = [](CollapsedBorderSide b, bool first) { b.width = first ? b.width / 2 : b.width - b.width / 2; return b; };
+		for (int r = 0; r < rowCount; ++r)
+			for (int c = 0; c < static_cast<int>(cells[r].size()); ++c) {
+				CollapsedBorderSide sides[4] = {horizontal(r, c), vertical(r, c + 1), horizontal(r + 1, c), vertical(r, c)};
+				if (r > 0) sides[0] = half(sides[0], false);
+				if (r + 1 < rowCount) sides[2] = half(sides[2], true);
+				if (c > 0) sides[3] = half(sides[3], false);
+				if (c + 1 < columns) sides[1] = half(sides[1], true);
+				writeCollapsedBorders(nodes_, cells[r][c], sides);
+			}
+		CollapsedBorderSide empty[4];
+		for (int side = 0; side < 4; ++side) empty[side].relief = kBorderStyleNone;
+		for (const int part : parts)
+			if (tableRole(nodes_[part].computedStyle()) != kTableRoleCell) writeCollapsedBorders(nodes_, part, empty);
+	}
+#endif
+
+#if GEA_CSS_TABLES && GEA_CSS_SIDE_BORDERS && GEA_CSS_BORDER_RELIEF
+	// A table that stopped collapsing gives its parts their cascaded borders
+	// back, where the collapsing model's still stand.
+	void restoreTableBorders(int part)
+	{
+		if (auto found = gCollapsedBorders.find(part); found != gCollapsedBorders.end()) {
+			bool written = true;
+			for (int side = 0; side < 4; ++side) written &= readBorderSide(nodes_[part].computedStyle(), side) == found->second.written[side];
+			if (written) {
+				ComputedStyle &style = nodes_[part].mutableStyle();
+				for (int side = 0; side < 4; ++side) writeBorderSide(style, side, found->second.cascaded[side]);
+			}
+			gCollapsedBorders.erase(found);
+		}
+		if (part != id_ && tableRole(nodes_[part].computedStyle()) == kTableRoleCell) return;
+		for (int c = nodes_[part].first_child; c >= 0; c = nodes_[c].next_sibling)
+			if (tableRole(nodes_[c].computedStyle())) restoreTableBorders(c);
+	}
+#endif
+
 	__attribute__((noinline)) void layoutTable(bool assigned)
 	{
+		TableRow rows[kTableRows];
+		const int rowCount = collectTableRows(rows);
+#if GEA_CSS_TABLES && GEA_CSS_SIDE_BORDERS && GEA_CSS_BORDER_RELIEF
+		// Before the style is read below: this rewrites the table's borders.
+		if (rstyle(node_.computedStyle()).border_collapse) collapseTableBorders(rows, rowCount);
+		else if (!gCollapsedBorders.empty()) restoreTableBorders(id_);
+#endif
 		const auto &style = node_.computedStyle();
 		const RareStyle &rs = rstyle(style);
 		const int spacingX = rs.border_collapse ? 0 : rs.border_spacing_x;
 		const int spacingY = rs.border_collapse ? 0 : rs.border_spacing_y;
-		TableRow rows[kTableRows];
-		const int rowCount = collectTableRows(rows);
 
 		// Max-content widths first; the min-content ones matter only to a table
 		// narrower than those.

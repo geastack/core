@@ -95,6 +95,14 @@ inline constexpr int kMaxGridTracks = 8;
 // Template-declared tracks stay capped at kMaxGridTracks; rows beyond the
 // template are implicit (auto-sized), so only the layout locals grow.
 inline constexpr int kMaxGridLayoutTracks = 96;
+// ComputedStyle::line_height: 0 is normal, so a used line-height of zero (a
+// zero length, percentage or number) is stored as kLineHeightZero. The
+// 8-bit field cannot hold it and keeps such a value normal.
+inline constexpr int kLineHeightZero = GEA_CSS_U8_LINE_HEIGHT ? 0 : -1;
+// The line-height a resolved px value stores: zero becomes kLineHeightZero.
+inline int storedLineHeight(int px) { return px > 0 ? px : kLineHeightZero; }
+// The line advance a stored line-height gives, `normal` for normal.
+inline int usedLineHeight(int stored, int normal) { return stored > 0 ? stored : stored < 0 ? 0 : normal; }
 inline constexpr int kGridLineSpan = 65536;
 // RareStyle::bg_radial_gradient_units flags. With kRadialGradientPxStops the
 // from/to stops are absolute distances from the centre in 1/100 px (CSS
