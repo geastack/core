@@ -4215,11 +4215,17 @@ namespace {
 // flex boxes deep laid each label out ~170 times. A box seen before answers
 // from here; the children are laid out only for the box the node ends up with
 // (laid_*: repositionChildren and settleChildren below).
-#if defined(ESP_PLATFORM)
-constexpr int kLayoutMemoSlots = 2;
+// Boxes remembered per node: package.json gea.build.ui.layoutCacheSlots
+// (8 bytes each; embedded targets default to 1).
+#ifndef GEA_LAYOUT_MEMO_SLOTS
+#if defined(ESP_PLATFORM) || defined(PICO_BUILD)
+#define GEA_LAYOUT_MEMO_SLOTS 1
 #else
-constexpr int kLayoutMemoSlots = 4;
+#define GEA_LAYOUT_MEMO_SLOTS 4
 #endif
+#endif
+constexpr int kLayoutMemoSlots = GEA_LAYOUT_MEMO_SLOTS;
+static_assert(kLayoutMemoSlots >= 1 && kLayoutMemoSlots <= 255, "GEA_LAYOUT_MEMO_SLOTS must be 1..255");
 struct LayoutPassMemo {
 	int16_t avail_w[kLayoutMemoSlots], avail_h[kLayoutMemoSlots];
 	int16_t result_w[kLayoutMemoSlots], result_h[kLayoutMemoSlots];
