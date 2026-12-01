@@ -469,6 +469,25 @@ bool reserveRuntimeAtlasRows(RuntimeRasterizedFontSlot &slot, int requiredHeight
 	return true;
 }
 
+// A runtime glyph's advance before rounding, in sixteenths of a pixel, or -1.
+int runtimeExactAdvance16(const RasterizedFontData *data, int codepoint)
+{
+#if GEA_EMBEDDED_TTF_FREETYPE
+	(void)data;
+	(void)codepoint;
+	return -1;
+#else
+	RuntimeRasterizedFontSlot *slot = runtimeSlotForData(data);
+	if (!slot) return -1;
+	const float scale = stbtt_ScaleForMappingEmToPixels(&slot->fontInfo, static_cast<float>(slot->data.sizePx));
+	if (scale <= 0.0f) return -1;
+	int advanceWidth = 0;
+	int leftSideBearing = 0;
+	stbtt_GetCodepointHMetrics(&slot->fontInfo, codepoint, &advanceWidth, &leftSideBearing);
+	return roundToInt(static_cast<float>(advanceWidth) * scale * 16.0f);
+#endif
+}
+
 void ensureRuntimeGlyphMetrics(const RasterizedFontData *data, int codepoint)
 {
 	int index = -1;
@@ -663,6 +682,33 @@ bool RasterizedFont::glyph(int codepoint, Glyph *out) const
 	return true;
 }
 
+namespace {
+
+int kerningAdjustment16(const RasterizedFontData *data, int codepoint, int nextCodepoint)
+{
+	int first = 0;
+	int last = data->kerningCount;
+	while (first < last)
+	{
+		const int middle = first + (last - first) / 2;
+		const FontKerningPair &pair = data->kerning[middle];
+		if (pair.left < codepoint ||
+			(pair.left == codepoint && pair.right < nextCodepoint))
+			first = middle + 1;
+		else
+			last = middle;
+	}
+	if (first < data->kerningCount)
+	{
+		const FontKerningPair &pair = data->kerning[first];
+		if (pair.left == codepoint && pair.right == nextCodepoint)
+			return pair.adjustment16;
+	}
+	return 0;
+}
+
+} // namespace
+
 int RasterizedFont::advance(int codepoint, int nextCodepoint) const
 {
 	Glyph value{};
@@ -670,26 +716,22 @@ int RasterizedFont::advance(int codepoint, int nextCodepoint) const
 		return data_ && data_->strictGlyphLookup ? 0 : sizePx() / 2;
 	if (value.advance16 < 0)
 		return value.advance;
-	int adjustment = 0;
-	int first = 0;
-	int last = data_->kerningCount;
-	while (first < last)
-	{
-		const int middle = first + (last - first) / 2;
-		const FontKerningPair &pair = data_->kerning[middle];
-		if (pair.left < codepoint ||
-			(pair.left == codepoint && pair.right < nextCodepoint))
-			first = middle + 1;
-		else
-			last = middle;
+	return (value.advance16 + kerningAdjustment16(data_, codepoint, nextCodepoint) + 8) >> 4;
+}
+
+int RasterizedFont::advance16(int codepoint, int nextCodepoint) const
+{
+	Glyph value{};
+	if (!glyph(codepoint, &value))
+		return (data_ && data_->strictGlyphLookup ? 0 : sizePx() / 2) * 16;
+	if (value.advance16 < 0) {
+#if GEA_EMBEDDED_TTF_RUNTIME_FONTS
+		const int exact = runtimeExactAdvance16(data_, value.codepoint);
+		if (exact >= 0) return exact;
+#endif
+		return value.advance * 16;
 	}
-	if (first < data_->kerningCount)
-	{
-		const FontKerningPair &pair = data_->kerning[first];
-		if (pair.left == codepoint && pair.right == nextCodepoint)
-			adjustment = pair.adjustment16;
-	}
-	return (value.advance16 + adjustment + 8) >> 4;
+	return value.advance16 + kerningAdjustment16(data_, codepoint, nextCodepoint);
 }
 
 std::uint8_t RasterizedFont::coverage(const Glyph &glyph, int row, int col) const

@@ -1543,10 +1543,18 @@ public:
 		// ones included. Inside an inline box block-level boxes take static
 		// positions from the lines too, as it has no block layout of its own.
 		const bool inlineBox = LayoutEngine::isCssInlineLevelBox(node_) && LayoutEngine::isInlineLevelNode(node_);
+		// A right-to-left inline on left-to-right lines reverses its content.
+		int lineBlock = parentId;
+		while (lineBlock >= 0 && LayoutEngine::isCssInlineLevelBox(nodes[lineBlock])) lineBlock = nodes[lineBlock].parent;
+		const bool ltrLines = lineBlock >= 0 && !rightToLeft(nodes[lineBlock]);
+		// A flow laid out from a later piece of its parent's content first passes
+		// siblings an earlier piece holds. Boxes among them were placed there.
+		bool earlierPiece = false;
 		auto collectStaticBoundaries = [&](auto &&self, int parent) -> void {
 			for (int child = nodes[parent].first_child; child >= 0; child = nodes[child].next_sibling) {
 				if (isLayoutExcluded(nodes[child]) || suppressAnonymousWhitespace(nodes, parent, child)) continue;
 				if (isOutOfFlowPosition(nodes[child].computedStyle().position)) {
+					if (earlierPiece) continue;
 					if (auto *rare = rareDataFor(child)) rare->inlineStaticPosition.valid = false;
 					if (parent != parentId || inlineBox || LayoutEngine::isCssInlineLevelBox(nodes[child], true))
 						staticBoundaries.emplace_back(flowIndex, child);
@@ -1557,8 +1565,15 @@ public:
 					self(self, child);
 					continue;
 				}
-				while (flowIndex < childCount_ && children_[flowIndex] != child) ++flowIndex;
-				if (flowIndex < childCount_) ++flowIndex;
+				const int *held = std::find(children_ + flowIndex, children_ + childCount_, child);
+				if (held != children_ + childCount_) {
+					flowIndex = static_cast<int>(held - children_) + 1;
+					earlierPiece = false;
+				} else if (flowIndex == 0 && childCount_ > 0) {
+					earlierPiece = true;
+				} else {
+					flowIndex = childCount_;
+				}
 			}
 		};
 		collectStaticBoundaries(collectStaticBoundaries, parentId);
@@ -1831,6 +1846,32 @@ public:
 				position.y = clampInt16(lineTop);
 				position.lineHeight = clampInt16(actualLineCross);
 				position.valid = true;
+				// Content precedes a box in visual order, as LayoutNG reads the line.
+				// Inside a right-to-left inline on a left-to-right line, what follows
+				// the box on its line is what stands before it.
+				const int owner = nodes[id].parent;
+				if (ltrLines && !lineIsContinuation && blockLevelView(nodes[id]) && owner >= 0 && owner != parentId &&
+				    rightToLeft(nodes[owner])) {
+					int boundary = childCount_;
+					for (const auto &entry : staticBoundaries)
+						if (entry.second == id) boundary = entry.first;
+					// Only a split inline lends this flow its content, so the whole line
+					// is visible here. Before the inline its line runs left to right;
+					// within it, what follows the box stands before it.
+					bool precedes = false;
+					for (int k = i; k < j && !precedes; ++k) {
+						const Node &item = nodes[children_[k]];
+						if (isLineBreak(item) || item.layout.width <= 0) continue;
+						int up = children_[k];
+						while (up >= 0 && up != owner) up = nodes[up].parent;
+						precedes = (up == owner) == (k >= boundary);
+					}
+					position.afterContent = precedes;
+					// Nothing stands before the box: it opens the reversed run.
+					if (!precedes)
+						for (int k = i; k < boundary && k < j; ++k)
+							position.x = clampInt16(position.x - nodes[children_[k]].layout.width);
+				}
 			}
 			if (i == 0) firstLineHeight = lineCross;
 #if GEA_CSS_FIRST_LINE

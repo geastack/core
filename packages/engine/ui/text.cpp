@@ -575,6 +575,26 @@ struct TextLayoutMeasure {
 };
 
 #ifdef GEA_EMBEDDED_HAS_GENERATED_FONTS
+// The width a line aligns to its end edge with. Each glyph advance is rounded
+// to a whole pixel; where that loses width, the last glyph's ink would stand
+// past the edge that browsers, placing text at fractional positions, keep it
+// inside. The line then aligns by its exact width.
+int endAlignedWidth(const gea::framework::graphics::RasterizedFont &font, const char *text, int bytes, int width)
+{
+	int rounded = 0;
+	int exact16 = 0;
+	const char *p = text;
+	const char *end = text + bytes;
+	while (p < end && *p) {
+		const int cp = nextUtf8Codepoint(p);
+		const int next = p < end ? followingTextCodepoint(p) : 0;
+		rounded += font.advance(cp, next);
+		exact16 += font.advance16(cp, next);
+	}
+	const int extra = ((exact16 + 15) >> 4) - rounded;
+	return extra > 0 ? width + extra : width;
+}
+
 bool rasterizedTextInkBounds(const char *text,
                              int maxWidth,
                              int textAlign,
@@ -607,7 +627,8 @@ bool rasterizedTextInkBounds(const char *text,
 		const WrappedLine line =
 			nextWrappedLine(lineStart, maxWidth, [&](int cp, int nextCp) { return font.advance(cp, nextCp); });
 
-		int penX = alignedOffset(textAlign, containerWidth, line.width);
+		int penX = alignedOffset(textAlign, containerWidth,
+		                         textAlign == 2 ? endAlignedWidth(font, lineStart, line.renderBytes, line.width) : line.width);
 		const int lineY = penY + lineBoxOffset;
 		const char *glyphPtr = lineStart;
 		int consumed = 0;
@@ -1584,7 +1605,8 @@ private:
 					const int lineWidth = entry.lineWidths[li];
 					const int align = lineAlignment(textAlign, alignLast, lineStart, entry.consumedBytes[li], li == entry.lineCount - 1);
 					const int hanging = hangSpaces && align ? hangingSpaceWidth(lineStart, chars, spaceAdvance) : 0;
-					const int lineX = lineOriginX_(li) + alignedOffset(align, containerWidth, lineWidth - hanging - trimmedIndent_(li));
+					const int alignWidth = align == 2 ? endAlignedWidth(font, lineStart, chars, lineWidth) : lineWidth;
+					const int lineX = lineOriginX_(li) + alignedOffset(align, containerWidth, alignWidth - hanging - trimmedIndent_(li));
 					if (lineX <= clipX1 && lineX + lineWidth - 1 >= clipX0) {
 						char lineBuffer[kWrappedLineBufferBytes + 1];
 						const int copyLen = chars < kWrappedLineBufferBytes ? chars : kWrappedLineBufferBytes;
@@ -1635,7 +1657,8 @@ private:
 			if (lineBoxY + glyphHeight - 1 + markBelow >= clipY0) {
 				const int align = lineAlignment(textAlign, alignLast, lineStart, line.consumedBytes, !lineStart[line.consumedBytes]);
 				const int hanging = hangSpaces && align ? hangingSpaceWidth(lineStart, line.renderBytes, spaceAdvance) : 0;
-				const int lineX = lineOriginX_(lineIndex) + alignedOffset(align, containerWidth, line.width - hanging - trimmedIndent_(lineIndex));
+				const int alignWidth = align == 2 ? endAlignedWidth(font, lineStart, line.renderBytes, line.width) : line.width;
+				const int lineX = lineOriginX_(lineIndex) + alignedOffset(align, containerWidth, alignWidth - hanging - trimmedIndent_(lineIndex));
 				if (lineX <= clipX1 && lineX + line.width - 1 >= clipX0) {
 					char lineBuffer[kWrappedLineBufferBytes + 1];
 					const int copyLen = line.renderBytes < kWrappedLineBufferBytes ? line.renderBytes : kWrappedLineBufferBytes;
