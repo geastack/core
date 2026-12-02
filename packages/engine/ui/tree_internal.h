@@ -147,6 +147,13 @@ public:
 	// be done (nothing recorded, a box that changed size up to the window):
 	// the caller lays the window out in full.
 	bool relayoutDetachedRoot(int root);
+	// What changed in `<window>` subtrees since the last call, for a native
+	// renderer that keeps views: `changed` are the nodes that changed (each
+	// needs its subtree re-applied), `relaid` the boxes relayoutDetachedRoot
+	// re-laid (their descendants may only have moved). Clears the record.
+	// False when that is not known (a mount, a clear, too many changes): the
+	// caller syncs its windows in full.
+	bool takeDetachedSyncNodes(std::vector<int> &changed, std::vector<int> &relaid);
 	void flushLayoutFor(int node);
 	void frame(int timestampMs);
 	void clear();

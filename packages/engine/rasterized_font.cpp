@@ -100,7 +100,83 @@ public:
 	}
 };
 
+// Packed (generator-baked) fonts: codepoint -> glyph index through the range
+// table, with the same fallback policy RasterizedGlyphLookup applies to the
+// wide form. A font has a handful of ranges (ASCII is one), so this is a short
+// scan rather than a per-glyph search.
+class PackedGlyphLookup {
+public:
+	static int exact(const RasterizedFontData *font, int codepoint)
+	{
+		for (int i = 0; i < font->packedRangeCount; i++) {
+			const PackedGlyphRange &range = font->packedRanges[i];
+			const std::uint32_t offset = static_cast<std::uint32_t>(codepoint) - range.first;
+			if (codepoint >= 0 && offset < range.count) return range.index + static_cast<int>(offset);
+		}
+		return -1;
+	}
+
+	static int find(const RasterizedFontData *font, int codepoint)
+	{
+		const int index = exact(font, codepoint);
+		if (index >= 0) return index;
+		if (font->strictGlyphLookup) return exact(font, font->fallbackCodepoint);
+		if (font->glyphCount > 0 && codepoint != '?') {
+			const int question = exact(font, '?');
+			return question >= 0 ? question : 0;
+		}
+		return -1;
+	}
+
+	static int codepointOf(const RasterizedFontData *font, int index)
+	{
+		for (int i = 0; i < font->packedRangeCount; i++) {
+			const PackedGlyphRange &range = font->packedRanges[i];
+			if (index >= range.index && index < range.index + range.count)
+				return static_cast<int>(range.first) + index - range.index;
+		}
+		return 0;
+	}
+
+	static void unpack(const RasterizedFontData *font, int index, Glyph *out)
+	{
+		const PackedGlyph &packed = font->packedGlyphs[index];
+		out->codepoint = codepointOf(font, index);
+		out->sourceX = static_cast<int>(packed.offsetAdvance & 0xFFFFFu);  // flat atlas byte offset
+		out->sourceY = 0;
+		out->width = packed.width;
+		out->height = packed.height;
+		out->advance16 = static_cast<int>(packed.offsetAdvance >> 20);
+		out->advance = (out->advance16 + 8) >> 4;
+		out->bearingX = packed.bearingX;
+		out->bearingY = packed.bearingY;
+	}
+};
+
 namespace {
+
+int kerningPairAdjustment16(const RasterizedFontData *data, int codepoint, int nextCodepoint)
+{
+	int first = 0;
+	int last = data->kerningCount;
+	while (first < last)
+	{
+		const int middle = first + (last - first) / 2;
+		const FontKerningPair &pair = data->kerning[middle];
+		if (pair.left < codepoint ||
+			(pair.left == codepoint && pair.right < nextCodepoint))
+			first = middle + 1;
+		else
+			last = middle;
+	}
+	if (first < data->kerningCount)
+	{
+		const FontKerningPair &pair = data->kerning[first];
+		if (pair.left == codepoint && pair.right == nextCodepoint)
+			return pair.adjustment16;
+	}
+	return 0;
+}
 
 void ensureGeneratedFontsLinked()
 {
@@ -645,6 +721,12 @@ int RasterizedFont::ascender() const
 bool RasterizedFont::glyph(int codepoint, Glyph *out) const
 {
 	if (!out || !data_) return false;
+	if (data_->packedGlyphs) {
+		const int index = PackedGlyphLookup::find(data_, codepoint);
+		if (index < 0) return false;
+		PackedGlyphLookup::unpack(data_, index, out);
+		return true;
+	}
 	const Glyph *glyph = RasterizedGlyphLookup::find(data_, codepoint);
 	if (!glyph) return false;
 #if GEA_EMBEDDED_TTF_RUNTIME_FONTS
@@ -658,37 +740,38 @@ bool RasterizedFont::glyph(int codepoint, Glyph *out) const
 
 int RasterizedFont::advance(int codepoint, int nextCodepoint) const
 {
+	if (data_ && data_->packedGlyphs) {
+		const int left = PackedGlyphLookup::find(data_, codepoint);
+		if (left < 0) return data_->strictGlyphLookup ? 0 : sizePx() / 2;
+		int advance16 = static_cast<int>(data_->packedGlyphs[left].offsetAdvance >> 20);
+		if (data_->kernValues) {
+			const int right = nextCodepoint > 0 ? PackedGlyphLookup::exact(data_, nextCodepoint) : -1;
+			if (right >= 0)
+				advance16 += data_->kernValues[data_->kernLeftClass[left] * data_->kernRightClasses + data_->kernRightClass[right]] *
+				             (1 << data_->kernShift);
+		} else if (data_->kerningCount > 0) {
+			advance16 += kerningPairAdjustment16(data_, codepoint, nextCodepoint);
+		}
+		return (advance16 + 8) >> 4;
+	}
 	Glyph value{};
 	if (!glyph(codepoint, &value))
 		return data_ && data_->strictGlyphLookup ? 0 : sizePx() / 2;
 	if (value.advance16 < 0)
 		return value.advance;
-	int adjustment = 0;
-	int first = 0;
-	int last = data_->kerningCount;
-	while (first < last)
-	{
-		const int middle = first + (last - first) / 2;
-		const FontKerningPair &pair = data_->kerning[middle];
-		if (pair.left < codepoint ||
-			(pair.left == codepoint && pair.right < nextCodepoint))
-			first = middle + 1;
-		else
-			last = middle;
-	}
-	if (first < data_->kerningCount)
-	{
-		const FontKerningPair &pair = data_->kerning[first];
-		if (pair.left == codepoint && pair.right == nextCodepoint)
-			adjustment = pair.adjustment16;
-	}
-	return (value.advance16 + adjustment + 8) >> 4;
+	return (value.advance16 + kerningPairAdjustment16(data_, codepoint, nextCodepoint) + 8) >> 4;
 }
 
 std::uint8_t RasterizedFont::coverage(const Glyph &glyph, int row, int col) const
 {
 	if (!data_ || !data_->atlas) return 0;
 	if (row < 0 || row >= glyph.height || col < 0 || col >= glyph.width) return 0;
+	if (data_->packedGlyphs) {
+		// Flat 4-bit stream: the glyph's tight box starts at sourceX, rows padded
+		// to whole bytes, left pixel in the high nibble. 15 * 17 = 255.
+		const std::uint8_t byte = data_->atlas[glyph.sourceX + row * ((glyph.width + 1) >> 1) + (col >> 1)];
+		return static_cast<std::uint8_t>(((col & 1) ? (byte & 0x0F) : (byte >> 4)) * 17);
+	}
 #if GEA_EMBEDDED_TTF_RUNTIME_FONTS
 	ensureRuntimeGlyphCoverage(data_, glyph);
 #endif

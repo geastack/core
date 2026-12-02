@@ -181,6 +181,9 @@ void Tree::clear()
 	state.detachedRootChanges = Tree::kDetachedRepaint | Tree::kDetachedLayout;
 	state.detachedLayoutNodes.clear();
 	state.detachedLayoutFull = true;
+	state.detachedSyncNodes.clear();
+	state.detachedSyncBoxes.clear();
+	state.detachedSyncFull = true;
 	for (int i = 0; i < state.nodeCount; i++) {
 		forgetNodeCssAnimations(i);
 		// Listener captures stay owned until ALL structural clear writes finish.

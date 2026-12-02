@@ -343,7 +343,7 @@ bool paintsNothingOwn(int id, const Node &n)
 	const char *tag = Tree::instance().tagName(id);
 	if (!tag || std::strcmp(tag, "div") != 0) return false;
 	const auto &style = n.computedStyle();
-	if (style.has_bg || style.border_width != 0) return false;
+	if (style.has_bg || hasAnyBorder(style)) return false;
 	if (scrollsOverflowX(style) || scrollsOverflowY(style)) return false;
 	const auto &rare = rstyle(style);
 	return rare.box_shadow_blur_radius == 0 && rare.box_shadow_spread == 0 && rare.box_shadow_offset_x == 0 &&

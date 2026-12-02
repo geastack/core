@@ -98,17 +98,8 @@ static double gCustomMenu = -1;
     return event;
   }];
 
-  [NSNotificationCenter.defaultCenter addObserver:self
-                                         selector:@selector(resigned:)
-                                             name:NSApplicationDidResignActiveNotification
-                                           object:nil];
-
-  // Another of the app's windows (a `<window>` element) taking the keyboard
-  // closes the panel, the way clicking into another app does.
-  [NSNotificationCenter.defaultCenter addObserver:self
-                                         selector:@selector(otherWindowBecameKey:)
-                                             name:NSWindowDidBecomeKeyNotification
-                                           object:nil];
+  // The panel stays open while you work in other apps or windows: only a click
+  // on the icon (or hide()) closes it.
 
   self.timer = [NSTimer timerWithTimeInterval:kHiddenTick
                                        target:self
@@ -174,15 +165,6 @@ static double gCustomMenu = -1;
 
 - (void)hide {
   [self.window orderOut:nil];
-}
-
-- (void)resigned:(NSNotification *)notification {
-  [self hide];
-}
-
-- (void)otherWindowBecameKey:(NSNotification *)notification {
-  NSWindow *window = notification.object;
-  if (window != self.window && window.canBecomeMainWindow && self.shown) [self hide];
 }
 
 - (void)tickWhileHidden:(NSTimer *)timer {

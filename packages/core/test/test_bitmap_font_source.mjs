@@ -83,7 +83,7 @@ function generator(source) {
 
 const current = generator(fs.readFileSync(script, "utf8"));
 
-test("default TTF rasterization and emitted C++ remain byte-for-byte unchanged", () => {
+test("packed TTF fonts decode to the HEAD wide font: boxes, advances, 4-bit coverage", () => {
   const previous = generator(
     execFileSync(
       "git",
@@ -96,29 +96,34 @@ test("default TTF rasterization and emitted C++ remain byte-for-byte unchanged",
   const charset = new Set(
     Array.from("AV 2000/1/28 FRI", (character) => character.codePointAt(0)),
   );
-  const oldFont = previous.rasterizeFont(
-    opentype,
-    fontPath,
-    "Montserrat",
-    0,
-    24,
-    0,
-    charset,
-  );
-  const newFont = current.rasterizeFont(
-    opentype,
-    fontPath,
-    "Montserrat",
-    0,
-    24,
-    0,
-    charset,
-  );
-
-  assert.equal(
-    current.generatedCpp([newFont], [{ id: 0, name: "Montserrat" }]),
-    previous.generatedCpp([oldFont], [{ id: 0, name: "Montserrat" }]),
-  );
+  const oldFont = previous.rasterizeFont(opentype, fontPath, "Montserrat", 0, 24, 0, charset);
+  const newFont = current.rasterizeFont(opentype, fontPath, "Montserrat", 0, 24, 0, charset);
+  const wide = (font) => !font.packed;
+  assert.equal(newFont.packed, true, "a 24px face bakes in the packed form");
+  assert.equal(newFont.atlasBits, 4);
+  for (const key of ["sizePx", "lineHeight", "ascender", "descender"])
+    assert.equal(newFont[key], oldFont[key], key);
+  // HEAD may itself be packed once this lands; decode both through one reader.
+  const coverageOf = (font, glyph, row, col) => {
+    if (wide(font)) return font.atlasData[(glyph.sourceY + row) * font.atlasWidth + glyph.sourceX + col];
+    const byte = font.atlasData[glyph.offset + row * ((glyph.width + 1) >> 1) + (col >> 1)];
+    return ((col & 1) ? byte & 15 : byte >> 4) * 17;
+  };
+  const advanceOf = (font, glyph) => (wide(font) ? glyph.advance : (glyph.advance16 + 8) >> 4);
+  for (const oldGlyph of oldFont.glyphs) {
+    const glyph = newFont.glyphs.find((candidate) => candidate.codepoint === oldGlyph.codepoint);
+    assert.ok(glyph, `U+${oldGlyph.codepoint.toString(16)} is baked`);
+    for (const key of ["width", "height", "bearingX", "bearingY"])
+      assert.equal(glyph[key], oldGlyph[key], `${key} of U+${oldGlyph.codepoint.toString(16)}`);
+    assert.equal(advanceOf(newFont, glyph), advanceOf(oldFont, oldGlyph), `advance of U+${oldGlyph.codepoint.toString(16)}`);
+    for (let row = 0; row < glyph.height; row += 1)
+      for (let col = 0; col < glyph.width; col += 1)
+        assert.ok(
+          Math.abs(coverageOf(newFont, glyph, row, col) - coverageOf(oldFont, oldGlyph, row, col)) <= 8,
+          `coverage of U+${oldGlyph.codepoint.toString(16)} at ${col},${row} stays within one 4-bit step`,
+        );
+  }
+  assert.ok(newFont.kernClasses || newFont.kerning.length > 0, "Montserrat A-V is kerned");
 });
 
 test("source bitmap atlas preserves every source glyph byte, metrics and pair adjustment", () => {

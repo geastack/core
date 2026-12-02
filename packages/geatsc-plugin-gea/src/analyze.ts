@@ -112,6 +112,16 @@ const importBindingNames = new Map<string, string>([
   ['Input', 'input'],
   ['audioContext', 'audio'],
   ['loadImage', 'image'],
+  // Flash-backed file I/O. On a PSRAM-stack app task it runs on the
+  // internal-stack worker, which the board reserves at boot only for apps
+  // that carry this binding.
+  ['Files', 'storage'],
+  ['loadImageFile', 'storage'],
+  ['writeCacheFile', 'storage'],
+  ['readCacheFile', 'storage'],
+  ['removeCacheFile', 'storage'],
+  ['readFileRange', 'storage'],
+  ['listCacheFiles', 'storage'],
   ['Camera', 'camera'],
   ['CameraView', 'camera'],
 ])
@@ -125,9 +135,10 @@ const embeddedHostNamePrefixes: Array<[prefix: string, binding: string]> = [
   ['__gea_Memory', 'memory'],
   ['__gea_Camera', 'camera'],
   ['__gea_PhoneLink', 'ble'],
+  ['__gea_Files', 'storage'],
 ]
 
-const namespaceImportBindings = ['apps', 'audio', 'ble', 'camera', 'display', 'image', 'imu', 'memory', 'wifi']
+const namespaceImportBindings = ['apps', 'audio', 'ble', 'camera', 'display', 'image', 'imu', 'memory', 'storage', 'wifi']
 // Property access (`document.` / `document[`), plus VALUE positions: an
 // interface cast (`document as unknown as EventSourceLike` — sky-hop-canvas
 // bindInput's whole DOM usage) and argument/assignment positions. Without the
@@ -165,6 +176,10 @@ const hostGlobalCalls: Array<[pattern: RegExp, binding: string]> = [
   [/(?<![.\w$])navigator\s*\.\s*mediaDevices\s*\.\s*getUserMedia\s*\(/, 'audio'],
   [/(?<![.\w$])navigator\s*\.\s*mediaDevices\s*\.\s*enumerateDevices\s*\(/, 'audio'],
   [/(?<![.\w$])new\s+(?:window\.|globalThis\.)?(?:AudioContext|PcmAudioStream)\s*\(/, 'audio'],
+  // `localStorage` is a browser global backed by flash; MediaRecorder writes
+  // its recording to a file.
+  [/(?<![.\w$])(?:window\.|globalThis\.)?localStorage\s*(?:\.|\[)/, 'storage'],
+  [/(?<![.\w$])new\s+(?:window\.|globalThis\.)?MediaRecorder\s*\(/, 'storage'],
 ]
 
 // A file that declares its own `fetch` (a class method, or a wrapper such as

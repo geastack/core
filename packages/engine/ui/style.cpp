@@ -2070,6 +2070,7 @@ std::uint16_t storeStaticBorderCompiledValue(StaticStyleLengthSpec width,
 	compiled.lengths[0] = cssLengthSpecForStatic(width);
 	compiled.values[0] = static_cast<std::int32_t>(gea::framework::graphics::pixel::nativeStyleValue(cr, cg, cb));
 	compiled.values[1] = clampStaticCssColorChannel(a);
+	compiled.values[2] = 0;  // solid: the build only emits this rule for solid/double
 	list.push_back(compiled);
 	return static_cast<std::uint16_t>(list.size() - 1);
 }
@@ -6623,7 +6624,9 @@ bool compileBorderShorthandValue(const std::string &value, CssCompiledValue &com
 	const auto parts = splitFunctionAwareWords(value);
 	if (parts.empty()) return false;
 	compiled.lengths[0] = {3.0f, CssLengthUnit::Px};
-	compiled.values[2] = 0;
+	// The shorthand resets border-style; with no style keyword it is none and
+	// the border draws nothing, as in CSS.
+	compiled.values[2] = kBorderStyleNone;
 	bool foundWidth = false;
 	bool noStroke = false;
 	for (const auto &part : parts) {
@@ -6638,7 +6641,7 @@ bool compileBorderShorthandValue(const std::string &value, CssCompiledValue &com
 			compiled.values[2] = token == "dashed" ? kBorderStyleDashed : kBorderStyleDotted;
 			continue;
 		}
-		if (token == "solid" || token == "double") continue;
+		if (token == "solid" || token == "double") { compiled.values[2] = 0; continue; }
 		if (parseCssColor(part).valid) continue;
 		if (foundWidth || isNegativeLengthLiteral(part)) return false;
 		if (token == "thin" || token == "medium" || token == "thick")
@@ -8392,20 +8395,29 @@ bool setClassRuleValueFastUnchecked(Node &target, Property property, int value)
 #endif
 		return true;
 #endif
-#if GEA_CSS_BORDER_RELIEF
+	// border-style: whether the side draws at all (none is the initial value),
+	// then, where the build has them, the relief/dash codes (none stores 0).
 	case Property::BorderTopRelief:
 	case Property::BorderRightRelief:
 	case Property::BorderBottomRelief:
 	case Property::BorderLeftRelief: {
 		const int side = static_cast<int>(property) - static_cast<int>(Property::BorderTopRelief);
-		if (rstyle(style).border_relief[side] != value) rstyleMut(style).border_relief[side] = static_cast<uint8_t>(value);
+		setBorderSideStyle(style, side, value != kBorderStyleNone);
+#if GEA_CSS_BORDER_RELIEF
+		const uint8_t relief = value == kBorderStyleNone ? 0 : static_cast<uint8_t>(value);
+		if (rstyle(style).border_relief[side] != relief) rstyleMut(style).border_relief[side] = relief;
+#endif
 		return true;
 	}
-	case Property::BorderRelief:
-		if (value == 0 && !hasBorderRelief(style)) return true;
-		for (int side = 0; side < 4; ++side) rstyleMut(style).border_relief[side] = static_cast<uint8_t>(value);
-		return true;
+	case Property::BorderRelief: {
+		setBorderSideStyle(style, -1, value != kBorderStyleNone);
+#if GEA_CSS_BORDER_RELIEF
+		const uint8_t relief = value == kBorderStyleNone ? 0 : static_cast<uint8_t>(value);
+		if (relief == 0 && !hasBorderRelief(style)) return true;
+		for (int side = 0; side < 4; ++side) rstyleMut(style).border_relief[side] = relief;
 #endif
+		return true;
+	}
 #if GEA_CSS_SIDE_BORDERS
 	case Property::BorderTopWidth: setComputedBorderWidth(style, 0, value, target.parent >= 0 ? &treeState().nodes[target.parent].computedStyle() : nullptr); return true;
 	case Property::BorderRightWidth: setComputedBorderWidth(style, 1, value, target.parent >= 0 ? &treeState().nodes[target.parent].computedStyle() : nullptr); return true;
@@ -10657,7 +10669,7 @@ bool applyCompiledColorValue(NodeHandle node,
 		markNodeDisplayCommandsDirtyForStyleApply(nodeId);
 		return true;
 	case CssDeclarationId::BorderColor:
-		if (source == StyleApplicationSource::ClassRule && target.computedStyle().border_color_flags == 16u && target.computedStyle().border_color == static_cast<style_color_t>(nativeColor) &&
+		if (source == StyleApplicationSource::ClassRule && (target.computedStyle().border_color_flags & ~kBorderStyleFlagMask) == 16u && target.computedStyle().border_color == static_cast<style_color_t>(nativeColor) &&
 		    target.computedStyle().border_alpha == static_cast<std::uint8_t>(alpha))
 			return true;
 		setStyleValueKnownTarget(node, target, Property::BorderColor, styleColor, source);
@@ -10674,7 +10686,7 @@ bool applyCompiledColorValue(NodeHandle node,
 			    declaration == CssDeclarationId::BorderRightColor ? 1 :
 			    declaration == CssDeclarationId::BorderBottomColor ? 2 : 3;
 			const RareStyle &current = rstyle(target.computedStyle());
-			if (source == StyleApplicationSource::ClassRule && (target.computedStyle().border_color_flags & (1u << side)) && !borderColorIsCurrent(target.computedStyle(), side) && current.border_side_color[side] == static_cast<style_color_t>(nativeColor) &&
+			if (source == StyleApplicationSource::ClassRule && (target.computedStyle().border_color_flags & ~kBorderStyleFlagMask & (1u << side)) && !borderColorIsCurrent(target.computedStyle(), side) && current.border_side_color[side] == static_cast<style_color_t>(nativeColor) &&
 			    current.border_side_alpha[side] == static_cast<std::uint8_t>(alpha))
 				return true;
 			setStyleValueKnownTarget(node, target, borderSideColorProperty(side), styleColor, source);
@@ -11073,11 +11085,12 @@ bool applyLetterSpacingValue(NodeHandle node, const std::string &value, StyleApp
 }
 
 // `border-style` / `border-<side>-style`: one keyword per side, stored in the
-// per-side style codes border shorthands write (RareStyle::border_relief).
-// `none`/`hidden` leave the stored style alone; the border width decides.
+// per-side style codes border shorthands write. `none`/`hidden` stop the side
+// drawing: its used border width becomes 0 (see borderSideHasStyle).
 int borderStyleKeywordValue(const std::string &raw)
 {
 	const std::string token = toLowerAscii(trimCssValue(raw));
+	if (token == "none" || token == "hidden") return kBorderStyleNone;
 	if (token == "solid" || token == "double") return 0;
 	if (token == "groove") return 1;
 	if (token == "ridge") return 2;
@@ -15179,11 +15192,9 @@ void addPropertyWrite(PropertyWriteMask &mask, Property property)
 		if (property == borderSideColorProperty(side) || property == current) { mask.add(current); mask.add(borderSideColorProperty(side)); mask.add(static_cast<Property>(static_cast<int>(Property::BorderTopAlpha) + side)); return; }
 	}
 	switch (property) {
-#if GEA_CSS_BORDER_RELIEF
 	case Property::BorderRelief:
 		for (int side = 0; side < 4; ++side) mask.add(static_cast<Property>(static_cast<int>(Property::BorderTopRelief) + side));
 		return;
-#endif
 	case Property::BorderWidth:
 		mask.add(property);
 		for (int side = 0; side < 4; ++side) mask.add(borderSideWidthProperty(side));
@@ -16661,10 +16672,11 @@ ParentStyleSnapshot snapshotParentStyle(const ComputedStyle &s)
 	out.visibility = s.visibility;
 #endif
 #if GEA_CSS_SIDE_BORDERS
-	out.border_widths = {computedBorderWidth(s, 0), computedBorderWidth(s, 1),
-	                    computedBorderWidth(s, 2), computedBorderWidth(s, 3)};
+	using BorderWidthCell = decltype(out.border_widths)::value_type;
+	out.border_widths = {static_cast<BorderWidthCell>(computedBorderWidth(s, 0)), static_cast<BorderWidthCell>(computedBorderWidth(s, 1)),
+	                    static_cast<BorderWidthCell>(computedBorderWidth(s, 2)), static_cast<BorderWidthCell>(computedBorderWidth(s, 3))};
 #else
-	out.border_widths = {s.border_width};
+	out.border_widths = {static_cast<decltype(out.border_widths)::value_type>(computedBorderWidth(s, 0))};
 #endif
 	return out;
 }

@@ -162,6 +162,11 @@ struct FlexLine {
 	int strutSize = 0;
 };
 
+// A host that draws an inline paragraph as one native text field (macOS) says
+// how tall that field's text is at a content width: its typesetter, not this
+// engine's per-word advances, decides where the lines break.
+extern "C" __attribute__((weak)) bool gea_host_measure_inline_paragraph(int, int, int *, int *) { return false; }
+
 struct InlineFlowExtent { int width, height; int firstLineHeight = 0; };
 
 struct FirstLineFragmentCandidate {
@@ -953,7 +958,11 @@ public:
 					if (m.lineCount > 0 && haveLineMetrics) {
 						// Its first WORD does not fit what is left: the run starts the
 						// next line box rather than overflowing it or being cut open.
-						if (pen > 0 && m.firstLineWidth > firstAvail) break;
+						// A collapsible space after its first word HANGS past the edge
+						// (CSS, AppKit and every text system trim it), so only the glyphs
+						// have to fit; counting the space wrapped a word the native text
+						// field keeps, and the box came out a line taller than it draws.
+						if (pen > 0 && m.firstLineWidth - m.firstLineTrailingSpace > firstAvail) break;
 						const int boxH = m.lineCount * m.lineAdvance + padV;
 						const bool wraps = m.lineCount > 1;
 						const int boxW = wraps ? rest + padH : m.firstLineWidth + padH;
@@ -1148,6 +1157,11 @@ public:
 			}
 		}
 
+		if (childCount_ > 1 && contentW > 0) {
+			int hostWidth = 0, hostHeight = 0;
+			if (gea_host_measure_inline_paragraph(parentId, contentW, &hostWidth, &hostHeight) && hostHeight > 0)
+				flowBottom = contentTop + hostHeight;
+		}
 		const InlineFlowExtent extent{maxLineWidth, std::max(0, flowBottom - contentTop), firstLineHeight};
 		if (!autosize) return extent;
 		// Same rules as autosizeParent: a scroll container keeps the size it was
@@ -1180,7 +1194,7 @@ public:
 	// convenient, because only its content is ever painted.
 	static bool paintsNoBox(const Node &n)
 	{
-		if (n.computedStyle().has_bg || n.computedStyle().border_width > 0 || hasSideBorder(n.computedStyle())) return false;
+		if (n.computedStyle().has_bg || hasAnyBorder(n.computedStyle())) return false;
 #if GEA_EMBEDDED_RARE_STYLE_INLINE
 		const RareStyle &r = rstyle(n.computedStyle());
 		if (r.translate_present || r.transform_present || r.rotate_present || r.scale_present || r.filter_present ||

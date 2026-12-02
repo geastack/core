@@ -1113,10 +1113,62 @@ inline bool styleHasBackgroundImage(const ComputedStyle &style)
 	return style.bg_fill != 0 || rare.bg_radial_gradient || rare.bg_overlay_gradient || rare.bg_grid_axes;
 }
 
-// Authored inheritance stays in the property override; ComputedStyle always
-// contains resolved device-pixel widths, so descendants never re-evaluate em.
-inline constexpr int kInheritedBorderWidth = -1;
-inline int computedBorderWidth(const ComputedStyle &style, int side)
+// CSS border-style, one bit per side: set = a style that draws (solid, double,
+// dashed, groove, ...), clear = none/hidden, which is the initial value. As in
+// CSS, a side whose style is none has a used border width of 0 whatever
+// border-width says, so `border-width: 2px` alone draws nothing and takes no
+// space. The bits sit in spare bits of border_color_flags rather than in a new
+// field: every declaration that can set a style (border, border-<side>,
+// border-style, border-<side>-style) also enables css-border-colors, so a build
+// without that field can never give a border a style, and its borders are 0.
+#if GEA_CSS_BORDER_COLORS && GEA_CSS_U8_BORDER_FLAGS
+// Without side borders only bit 4 (literal common color) is used.
+inline constexpr unsigned kBorderStyleFlagShift = 0;
+#else
+// Bits 0..8 hold the side color bindings.
+inline constexpr unsigned kBorderStyleFlagShift = 9;
+#endif
+inline constexpr unsigned kBorderStyleFlagMask = 0xFu << kBorderStyleFlagShift;
+
+inline bool borderSideHasStyle(const ComputedStyle &style, int side)
+{
+#if GEA_CSS_BORDER_COLORS
+	return (style.border_color_flags >> (kBorderStyleFlagShift + (side & 3))) & 1u;
+#else
+	(void)style; (void)side;
+	return false;
+#endif
+}
+
+// Bits 0..3 of the result: which sides have a style that draws.
+inline unsigned borderStyleSides(const ComputedStyle &style)
+{
+#if GEA_CSS_BORDER_COLORS
+	return (style.border_color_flags & kBorderStyleFlagMask) >> kBorderStyleFlagShift;
+#else
+	(void)style;
+	return 0;
+#endif
+}
+
+// side < 0 sets every side. Returns whether anything changed.
+inline bool setBorderSideStyle(ComputedStyle &style, int side, bool draws)
+{
+#if GEA_CSS_BORDER_COLORS
+	const unsigned bits = (side < 0 ? 0xFu : 1u << (side & 3)) << kBorderStyleFlagShift;
+	const unsigned previous = style.border_color_flags;
+	const unsigned next = draws ? previous | bits : previous & ~bits;
+	if (next == previous) return false;
+	style.border_color_flags = static_cast<decltype(style.border_color_flags)>(next);
+	return true;
+#else
+	(void)style; (void)side; (void)draws;
+	return false;
+#endif
+}
+
+// The width border-width set, before border-style is taken into account.
+inline int declaredBorderWidth(const ComputedStyle &style, int side)
 {
 #if GEA_CSS_SIDE_BORDERS
 	const int specific = rstyle(style).border_side_width[side];
@@ -1127,13 +1179,29 @@ inline int computedBorderWidth(const ComputedStyle &style, int side)
 #endif
 }
 
+// Authored inheritance stays in the property override; ComputedStyle always
+// contains resolved device-pixel widths, so descendants never re-evaluate em.
+inline constexpr int kInheritedBorderWidth = -1;
+// The used width: 0 on a side whose border-style is none.
+inline int computedBorderWidth(const ComputedStyle &style, int side)
+{
+	return borderSideHasStyle(style, side) ? declaredBorderWidth(style, side) : 0;
+}
+
+// The width every side draws when all four sides draw the same common border,
+// else 0 (sides that differ go through the per-side border path).
+inline int uniformBorderWidth(const ComputedStyle &style)
+{
+	return borderStyleSides(style) == 0xFu ? style.border_width : 0;
+}
+
 inline bool setComputedBorderWidth(ComputedStyle &style, int side, int value, const ComputedStyle *parent)
 {
 #if GEA_CSS_BORDER_WIDTHS
 #if GEA_CSS_SIDE_BORDERS
 	int widths[4];
 	for (int i = 0; i < 4; ++i) {
-		widths[i] = computedBorderWidth(style, i);
+		widths[i] = declaredBorderWidth(style, i);
 		if (side < 0 || side == i)
 			widths[i] = value == kInheritedBorderWidth ? (parent ? computedBorderWidth(*parent, i) : 0) : value;
 	}
@@ -1158,7 +1226,7 @@ inline bool setComputedBorderWidth(ComputedStyle &style, int side, int value, co
 	return true;
 #else
 	if (side >= 0) return false;
-	const int width = value == kInheritedBorderWidth ? (parent ? parent->border_width : 0) : value;
+	const int width = value == kInheritedBorderWidth ? (parent ? computedBorderWidth(*parent, 0) : 0) : value;
 	if (width == style.border_width) return false;
 	style.border_width = width;
 	return true;
@@ -1175,7 +1243,8 @@ inline bool setBorderColorBinding(ComputedStyle &style, int side, bool current)
 #if GEA_CSS_SIDE_BORDERS
 	const unsigned previous = style.border_color_flags;
 	unsigned next;
-	if (side < 0) next = current ? 0u : 16u; // shorthand resets every side
+	// The shorthand resets every side's color; border-style bits stay.
+	if (side < 0) next = (previous & kBorderStyleFlagMask) | (current ? 0u : 16u);
 	else {
 		next = previous | (1u << side);
 		if (current) next |= 1u << (side + 5);
@@ -1186,7 +1255,7 @@ inline bool setBorderColorBinding(ComputedStyle &style, int side, bool current)
 	return true;
 #else
 	if (side >= 0) return false;
-	const unsigned next = current ? 0u : 16u;
+	const unsigned next = (style.border_color_flags & kBorderStyleFlagMask) | (current ? 0u : 16u);
 	if (next == style.border_color_flags) return false;
 	style.border_color_flags = static_cast<uint16_t>(next);
 	return true;
@@ -1248,10 +1317,10 @@ inline bool borderUsesCurrentColor(const ComputedStyle &style)
 {
 #if GEA_CSS_SIDE_BORDERS
 	for (int side = 0; side < 4; ++side)
-		if ((style.border_width > 0 || rstyle(style).border_side_width[side] > 0) && borderColorIsCurrent(style, side)) return true;
+		if (computedBorderWidth(style, side) > 0 && borderColorIsCurrent(style, side)) return true;
 	return false;
 #else
-	return style.border_width > 0 && borderColorIsCurrent(style);
+	return computedBorderWidth(style, 0) > 0 && borderColorIsCurrent(style);
 #endif
 }
 
@@ -1259,12 +1328,7 @@ inline bool borderUsesCurrentColor(const ComputedStyle &style)
 // the content box or border box, but child origins always use these insets.
 inline int boxInset(const ComputedStyle &style, int side)
 {
-#if GEA_CSS_SIDE_BORDERS
-	const int sideWidth = rstyle(style).border_side_width[side];
-	return style.padding[side] + (sideWidth > style.border_width ? sideWidth : style.border_width);
-#else
-	return style.padding[side] + style.border_width;
-#endif
+	return style.padding[side] + computedBorderWidth(style, side);
 }
 inline int boxInsets(const ComputedStyle &style, bool horizontal)
 {
@@ -1379,9 +1443,14 @@ inline bool scrollsOverflowY(const ComputedStyle &style)
 #endif
 }
 
+// True when some side draws a border that the uniform common-border path cannot:
+// a per-side width, or a common width on only the sides that have a style.
 inline bool hasSideBorder(const ComputedStyle &style)
 {
 #if GEA_CSS_SIDE_BORDERS
+	const unsigned sides = borderStyleSides(style);
+	if (sides == 0) return false;
+	if (style.border_width > 0 && sides != 0xFu) return true;
 #if !GEA_EMBEDDED_RARE_STYLE_INLINE
 	// Pooled mode: no entry => no per-side borders. Inline mode never assigns a
 	// handle (the fields live in the style itself), so the guard would drop every
@@ -1389,10 +1458,9 @@ inline bool hasSideBorder(const ComputedStyle &style)
 	if (style.rare_style < 0) return false;
 #endif
 	const RareStyle &r = rstyle(style);
-	return r.border_side_width[0] > 0 ||
-	       r.border_side_width[1] > 0 ||
-	       r.border_side_width[2] > 0 ||
-	       r.border_side_width[3] > 0;
+	for (int side = 0; side < 4; ++side)
+		if (r.border_side_width[side] > 0 && (sides & (1u << side))) return true;
+	return false;
 #else
 	(void)style;
 	return false;
@@ -1401,11 +1469,14 @@ inline bool hasSideBorder(const ComputedStyle &style)
 
 inline bool hasAnyBorder(const ComputedStyle &style)
 {
-	return style.border_width > 0 || hasSideBorder(style);
+	return uniformBorderWidth(style) > 0 || hasSideBorder(style);
 }
 
 constexpr uint8_t kBorderStyleDashed = 5;
 constexpr uint8_t kBorderStyleDotted = 6;
+// border-style none/hidden. Never stored in border_relief (which keeps 0 there);
+// it clears the side's bit in border_color_flags (see borderSideHasStyle).
+constexpr uint8_t kBorderStyleNone = 7;
 
 inline bool isShadedBorderRelief(int value) { return value >= 1 && value <= 4; }
 

@@ -113,6 +113,17 @@ test('dynamic backgrounds retain gradients and a computed canvas call retains sh
   assert.deepEqual(analyzeSourceHostBindings(entry).features, ['renderer-analysis-v1', 'renderer-circles', 'renderer-linear-gradients', 'renderer-radial-gradients', 'renderer-transforms'])
 })
 
+test('a named method on an element read from an array is not computed dispatch', (t) => {
+  const entry = app(t, { 'index.tsx': `const parts = query.split('&'); const part = parts[i]; const eq = part.indexOf('='); const name = part.substring(0, eq)` })
+  assert.deepEqual(analyzeSourceHostBindings(entry).features, ['renderer-analysis-v1'])
+  assert.deepEqual(videoNodes(entry), ['node-video-analysis-v1'])
+})
+
+for (const source of [`const run = handlers[key]; run()`, `handlers[key].call(target)`, `const run = handlers[key]; run.apply(target, args)`]) test(`a computed callee stays opaque: ${source}`, (t) => {
+  const entry = app(t, { 'index.tsx': source })
+  assert.deepEqual(analyzeSourceHostBindings(entry).features, ['renderer-analysis-v1', 'renderer-linear-gradients', 'renderer-radial-gradients', 'renderer-transforms'])
+})
+
 test('unresolved style imports cannot certify renderer features as absent', (t) => {
   const entry = app(t, { 'index.tsx': `import './not-generated-yet.css'` })
   assert.deepEqual(analyzeSourceHostBindings(entry).features, ['renderer-analysis-v1', 'renderer-circles', 'renderer-linear-gradients', 'renderer-radial-gradients', 'renderer-transforms'])

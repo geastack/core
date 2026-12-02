@@ -3485,8 +3485,8 @@ export function createGeaHostShims(): HostShimDefinitions {
               returnType: "gea::host::MediaStream",
             },
             enumerateDevices: {
-              emit: "gea::host::media::enumerate_devices()",
-              returnType: "std::vector<gea::host::MediaDeviceInfo>",
+              emit: "gea::detail::hostArrayResult(gea::host::media::enumerate_devices())",
+              returnType: "gea::Ref<gea::ArrayObject<gea::host::MediaDeviceInfo>>",
             },
           },
           Geolocation: {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "document.h"
+#include "css_atom.h"
 #include "child_node_list.h"
 #include "selector.h"
 #include "tree_state.h"
@@ -258,14 +259,42 @@ NodeHandle Document::createElementNS(const std::string &namespaceUri, const std:
 	return node;
 }
 
+namespace {
+// The interned id a node's attribute store keeps (`NodeAttributeStore::set`).
+CssAtomId nodeIdAtom(int node)
+{
+ const NodeRareData *rd=rareDataFor(node);
+ return rd?rd->attributes.idAtom:kInvalidCssAtom;
+}
+}
+
 NodeHandle Document::getElementById(const char *id) const
 {
  if (!id || !*id) return {};
  auto &tree=Tree::instance();
  if(tree.mountedRoot()<0) return std::strcmp(id,"app")==0?ensureAppRoot("app"):NodeHandle();
  NodeHandle root(tree.mountedRoot());
- if(root.valid()&&std::strcmp(root.getAttribute("id"),id)==0)return root;
- for(auto node:root.querySelectorAll("*"))if(std::strcmp(node.getAttribute("id"),id)==0)return node;
+ if(!root.valid())return {};
+ const std::size_t length=std::strlen(id);
+ if(length>=std::size_t(kNodeAttributeValueMax-1)){
+  // Longer than the attribute store keeps, so its atom is of a truncated value: compare the text.
+  if(std::strcmp(root.getAttribute("id"),id)==0)return root;
+  for(auto node:root.querySelectorAll("*"))if(std::strcmp(node.getAttribute("id"),id)==0)return node;
+  return {};
+ }
+ // Every id attribute is interned when it is set, so an id no atom names is on no node, and the walk compares
+ // atoms: the first match in document order, without collecting every node or reading an attribute string.
+ const CssAtomId atom=findCssAtom(id,length);
+ if(atom==kInvalidCssAtom)return {};
+ if(nodeIdAtom(root.id())==atom)return root;
+ std::vector<int> pending;
+ for(int c=tree.node(root.id()).last_child,left=tree.nodeCount();left>0&&NodeHandle(c).valid();--left,c=tree.node(c).prev_sibling)pending.push_back(c);
+ for(int left=tree.nodeCount();left>0&&!pending.empty();--left){
+  const int n=pending.back();pending.pop_back();
+  if(!NodeHandle(n).valid())continue;
+  if(nodeIdAtom(n)==atom)return NodeHandle(n);
+  for(int c=tree.node(n).last_child,b=tree.nodeCount();b>0&&NodeHandle(c).valid();--b,c=tree.node(c).prev_sibling)pending.push_back(c);
+ }
  return {};
 }
 NodeHandle Document::querySelector(const char *s) const

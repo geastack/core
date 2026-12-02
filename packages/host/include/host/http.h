@@ -93,7 +93,7 @@ struct HttpReply {
 // device). The bytes live in flash `.rodata` and are sent straight from there
 // on the server worker task: nothing is copied into JS, the frame task or the
 // heap. Tables of these are emitted by a build step (see
-// examples/apps/relay/web/scripts/emit-device-assets.mjs).
+// examples/apps/notification-center/relay/web/scripts/emit-device-assets.mjs).
 struct HttpEmbeddedAsset {
   const char *path;        // request path, e.g. "/index.html", "/assets/app-1a2b.js"
   const unsigned char *data;

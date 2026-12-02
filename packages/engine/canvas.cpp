@@ -3580,6 +3580,23 @@ void Canvas::drawRasterizedText(const char *text, int x, int y, pixel::native_t 
 				}
 				continue;
 			}
+			// Baked packed font: the same direct read over its flat 4-bit rows
+			// (see PackedGlyph in graphics/font.h).
+			if (font.data()->packedGlyphs) {
+				const std::uint8_t *covRow =
+				    font.data()->atlas + glyph.sourceX + static_cast<std::size_t>(row) * ((glyph.width + 1) >> 1);
+				const int ga = globalAlpha_;
+				for (int col = col_start; col <= col_end; col++) {
+					const std::uint8_t byte = covRow[col >> 1];
+					const int alpha = ((col & 1) ? (byte & 0x0F) : (byte >> 4)) * 17;
+					if (alpha == 0) continue;
+					const std::uint8_t a = (ga == 255) ? alpha : (alpha * ga) / 255;
+					if (a == 0) continue;
+					pixel::native_t *pixel = &fb_row[col];
+					*pixel = (a == 255) ? c : pixel::blendNative(c, *pixel, a);
+				}
+				continue;
+			}
 #endif
 #endif
 			for (int col = col_start; col <= col_end; col++) {
