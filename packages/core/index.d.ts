@@ -456,6 +456,8 @@ export interface Style {
   pointerEvents?: 'auto' | 'none' | 'visiblePainted' | 'painted' | 'fill' | 'stroke' | 'all'
   blinkInterval?: number
   borderWidth?: StyleLength
+  /** CSS initial value is `none`: a borderWidth without a drawing style takes no space and paints nothing. */
+  borderStyle?: 'none' | 'hidden' | 'solid' | 'dashed' | 'dotted' | 'double' | 'groove' | 'ridge' | 'inset' | 'outset'
   borderColor?: string
   borderRadius?: StyleBox
   borderTopLeftRadius?: StyleLength
@@ -2079,9 +2081,10 @@ export interface ClockController {
 
   // Milliseconds since the Unix epoch from the platform real-time clock
   // (gettimeofday). Reflects a host-set time (GEADEV SETTIME / the companion
-  // app on launch). Unlike Date.now() — which reads a monotonic clock on
-  // ESP32 — this advances as real wall-clock time once synced, and returns a
-  // small value (< ~1.6e12) before the device clock has ever been set.
+  // app on launch). It reads the same system clock as Date.now(), which on
+  // ESP32 jumps when the time is set (PhoneLink CTS, SNTP, SETTIME); measure
+  // intervals with performance.now(). Returns a small value (< ~1.6e12)
+  // before the device clock has ever been set.
   epochMs(): number
 }
 
@@ -2320,7 +2323,7 @@ export declare const Notify: NotifyController
  *  - iPhone: Apple Notification Center Service (ANCS). Nothing to install; the
  *    user pairs from iOS Settings > Bluetooth and allows notification sharing.
  *  - Android: the Relay companion app forwards notifications over the Relay
- *    GATT service (see examples/apps/relay/PROTOCOL.md).
+ *    GATT service (see examples/apps/notification-center/relay/PROTOCOL.md).
  * Both arrive as the same event stream. Polled from the frame loop: watch
  * seq(), drain with next(), and read the current event through the getters.
  * Supported on ESP32 boards with BLE; elsewhere state() is "unsupported".
@@ -2895,10 +2898,13 @@ export interface NativeVirtualListProps extends NativeEventAttributes {
   momentum?: boolean | string
   itemCount?: number | string
   itemHeight?: number | string
+  /** Rows of different heights: the scrolled height, summed by the app (else item-count times the first slot's). */
+  contentHeight?: number | string
   labelPrefix?: string
   showPixels?: boolean | string
   'item-count'?: number | string
   'item-height'?: number | string
+  'content-height'?: number | string
   'label-prefix'?: string
   'show-pixels'?: boolean | string
 }

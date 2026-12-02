@@ -177,6 +177,19 @@ void VirtualListRenderer::configureAttribute(int node, const char *name, const c
 		n.render.non_scroll_dirty = 1;
 #endif
 		Tree::instance().markNodeDisplayCommandsDirty(node);
+	} else if (sameName(name, "content-height") || sameName(name, "contentHeight")) {
+		// Rows of different heights: the app sums them and the list scrolls
+		// over that instead of item-count times the first slot's height.
+		const int next = parseIntAttribute(value, list.contentHeight);
+		if (next == list.contentHeight) return;
+		list.contentHeight = next;
+		Node &n = state.nodes[node];
+		n.render.dirty = 1;
+		n.render.layout_dirty = 1;
+#if GEA_CSS_SCROLLING
+		n.render.non_scroll_dirty = 1;
+#endif
+		Tree::instance().markNodeDisplayCommandsDirty(node);
 	}
 #else
 	(void)node; (void)name; (void)value;
@@ -203,6 +216,7 @@ int VirtualListRenderer::virtualContentHeight(int node, int rowHeight)
 	// recomputing ITEM_HEIGHT and hand-syncing it to the CSS.
 	if (rowHeight > 0) ensureRareData(node).ensureVirtualList().rowHeight = static_cast<int32_t>(rowHeight);
 	const NodeRareData *rd = rareDataFor(node);
+	if (rd && rd->virtualList && rd->virtualList->contentHeight > 0) return rd->virtualList->contentHeight;
 	const int count = rd && rd->virtualList ? rd->virtualList->itemCount : 0;
 	if (count <= 0 || rowHeight <= 0) return 0;
 	const int64_t raw = static_cast<int64_t>(count) * static_cast<int64_t>(rowHeight);

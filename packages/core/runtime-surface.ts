@@ -145,6 +145,7 @@ export type {
   InputElement,
   ButtonElement,
   KeyEvent,
+  MediaDeviceInfo,
   MediaDevices,
   MediaRecorder,
   MediaRecorderConstructor,

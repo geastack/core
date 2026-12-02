@@ -190,6 +190,7 @@ struct NodeCustomPropertyStore {
 struct VirtualListNodeState {
 	int32_t itemCount = 0;       // total virtual item count (item-count attribute)
 	int32_t rowHeight = 0;       // derived from the first slot child's CSS layout height
+	int32_t contentHeight = 0;   // content-height attribute: rows of varying height, summed by the app
 	int32_t scrollTop = 0;       // kept in sync with layout.scroll_y
 	int32_t previousScrollTop = 0;
 	bool framebufferSynced = true;
@@ -327,6 +328,13 @@ struct TreeState {
 	// for a full pass.
 	std::vector<int> detachedLayoutNodes;
 	bool detachedLayoutFull = true;
+	// What the window host has to re-sync since it last asked
+	// (Tree::takeDetachedSyncNodes): every changed `<window>` node, and every
+	// box relayoutDetachedRoot re-laid (whose descendants may have moved).
+	// Overflowing -- or a mount or clear -- asks for a full sync.
+	std::vector<int> detachedSyncNodes;
+	std::vector<int> detachedSyncBoxes;
+	bool detachedSyncFull = true;
 #if GEA_CSS_SCROLLING
 	uint64_t scrollDirtyNodes[kScrollDirtyWordCount]{};
 	bool scrollDirtyAny = false;

@@ -81,6 +81,31 @@ struct FontKerningPair
 	int adjustment16 = 0;
 };
 
+// Baked glyph record, 8 bytes (a Glyph is 36). The generator emits this form
+// for every font whose values fit and keeps the wide Glyph form for the rest,
+// so nothing is ever refused:
+//   offsetAdvance: bits 0..19 = byte offset of the glyph's bitmap in the flat
+//                  atlas (fonts up to 1 MB), bits 20..31 = advance in 1/16 px
+//                  (advances up to 255 px).
+//   width/height:  glyph box, 0..255 px.  bearingX/Y: -128..127 px.
+// The bitmap is the glyph's own tight box at 4 bits per pixel, rows padded to
+// whole bytes, left pixel in the high nibble.
+struct PackedGlyph {
+	std::uint32_t offsetAdvance = 0;
+	std::uint8_t width = 0;
+	std::uint8_t height = 0;
+	std::int8_t bearingX = 0;
+	std::int8_t bearingY = 0;
+};
+
+// A run of consecutive codepoints whose packed glyphs are consecutive too:
+// codepoint first + i is glyph index + i. Codepoints are not stored per glyph.
+struct PackedGlyphRange {
+	std::uint32_t first = 0;
+	std::uint16_t count = 0;
+	std::uint16_t index = 0;
+};
+
 struct RasterizedFontData {
 	int id = 0;
 	int sizePx = 0;
@@ -108,6 +133,21 @@ struct RasterizedFontData {
 #else
  static constexpr std::uint64_t generation = 0;
 #endif
+	// Packed form (generator-baked fonts). When packedGlyphs is set, `glyphs`
+	// is unused, glyphCount counts packed glyphs, `atlas` is the flat 4-bit
+	// bitmap stream described on PackedGlyph, and atlasBits is 4.
+	const PackedGlyph *packedGlyphs = nullptr;
+	const PackedGlyphRange *packedRanges = nullptr;
+	int packedRangeCount = 0;
+	// Class-based kerning over packed glyph indices: a pair's adjustment is
+	// kernValues[leftClass[l] * kernRightClasses + rightClass[r]] in 1/16 px,
+	// scaled by 2^kernShift (chosen per font so every value fits a byte). A
+	// font with more than 255 classes on a side keeps the wide pair table.
+	const std::uint8_t *kernLeftClass = nullptr;
+	const std::uint8_t *kernRightClass = nullptr;
+	const std::int8_t *kernValues = nullptr;
+	int kernRightClasses = 0;
+	int kernShift = 0;
 };
 
 class RasterizedFont final : public Font {

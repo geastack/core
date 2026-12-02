@@ -647,7 +647,7 @@ void appendStrokeWithAlpha(const Node &node, uint8_t parentAlpha)
 		// Canvas::strokeRect is deliberately the fast one-pixel primitive. Route
 		// wider square CSS borders through the width-aware rounded-rect rasterizer
 		// with zero radii instead of silently collapsing border-width to 1px.
-		if (hasAnyRadius(node) || node.computedStyle().border_width > 1) {
+		if (hasAnyRadius(node) || uniformBorderWidth(node.computedStyle()) > 1) {
 			cmd->type = DisplayCommandType::StrokeRoundedRect;
 			cmd->strokeRoundedRect = {};
 			cmd->bx = node.layout.x; cmd->by = node.layout.y; cmd->bw = node.layout.width; cmd->bh = node.layout.height;
@@ -657,7 +657,7 @@ void appendStrokeWithAlpha(const Node &node, uint8_t parentAlpha)
 			cmd->strokeRoundedRect.tr = node.computedStyle().border_radius[GEA_CSS_RADIUS_INDEX(1)];
 			cmd->strokeRoundedRect.br = node.computedStyle().border_radius[GEA_CSS_RADIUS_INDEX(2)];
 			cmd->strokeRoundedRect.bl = node.computedStyle().border_radius[GEA_CSS_RADIUS_INDEX(3)];
-			cmd->strokeRoundedRect.lineWidth = node.computedStyle().border_width;
+			cmd->strokeRoundedRect.lineWidth = uniformBorderWidth(node.computedStyle());
 			resolvedBorderRadii8(node, cmd->strokeRoundedRect.rx8, cmd->strokeRoundedRect.ry8);
 			cmd->strokeRoundedRect.cssRadii = hasAnyPercentRadius(node);
 			for (int i = 0; i < 4; ++i)
@@ -1682,11 +1682,11 @@ void recordLinearGradientBackground(const Node &node, uint8_t parentAlpha)
 	// span rasterizer paints the first/last edgeWidth px of every span, tracing
 	// the quad outline). Emitting projected stroke quads instead would disarm
 	// the transform-reproject fast path every frame.
-	if (!StyleValues::hasTextBackgroundClip(node.computedStyle()) && node.computedStyle().border_width > 0 && !hasBorderRelief(node.computedStyle()) && !hasSideBorder(node.computedStyle()) && !borderColorsDiffer(node.computedStyle()) && borderPaintAlpha(node.computedStyle(), 0) > 0 &&
+	if (!StyleValues::hasTextBackgroundClip(node.computedStyle()) && uniformBorderWidth(node.computedStyle()) > 0 && !hasBorderRelief(node.computedStyle()) && !hasSideBorder(node.computedStyle()) && !borderColorsDiffer(node.computedStyle()) && borderPaintAlpha(node.computedStyle(), 0) > 0 &&
 	    !isFullyRoundedShape(node)) {
 		g.edgeColor = borderPaintColor(node.computedStyle(), 0);
 		g.edgeAlpha = borderPaintAlpha(node.computedStyle(), 0);
-		const int ew = node.computedStyle().border_width < 1 ? 1 : node.computedStyle().border_width;
+		const int ew = uniformBorderWidth(node.computedStyle()) < 1 ? 1 : uniformBorderWidth(node.computedStyle());
 		g.edgeWidth = static_cast<uint8_t>(ew > 8 ? 8 : ew);
 	} else {
 		g.edgeColor = 0;
@@ -1906,7 +1906,7 @@ void recordTransformedEllipseStroke(const Node &node, uint8_t parentAlpha)
 	const int y = node.layout.y;
 	const int w = node.layout.width;
 	const int h = node.layout.height;
-	if (w <= 0 || h <= 0 || node.computedStyle().border_width <= 0) return;
+	if (w <= 0 || h <= 0 || uniformBorderWidth(node.computedStyle()) <= 0) return;
 
 	int bx0, by0, bx1, by1;
 	ViewRenderer::transformedBounds(node, false, &bx0, &by0, &bx1, &by1);
@@ -1915,7 +1915,7 @@ void recordTransformedEllipseStroke(const Node &node, uint8_t parentAlpha)
 
 	const float cx = static_cast<float>(x) + static_cast<float>(w) * 0.5f;
 	const float cy = static_cast<float>(y) + static_cast<float>(h) * 0.5f;
-	const float stroke = static_cast<float>(node.computedStyle().border_width < 1 ? 1 : node.computedStyle().border_width);
+	const float stroke = static_cast<float>(uniformBorderWidth(node.computedStyle()) < 1 ? 1 : uniformBorderWidth(node.computedStyle()));
 	const float screenStroke = std::max(1.6f, stroke * 1.2f);
 	const float rx = std::max(0.0f, static_cast<float>(w) * 0.5f - stroke * 0.5f);
 	const float ry = std::max(0.0f, static_cast<float>(h) * 0.5f - stroke * 0.5f);
@@ -2603,7 +2603,7 @@ void GEA_VIEW_HOT_SRAM_SECTION("view_renderer_record_box") ViewRenderer::recordB
 	recordInsetBoxShadow(*n, parentAlpha);
 #endif
 
-	if (n->computedStyle().border_width > 0 && !hasBorderRelief(n->computedStyle()) && !hasSideBorder(n->computedStyle()) && !borderColorsDiffer(n->computedStyle()) && !borderIsSameOpaqueSolidBackground(*n, parentAlpha)) {
+	if (uniformBorderWidth(n->computedStyle()) > 0 && !hasBorderRelief(n->computedStyle()) && !hasSideBorder(n->computedStyle()) && !borderColorsDiffer(n->computedStyle()) && !borderIsSameOpaqueSolidBackground(*n, parentAlpha)) {
 		if (ViewGeometry::hasTransformChain(*n, false)) {
 			if (isFullyRoundedShape(*n)) recordTransformedEllipseStroke(*n, parentAlpha);
 		} else {

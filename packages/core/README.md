@@ -32,17 +32,28 @@ reactive, and `Store` holds shared reactive state. The web target supplies the
 matching browser runtime. Direct use of `@geajs/core` belongs to the Gea web
 framework and is not the native application contract.
 
-Start loading data or drawing in `onAfterRender()`. The component's `el` is set
-before this hook runs. Field initializers and constructors initialize state;
-code that needs a rendered canvas belongs in the hook.
+A component has two lifecycle hooks, run once each in this order on every
+target (native targets since `@geastack/compiler` 1.0.76):
+
+- `created(props?)` runs before the first `template()` call, so state it sets
+  is what the first render reads. Start stores, timers and
+  `requestAnimationFrame` loops here. A component passed to `mount()` has no
+  props, so its `created` takes none.
+- `onAfterRender()` runs once the tree is attached. The component's `el` is
+  set before it runs, so code that needs a rendered canvas belongs here.
+
+Field initializers and constructors initialize state.
 
 ```tsx
 import { ReactiveComponent } from "@geastack/core";
 
 class Counter extends ReactiveComponent {
   count = 0;
-  onAfterRender(): void {
+  created(): void {
     this.count = 1;
+  }
+  onAfterRender(): void {
+    this.count += 1;
   }
   template(): JSX.Element {
     return <div>{this.count}</div>;

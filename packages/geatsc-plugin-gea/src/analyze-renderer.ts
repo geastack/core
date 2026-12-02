@@ -202,7 +202,11 @@ export function addRendererFeatures(file: string, text: string, features: Set<st
       return opaqueCallable(constants.get(node.text)!, seen)
     }
     if (ts.isElementAccessExpression(node) && member(node) === undefined) return true
-    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) return opaqueCallable(node.expression, seen)
+    // A named method on a computed receiver (`const part = parts[i];
+    // part.indexOf('=')`) dispatches to that name; only call/apply/bind make
+    // the receiver itself the callee.
+    if ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
+        /^(?:call|apply|bind)$/.test(member(node) ?? '')) return opaqueCallable(node.expression, seen)
     return false
   }
   const circleMethods = new Set(['arc', 'arcTo', 'ellipse', 'roundRect', 'fillCircle', 'fillCircleRgb565', 'drawImageCircle', 'drawImageRounded', 'fillCircles', 'fillCirclesRgb565', 'fillCirclesRgb565Uniform', 'fillCirclesRgb565WorldYSorted', 'fillCircleBox', 'fillEllipse', 'fillEllipseBatch', 'fillRoundedRectBoxesRgb565', 'fillRoundedRect', 'strokeCircle', 'strokeRoundedRect'])

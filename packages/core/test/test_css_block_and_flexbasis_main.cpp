@@ -3089,6 +3089,9 @@ void testComputedBorderInheritance()
 	sheet.registerRule("different-parent", "border-width", "3px 5px 7px 9px");
 	sheet.registerRule("inherit-border", "font-size", "40px");
 	sheet.registerRule("inherit-border", "border-width", "inherit");
+	// A border-width only counts once a border-style draws it (CSS initial style is none).
+	for (const char *rule : {"parent-border", "different-parent", "inherit-border", "side-overrides"})
+		sheet.registerRule(rule, "border-style", "solid");
 	const int root = makeDiv(-1, "parent-border"), first = makeDiv(root, "inherit-border"), second = makeDiv(root, "inherit-border");
 	auto r = NodeHandle(root).style(), a = NodeHandle(first).style(), b = NodeHandle(second).style();
 	sheet.registerRule("side-overrides", "border-width", "12px");

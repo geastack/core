@@ -2530,9 +2530,10 @@ function cssStaticBorderRadiusValue(property, rawValue) {
 
 function cssStaticBorderValue(property, rawValue) {
   if (property !== 'border') return null
-  // registerStaticBorderRule carries width and colour only; a border-style
-  // keyword other than solid needs the shorthand path that also sets it.
-  if (/\b(?:groove|ridge|inset|outset|dashed|dotted)\b/i.test(rawValue)) return null
+  // registerStaticBorderRule is a solid border with a width and colour. Any
+  // other style (including none, which a shorthand without a style keyword
+  // means) takes the runtime shorthand path that sets it.
+  if (!/\b(?:solid|double)\b/i.test(rawValue) || /\b(?:groove|ridge|inset|outset|dashed|dotted|none|hidden)\b/i.test(rawValue)) return null
   const parts = splitCssWords(rawValue.trim())
   if (parts.length === 0) return null
   const width = parseStaticCssLengthSpec(parts[0])
@@ -2577,8 +2578,12 @@ function cssStaticBorderShorthandValue(property, rawValue) {
     }
   }
   if (!targets.side && color && !colorVar) return null
-  // Per-side border-style codes (engine RareStyle::border_relief): 5 dashed, 6 dotted.
-  const relief = /\bdashed\b/i.test(rawValue) ? 5 : /\bdotted\b/i.test(rawValue) ? 6 : 0
+  // Per-side border-style codes (engine RareStyle::border_relief): 0 solid,
+  // 5 dashed, 6 dotted, 7 none (kBorderStyleNone). A shorthand with no style
+  // keyword resets the style to none, as in CSS, so it draws nothing.
+  const relief = /\b(?:none|hidden)\b/i.test(rawValue) ? 7
+    : /\bdashed\b/i.test(rawValue) ? 5 : /\bdotted\b/i.test(rawValue) ? 6
+    : /\b(?:solid|double)\b/i.test(rawValue) ? 0 : 7
   return { setup: width.setup, widthTarget: targets.width, reliefTarget: targets.width.replace('Width', 'Relief'), relief,
     currentColorTarget: `${targets.color}ColorCurrent`, width: width.spec, color, colorVar }
 }

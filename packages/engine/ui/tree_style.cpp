@@ -833,7 +833,8 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 #if GEA_CSS_SIDE_BORDERS
 	case Property::BorderTopWidth: changed |= setComputedBorderWidth(style, 0, value, n->parent >= 0 ? &state.nodes[n->parent].computedStyle() : nullptr); break;
 #endif
-#if GEA_CSS_BORDER_RELIEF
+	// border-style: whether the side draws at all (none is the initial value),
+	// then, where the build has them, the relief/dash codes (none stores 0).
 	case Property::BorderRelief:
 	case Property::BorderTopRelief:
 	case Property::BorderRightRelief:
@@ -841,13 +842,16 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 	case Property::BorderLeftRelief:
 		for (int side = 0; side < 4; ++side) {
 			if (prop != Property::BorderRelief && side != static_cast<int>(prop) - static_cast<int>(Property::BorderTopRelief)) continue;
-			if (rstyle(style).border_relief[side] != value) {
-				rstyleMut(style).border_relief[side] = static_cast<uint8_t>(value);
+			changed |= setBorderSideStyle(style, side, value != kBorderStyleNone);
+#if GEA_CSS_BORDER_RELIEF
+			const uint8_t relief = value == kBorderStyleNone ? 0 : static_cast<uint8_t>(value);
+			if (rstyle(style).border_relief[side] != relief) {
+				rstyleMut(style).border_relief[side] = relief;
 				changed = 1;
 			}
+#endif
 		}
 		break;
-#endif
 #if GEA_CSS_SIDE_BORDERS
 	case Property::BorderRightWidth: changed |= setComputedBorderWidth(style, 1, value, n->parent >= 0 ? &state.nodes[n->parent].computedStyle() : nullptr); break;
 	case Property::BorderBottomWidth: changed |= setComputedBorderWidth(style, 2, value, n->parent >= 0 ? &state.nodes[n->parent].computedStyle() : nullptr); break;

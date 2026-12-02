@@ -1875,6 +1875,9 @@ namespace gea::embedded::ui
 		state.detachedRootChanges = kDetachedRepaint | kDetachedLayout;
 		state.detachedLayoutNodes.clear();
 		state.detachedLayoutFull = true;
+		state.detachedSyncNodes.clear();
+		state.detachedSyncBoxes.clear();
+		state.detachedSyncFull = true;
 
 		state.mountedRoot = root;
 		state.mountedWidth = width;
@@ -2021,10 +2024,15 @@ namespace gea::embedded::ui
 		// A pure scroll of a container laid out by its window's last full pass:
 		// moves its descendants to the new offset and answers true, so the change
 		// costs neither a relayout nor a re-sync (AppKit already scrolled the views).
+		// A <virtual-list> too: its slots are laid out at their top minus scroll_y
+		// like any scrolled child, and a slot the app moves is re-laid from the
+		// list (its parent) or above, which records the list's base again. Leaving
+		// it out re-laid and re-synced the whole window on every scrolled pixel of
+		// a long transcript.
 		bool applyDetachedScroll(TreeState &state, int id)
 		{
 			const Node &node = state.nodes[id];
-			if (!node.render.scroll_dirty || node.render.non_scroll_dirty || node.type == NodeType::VirtualList) return false;
+			if (!node.render.scroll_dirty || node.render.non_scroll_dirty) return false;
 			if (node.layout.x != node.layout.previous_x || node.layout.y != node.layout.previous_y ||
 			    node.layout.width != node.layout.previous_width || node.layout.height != node.layout.previous_height)
 				return false;
@@ -2056,10 +2064,18 @@ namespace gea::embedded::ui
 #endif
 				const bool layout = node.render.dirty && node.render.layout_dirty;
 				const int change = layout ? all : Tree::kDetachedRepaint;
-				if (!layout && (state.detachedRootChanges & change) == change) continue;
+				if (!layout && (state.detachedRootChanges & change) == change && state.detachedSyncFull) continue;
 				for (int id = i, left = state.nodeCount; left > 0 && id >= 0 && id < state.nodeCount; --left, id = state.nodes[id].parent) {
 					if (gea::embedded::ui::isDetachedRoot(state.nodes[id])) {
 						state.detachedRootChanges |= change;
+						if (!state.detachedSyncFull) {
+							if (state.detachedSyncNodes.size() >= kMaxDetachedLayoutNodes) {
+								state.detachedSyncNodes.clear();
+								state.detachedSyncFull = true;
+							} else {
+								state.detachedSyncNodes.push_back(i);
+							}
+						}
 						if (layout && !state.detachedLayoutFull) {
 							if (state.detachedLayoutNodes.size() >= kMaxDetachedLayoutNodes) {
 								state.detachedLayoutNodes.clear();
@@ -2074,6 +2090,22 @@ namespace gea::embedded::ui
 			}
 		}
 	} // namespace
+
+	bool Tree::takeDetachedSyncNodes(std::vector<int> &changed, std::vector<int> &relaid)
+	{
+		auto &state = treeState();
+		changed.clear();
+		relaid.clear();
+		changed.swap(state.detachedSyncNodes);
+		relaid.swap(state.detachedSyncBoxes);
+		const bool scoped = !state.detachedSyncFull;
+		state.detachedSyncFull = false;
+		if (!scoped) {
+			changed.clear();
+			relaid.clear();
+		}
+		return scoped;
+	}
 
 	int Tree::takeDetachedRootChanges()
 	{
@@ -2409,6 +2441,16 @@ namespace gea::embedded::ui
 			for (int k = 0; k < count; k++) recordScrollBases(state, scopes[k]);
 #endif
 		if (!laid) return false;
+		// Everything under a re-laid box may have moved: the window host
+		// re-syncs these boxes (skipping views that kept their frame).
+		for (int k = 0; k < count && !state.detachedSyncFull; k++) {
+			if (state.detachedSyncBoxes.size() >= kMaxDetachedLayoutNodes) {
+				state.detachedSyncBoxes.clear();
+				state.detachedSyncFull = true;
+			} else {
+				state.detachedSyncBoxes.push_back(scopes[k]);
+			}
+		}
 		state.detachedLayoutNodes.clear();
 		state.refreshSerial++;
 		if (state.refreshSerial == 0) state.refreshSerial = 1;
@@ -2632,6 +2674,20 @@ namespace gea::embedded::ui
 						scope = stableScopeAt(state, state.nodes[scope].parent, root);
 					}
 					scoped = laid;
+					// A dirty node inside a `<window>` is re-laid here too, and the
+					// box that took it may have moved views the window host keeps:
+					// record it, or the host -- finding the node's own box already
+					// stable -- re-syncs just that box and leaves its siblings where
+					// they were (a play button growing over the one beside it).
+					if (laid && !state.detachedSyncFull && Tree::instance().detachedRootOf(scope) >= 0) {
+						if (state.detachedSyncBoxes.size() >= kMaxDetachedLayoutNodes) {
+							state.detachedSyncBoxes.clear();
+							state.detachedSyncFull = true;
+						} else {
+							state.detachedSyncBoxes.push_back(scope);
+						}
+						state.detachedRootChanges |= Tree::kDetachedRepaint;
+					}
 				}
 			}
 			LayoutEngine::Pass layoutPass(!scoped);
