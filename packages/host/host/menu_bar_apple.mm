@@ -30,6 +30,7 @@ static double gCustomMenu = -1;
 @property(nonatomic, weak) NSWindow *window;
 @property(nonatomic, strong) NSTimer *timer;
 @property(nonatomic, strong) NSMenu *menu;
+@property(nonatomic, strong) id keyMonitor;
 @end
 
 @implementation GeaMenuBar
@@ -82,6 +83,20 @@ static double gCustomMenu = -1;
                                          keyEquivalent:@"q"];
   quit.target = NSApp;
   [self.menu addItem:quit];
+
+  // A menu bar app has no menu of its own in the main menu bar, so AppKit never
+  // matches its menu's shortcuts (Cmd+D in `shortcut: "Cmd+D"`) while that menu
+  // is closed. While the app is active, a key press with Command, Control or
+  // Option goes to that menu first, as it would to a regular app's main menu.
+  __weak GeaMenuBar *weakSelf = self;
+  self.keyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+                                                          handler:^NSEvent *(NSEvent *event) {
+    const NSEventModifierFlags flags = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    if (!(flags & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption))) return event;
+    NSMenu *menu = [weakSelf secondaryMenu];
+    if (menu && [menu performKeyEquivalent:event]) return nil;
+    return event;
+  }];
 
   [NSNotificationCenter.defaultCenter addObserver:self
                                          selector:@selector(resigned:)

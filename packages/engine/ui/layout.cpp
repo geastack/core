@@ -506,12 +506,22 @@ bool definiteFlexCrossSize(const Node &parent, const Node &child, bool row)
 bool definiteStretchedSize(const Node &node, bool horizontal)
 {
 	if (horizontal ? hasExplicitWidth(node) : hasExplicitHeight(node)) return true;
-	if (node.parent < 0 || isOutOfFlowPosition(node.computedStyle().position) || intrinsicSizeConstraint(node, horizontal) ||
+	// The root is sized by the viewport.
+	if (node.parent < 0) return horizontal;
+	if (isOutOfFlowPosition(node.computedStyle().position) || intrinsicSizeConstraint(node, horizontal) ||
 	    isIntrinsicSizeExpression(horizontal ? node.computedStyle().width_expression : node.computedStyle().height_expression)) return false;
 	const Node &parent = Tree::instance().nodes()[node.parent];
-	if (parent.computedStyle().display != kDisplayFlex) return false;
+	if (parent.computedStyle().display != kDisplayFlex) {
+		// Normal flow: a block's automatic inline size fills its containing
+		// block, so it is definite whenever that block's inline size is.
+		// Floats and inline-level boxes shrink to fit their content.
+		if (!horizontal || node.computedStyle().float_side || LayoutEngine::isInlineLevelNode(node)) return false;
+		return definiteStretchedSize(parent, true);
+	}
 	const bool parentRow = flexRowDirection(parent.computedStyle()) != (writingMode(parent) != 0);
-	if (parentRow == horizontal) return false;
+	// CSS Flexbox 9.8: a single-line flex container with a definite main size
+	// treats its items' flexed main sizes as definite.
+	if (parentRow == horizontal) return parent.computedStyle().flex_wrap == 0 && definiteStretchedSize(parent, horizontal);
 	const int alignment = node.computedStyle().align_self >= 0 ? node.computedStyle().align_self : parent.computedStyle().align_items;
 	if (parent.computedStyle().flex_wrap != 0 || alignment != 0 || (node.computedStyle().margin_auto & (parentRow ? 5 : 10))) return false;
 	return definiteStretchedSize(parent, horizontal);
@@ -1480,7 +1490,15 @@ public:
 		}
 
 		if (!hasExplicitWidth(node_) && !keepScrollWidth) {
-			const int width = (isRow_ ? maxMainSize(lineCount) : totalCrossSize(lineCount)) + boxInset(node_.computedStyle(), 1) + boxInset(node_.computedStyle(), 3);
+			int width = (isRow_ ? maxMainSize(lineCount) : totalCrossSize(lineCount)) + boxInset(node_.computedStyle(), 1) + boxInset(node_.computedStyle(), 3);
+			// A row whose width is definite (stretched by its parent, or a block
+			// filling its containing block) is that wide while it measures too,
+			// so items growing from a zero basis flex, wrap and take their
+			// heights at their final widths; shrinking it to its content here
+			// hands the parent a height measured at other widths.
+			if (isRow_ && node_.computedStyle().display == kDisplayFlex && !LayoutEngine::isInlineLevelNode(node_) &&
+			    flexPercentageBasis() >= 0 && hasZeroBasisGrowItem())
+				width = std::max(width, mainAvail_ + boxInset(node_.computedStyle(), 1) + boxInset(node_.computedStyle(), 3));
 			node_.layout.width = clampLayoutSize(node_, width, true);
 		}
 	}
@@ -1592,15 +1610,27 @@ private:
 		if (isRow_ && !intrinsicWidthConstraint(node_) && !node_.computedStyle().float_side &&
 		    !isIntrinsicSizeExpression(node_.computedStyle().width_expression) &&
 		    (node_.parent < 0 || Tree::instance().nodes()[node_.parent].computedStyle().display != kDisplayFlex)) return mainAvail_;
-		if (assignedSize_ && node_.parent >= 0) {
+		if (node_.parent >= 0) {
 			const Node &parent = Tree::instance().nodes()[node_.parent];
 			if (parent.computedStyle().display == kDisplayFlex) {
 				const bool parentRow = flexRowDirection(parent.computedStyle()) != (writingMode(parent) != 0);
+				// A definite stretched cross size is known before the parent places
+				// anything, so the measuring pass already resolves against it; the
+				// item's height there is the one the parent stacks. A main-axis
+				// size is final only once the parent has flexed it.
 				if (isRow_ != parentRow ? definiteStretchedSize(node_, isRow_)
-				                       : (isRow_ ? hasExplicitWidth(parent) : hasExplicitHeight(parent))) return mainAvail_;
+				                       : assignedSize_ && (isRow_ ? hasExplicitWidth(parent) : hasExplicitHeight(parent))) return mainAvail_;
 			}
 		}
 		return -1;
+	}
+
+	bool hasZeroBasisGrowItem() const
+	{
+		Node *nodes = Tree::instance().nodes();
+		for (int i = 0; i < childCount_; ++i)
+			if (zeroBasisGrowItem(nodes[children_[i]])) return true;
+		return false;
 	}
 
 	// True when applyFlexBasis zeroed this item: it grows from nothing.
@@ -1899,6 +1929,21 @@ private:
 		    !definiteFlexCrossSize(node_, childNode, isRow_)) {
 			int16_t &cross = isRow_ ? childNode.layout.height : childNode.layout.width;
 			cross = clampInt16(clampLayoutSize(childNode, ratioTransferredSize(childNode, after, !isRow_), !isRow_));
+		} else if (isRow_ && !rowText && childNode.type != NodeType::Image && !hasExplicitHeight(childNode) &&
+		           !definiteFlexCrossSize(node_, childNode, isRow_)) {
+			// An auto height comes from laying the item out at its final width
+			// (CSS Flexbox 9.4): content that wraps is taller in a narrower item.
+			// Repositioning its children inside the height it was measured with
+			// at its basis width leaves them overflowing it.
+			const int previousHeight = childNode.layout.height;
+			const int value = childNode.computedStyle().box_sizing == 0 ? std::max(0, after - boxInsets(childNode.computedStyle(), true)) : after;
+			{
+				FlexBasisScope scope(childNode, true, value);
+				engine_.layoutNode(child, mainAvail_, padHeight_);
+			}
+			childNode.layout.width = clampInt16(after);
+			if (childNode.layout.height != previousHeight) textReflowed_ = true;
+			return delta > 0 ? after - before : before - after;
 		}
 		engine_.repositionChildren(child);
 		return delta > 0 ? after - before : before - after;
@@ -3669,7 +3714,13 @@ bool establishesTransformContainingBlock(const Node &node)
 
 bool establishesAbsoluteContainingBlock(const Node &node)
 {
-	return isOutOfFlowPosition(node.computedStyle().position) || node.computedStyle().position == 2 || establishesTransformContainingBlock(node);
+	// A <virtual-list> places its recycled row slots absolutely in its own
+	// content space (top = index * itemHeight), so it is their containing block
+	// whatever its authored position. Resolved against a positioned ancestor
+	// instead, the rows of a list inside a card were placed against the card by
+	// some passes and against the list by others, and drew outside the list.
+	return isOutOfFlowPosition(node.computedStyle().position) || node.computedStyle().position == 2 || node.type == NodeType::VirtualList ||
+	    establishesTransformContainingBlock(node);
 }
 
 int containingBlockForAbsoluteNode(int node, int root, Node *nodes)
@@ -4571,6 +4622,19 @@ bool LayoutEngine::layoutNodeScoped(int scope, int treeRoot)
 		}
 		return false;
 	};
+	// A display:none subtree in the scope (a `<window>`, laid out as its own
+	// root) is not laid out by this pass, and its absolute coordinates are not
+	// resolved by it either -- resolveAbsoluteCoords stops at the excluded box.
+	// Re-placing its positioned nodes here left them in parent-relative space:
+	// a window's face dots and rule were drawn from the window's corner after
+	// every refresh of the tree around it.
+	auto laidOutInScope = [&](int node) {
+		for (int c = node; c >= 0 && c < nodeCount; c = nodes[c].parent) {
+			if (c == scope) return true;
+			if (isLayoutExcluded(nodes[c])) return false;
+		}
+		return false;
+	};
 	// The scope's proper descendants in node-index order -- the order the
 	// whole-tree scans below used to visit them in, at the cost of the subtree
 	// rather than of every node in the tree (a ticking legend row re-lays
@@ -4583,6 +4647,7 @@ bool LayoutEngine::layoutNodeScoped(int scope, int treeRoot)
 		int stack[kMaxScopeDescendants];
 		int depth = 0;
 		for (int child = a.first_child; child >= 0 && child < nodeCount; child = nodes[child].next_sibling) {
+			if (isLayoutExcluded(nodes[child])) continue;
 			if (depth == kMaxScopeDescendants) { descendantsOverflow = true; break; }
 			stack[depth++] = child;
 		}
@@ -4591,6 +4656,7 @@ bool LayoutEngine::layoutNodeScoped(int scope, int treeRoot)
 			if (descendantCount == kMaxScopeDescendants) { descendantsOverflow = true; break; }
 			descendants[descendantCount++] = id;
 			for (int child = nodes[id].first_child; child >= 0 && child < nodeCount; child = nodes[child].next_sibling) {
+				if (isLayoutExcluded(nodes[child])) continue;
 				if (depth == kMaxScopeDescendants) { descendantsOverflow = true; break; }
 				stack[depth++] = child;
 			}
@@ -4605,7 +4671,7 @@ bool LayoutEngine::layoutNodeScoped(int scope, int treeRoot)
 			return;
 		}
 		for (int i = 0; i < nodeCount; ++i) {
-			if (i == scope || !inScope(i)) continue;
+			if (i == scope || !laidOutInScope(i)) continue;
 			if (!visit(i)) return;
 		}
 	};

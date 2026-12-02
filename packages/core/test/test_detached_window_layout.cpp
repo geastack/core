@@ -9,6 +9,7 @@
 #include "ui/tree_events.h"
 #include <cassert>
 #include <string>
+#include <utility>
 #include <vector>
 namespace gea::framework::app::generated { void drainMicrotasks() {} }
 namespace gea::framework::graphics::generated { void ensureLinked() {} }
@@ -74,6 +75,24 @@ int main() {
  PointerEvent close{};close.type=PointerEventType::Close;close.targetId=win.id();close.cancelable=false;
  tree.dispatchEvent(close);
  assert((order==std::vector<int>{1,2}));
+
+ // A refresh of the tree around a window re-lays a box that holds it without
+ // re-placing the window's positioned boxes in parent-relative space: a rule
+ // `left: 0` in a row with 32px side margins stays at x 32.
+ tree.setTagName(win.id(),"div");win.style().display(kDisplayNone);
+ auto app=doc.createElement("div"),win2=doc.createElement("window"),row=doc.createElement("div"),rule=doc.createElement("div"),leaf=doc.createElement("div");
+ tree.setParent(app.id(),root.id());tree.setParent(win2.id(),app.id());tree.setParent(row.id(),win2.id());tree.setParent(rule.id(),row.id());tree.setParent(leaf.id(),app.id());
+ app.style().setProperty("height","60px");leaf.style().height(10);
+ for(auto [k,v]:{std::pair{"height","40px"},{"margin","0px 32px"},{"position","relative"},{"display","flex"}})row.style().setProperty(k,v);
+ for(auto [k,v]:{std::pair{"position","absolute"},{"left","0px"},{"right","0px"},{"bottom","0px"},{"height","1px"}})rule.style().setProperty(k,v);
+ tree.refresh(root.id(),320,240);
+ win2.style().width(500);win2.style().height(400);
+ tree.computeLayout(win2.id(),500,400);
+ assert(tree.node(rule.id()).layout.x==32&&tree.node(rule.id()).layout.width==436&&tree.node(rule.id()).layout.y==39);
+ leaf.style().height(12);
+ tree.refresh(root.id(),320,240);
+ assert(tree.node(leaf.id()).layout.height==12);
+ assert(tree.node(rule.id()).layout.x==32&&tree.node(rule.id()).layout.y==39);
  tree.clear();
  return 0;
 }

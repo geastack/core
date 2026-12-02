@@ -699,6 +699,54 @@ void TrackPcmReader::beginDrain() {
   cursor->second.end = it->second.bufferStart + it->second.ringBuffer.size();
 }
 
+namespace {
+std::mutex &inputDeviceMutex() {
+  static std::mutex mutex;
+  return mutex;
+}
+
+std::string &inputDevice() {
+  static std::string device;
+  return device;
+}
+}  // namespace
+
+#ifndef ESP_PLATFORM
+__attribute__((weak)) std::vector<MediaDeviceInfo> platform_input_devices() { return {}; }
+__attribute__((weak)) void platform_input_device_changed() {}
+#else
+std::vector<MediaDeviceInfo> platform_input_devices() { return {}; }
+void platform_input_device_changed() {}
+#endif
+
+std::vector<MediaDeviceInfo> enumerate_devices() {
+  auto inputs = platform_input_devices();
+  if (inputs.empty()) return inputs;
+  std::vector<MediaDeviceInfo> out;
+  out.reserve(inputs.size() + 1);
+  // As in a browser, the system default comes first under its own id; its label names the device it is now.
+  out.push_back(MediaDeviceInfo{"default", "audioinput", inputs.front().label, inputs.front().groupId});
+  for (auto &input : inputs) out.push_back(std::move(input));
+  return out;
+}
+
+std::string requested_input_device() {
+  std::lock_guard<std::mutex> lock(inputDeviceMutex());
+  return inputDevice();
+}
+
+NativeMediaStreamHandle get_user_media_audio(const std::string &deviceId) {
+  const std::string next = deviceId == "default" ? std::string() : deviceId;
+  bool changed = false;
+  {
+    std::lock_guard<std::mutex> lock(inputDeviceMutex());
+    changed = inputDevice() != next;
+    inputDevice() = next;
+  }
+  if (changed) platform_input_device_changed();
+  return get_user_media_audio();
+}
+
 NativeMediaStreamHandle get_user_media_audio() {
   const auto handle = create_stream();
   const auto owner = workers::Context::current();

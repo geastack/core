@@ -98,6 +98,8 @@ const importBindingNames = new Map<string, string>([
   ['Apps', 'apps'],
   ['BLE', 'ble'],
   ['BLEServer', 'ble'],
+  // Phone notification sync runs on the NimBLE stack.
+  ['PhoneLink', 'ble'],
   ['WiFi', 'wifi'],
   // The device HTTP server runs on lwip; importing `http` pulls in the same
   // WiFi/network bring-up binding so the TCP/IP stack is initialized.
@@ -122,6 +124,7 @@ const embeddedHostNamePrefixes: Array<[prefix: string, binding: string]> = [
   ['__gea_Display', 'display'],
   ['__gea_Memory', 'memory'],
   ['__gea_Camera', 'camera'],
+  ['__gea_PhoneLink', 'ble'],
 ]
 
 const namespaceImportBindings = ['apps', 'audio', 'ble', 'camera', 'display', 'image', 'imu', 'memory', 'wifi']
@@ -160,6 +163,7 @@ const hostGlobalCalls: Array<[pattern: RegExp, binding: string]> = [
   [/(?<![.\w$])new\s+WebSocket\s*\(/, 'websocket'],
   [/(?<![.\w$])new\s+(?:window\.|globalThis\.)?RTCPeerConnection\s*\(/, 'rtc'],
   [/(?<![.\w$])navigator\s*\.\s*mediaDevices\s*\.\s*getUserMedia\s*\(/, 'audio'],
+  [/(?<![.\w$])navigator\s*\.\s*mediaDevices\s*\.\s*enumerateDevices\s*\(/, 'audio'],
   [/(?<![.\w$])new\s+(?:window\.|globalThis\.)?(?:AudioContext|PcmAudioStream)\s*\(/, 'audio'],
 ]
 

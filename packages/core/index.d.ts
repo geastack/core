@@ -199,7 +199,8 @@ declare global {
    * @gea-host-no-property-writes */
   function matchMedia(query: string): GeaMediaQueryMatch
   /** Read the layout properties exposed by the native CSS engine.
-   * @gea-host-no-property-writes */
+   * @gea-host-no-property-writes
+   * @gea-host-borrow-native-argument 0 */
   function getComputedStyle(element: Element, pseudoElement?: string | null): NativeComputedStyle
   interface ErrorConstructor {
     /** Optional own property used by libraries that save and restore a stack formatter. */
@@ -491,10 +492,12 @@ export interface Event {
 }
 
 export interface EventTarget {
+  /** @gea-host-no-property-writes */
   addEventListener<K extends keyof GeaEventMap>(
     type: K,
     listener: (event: GeaEventMap[K]) => void,
   ): void
+  /** @gea-host-no-property-writes */
   addEventListener(type: string, listener: (event: Event) => void): void
 }
 
@@ -511,7 +514,10 @@ export interface Node extends EventTarget {
   readonly nodeType: 1 | 3 | 8 | 11
   /** @gea-host-inert-read */
   readonly nodeName: string
-  /** @gea-host-inert-read */
+  /**
+   * @gea-host-inert-read
+   * @gea-host-fixed-result-property
+   */
   readonly data: string | undefined
   /**
    * Character data for text and comment nodes. Other node kinds read as null.
@@ -519,6 +525,12 @@ export interface Node extends EventTarget {
    * @gea-host-fixed-result-property
    */
   nodeValue: string | null
+  /**
+   * The native value attribute. A missing attribute reads as the empty string.
+   * @gea-host-inert-read
+   * @gea-host-fixed-result-property
+   */
+  value: string
   /** @gea-host-inert-read */
   readonly ownerDocument: Document
   /**
@@ -641,13 +653,11 @@ export interface Element extends Node {
  * and checked/type/selection APIs are not declared by this carrier. */
 export interface InputElement extends Element {
   disabled: boolean
-  value: string
 }
 
 /** Native button attributes backed by the live node allocation. */
 export interface ButtonElement extends Element {
   disabled: boolean
-  value: string
 }
 
 export interface VirtualListElement extends Element {
@@ -1782,6 +1792,17 @@ export interface DisplayController {
   setMemoryConfig(config: DisplayMemoryConfig): void
   setEpaperRefreshConfig(config: DisplayEpaperRefreshConfig): void
   epaperFullRefresh(): void
+  /**
+   * Turn the panel off (display-off + sleep-in on panels that have it, backlight
+   * off elsewhere) and stop presenting frames. The app keeps running and still
+   * receives input, timers and host events, so it can call wake() on its own.
+   * No-op on targets without a controllable panel.
+   */
+  sleep(): void
+  /** Power the panel back on and present the current frame. */
+  wake(): void
+  /** False between sleep() and wake(). Always true on targets without panel power control. */
+  awake(): boolean
 }
 
 export declare const Display: DisplayController
@@ -2293,6 +2314,112 @@ export interface NotifyController {
 }
 
 export declare const Notify: NotifyController
+
+/**
+ * Device side of phone-notification sync. One BLE link to the user's phone:
+ *  - iPhone: Apple Notification Center Service (ANCS). Nothing to install; the
+ *    user pairs from iOS Settings > Bluetooth and allows notification sharing.
+ *  - Android: the Relay companion app forwards notifications over the Relay
+ *    GATT service (see examples/apps/relay/PROTOCOL.md).
+ * Both arrive as the same event stream. Polled from the frame loop: watch
+ * seq(), drain with next(), and read the current event through the getters.
+ * Supported on ESP32 boards with BLE; elsewhere state() is "unsupported".
+ */
+export interface PhoneLinkController {
+  /** Start advertising as `name` and accept a phone. */
+  start(name: string): void
+  stop(): void
+  /** "unsupported", "off", "advertising", "pairing", "connected" (link up, not yet streaming) or "ready". */
+  state(): string
+  /** "ios", "android", or "" with no peer. */
+  platform(): string
+  peerName(): string
+  /** Six-digit passkey to show while pairing needs one, "" otherwise. */
+  passkey(): string
+  /** Delete every stored bond; the phone has to pair again. */
+  forget(): void
+  /** The phone's wall clock as epoch ms (CTS on iPhone, the companion on Android); 0 while unknown. */
+  phoneTime(): number
+  /** Increments every time an event is queued. */
+  seq(): number
+  /** Pop the next queued event into the current slot; false when the queue is empty. */
+  next(): boolean
+  /** Current event: "added", "modified" or "removed". */
+  kind(): string
+  /** Phone-side notification id, unique while the notification exists. */
+  uid(): number
+  /** Bundle id (iOS) or package name (Android). */
+  appId(): string
+  appName(): string
+  title(): string
+  subtitle(): string
+  message(): string
+  /** Epoch ms of the notification in the phone's local time; 0 when unknown. */
+  time(): number
+  /** ANCS category: 0 other, 1 incoming call, 2 missed call, 3 voicemail, 4 social, 5 schedule, 6 email, 7 news, 8 health, 9 finance, 10 location, 11 entertainment. */
+  category(): number
+  /** Bit 0 silent, 1 important, 2 pre-existing, 3 has positive action, 4 has negative action. */
+  flags(): number
+  positiveLabel(): string
+  negativeLabel(): string
+  /** Run the notification's positive or negative action on the phone (negative dismisses). */
+  performAction(uid: number, positive: boolean): void
+}
+
+export declare const PhoneLink: PhoneLinkController
+
+/**
+ * Post notifications from the app itself (iOS UNUserNotificationCenter,
+ * Android NotificationManager). permission() is "unsupported" elsewhere.
+ */
+export interface LocalNotificationsController {
+  /** "granted", "denied", "undetermined" or "unsupported". */
+  permission(): string
+  /** Show the system permission prompt; the answer shows up in permission(). */
+  requestPermission(): void
+  /** Deliver a notification after delaySeconds (0 = now). Returns its id, or 0 when it could not be scheduled. */
+  post(title: string, body: string, delaySeconds: number): number
+  /** Remove pending and delivered notifications this app posted. */
+  cancelAll(): void
+}
+
+export declare const LocalNotifications: LocalNotificationsController
+
+/**
+ * Phone side of Android notification forwarding. A native foreground service
+ * (NotificationListenerService + CompanionDeviceManager) keeps forwarding while
+ * the app is closed; this facade configures it and reports its state.
+ * supported() is false everywhere but Android.
+ */
+export interface NotificationRelayController {
+  supported(): boolean
+  /** Notification access granted in Android settings. */
+  listenerEnabled(): boolean
+  openListenerSettings(): void
+  /** Show the system companion-device chooser for nearby Relay devices. */
+  pair(): void
+  paired(): boolean
+  deviceName(): string
+  forget(): void
+  /** "off", "connecting" or "connected". */
+  link(): string
+  enabled(): boolean
+  setEnabled(enabled: boolean): void
+  /** Comma-separated package names that are never forwarded. */
+  mutedApps(): string
+  setMutedApps(packagesCsv: string): void
+  forwardedCount(): number
+  /** Title of the last forwarded notification, "" before the first. */
+  lastForwarded(): string
+  /** Apps seen posting notifications since install, for building the mute list. */
+  appCount(): number
+  appIdAt(index: number): string
+  appNameAt(index: number): string
+  /** Forward a test notification to the paired device. */
+  sendTest(): void
+}
+
+export declare const NotificationRelay: NotificationRelayController
 
 export interface SimdController {
   // Sums byte windows into a clamped byte grid, vectorized where the chip has
@@ -3108,10 +3235,15 @@ export interface MediaStreamConstructor {
   new (tracks: MediaStreamTrack[]): MediaStream
 }
 
+/** A device id to capture from: the id itself, or `{ exact }` / `{ ideal }` as in a browser. */
+export type ConstrainDeviceId = string | { exact?: string; ideal?: string }
+
 export interface MediaStreamConstraints {
   audio?:
     | boolean
     | {
+        /** An `audioinput` id from `enumerateDevices()`; absent or "default" captures the system default input. */
+        deviceId?: ConstrainDeviceId
         sampleRate?: number
         channelCount?: number
         echoCancellation?: boolean
@@ -3119,8 +3251,23 @@ export interface MediaStreamConstraints {
   video?: false
 }
 
+export type MediaDeviceKind = 'audioinput' | 'audiooutput' | 'videoinput'
+
+/** One capture device, as `navigator.mediaDevices.enumerateDevices()` lists it. */
+export interface MediaDeviceInfo {
+  readonly deviceId: string
+  readonly kind: MediaDeviceKind
+  readonly label: string
+  readonly groupId: string
+}
+
 export interface MediaDevices {
   getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>
+  /**
+   * The audio inputs this machine has, the system default first (deviceId "default"). Targets without a device
+   * list (the boards) return an empty list.
+   */
+  enumerateDevices(): Promise<MediaDeviceInfo[]>
 }
 
 export interface GeaAudioBlob extends Blob {

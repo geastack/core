@@ -41,6 +41,9 @@
 #include "host/menu.h"
 #include "host/menu_bar.h"
 #include "host/notify.h"
+#include "host/phone_link.h"
+#include "host/local_notifications.h"
+#include "host/notification_relay.h"
 #include "host/device_control.h"
 #include <input.h>
 #include "host/audio.h"

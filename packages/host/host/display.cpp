@@ -44,6 +44,29 @@ void DisplayBackend::setBrightness(double brightness) {
   gea::platform::display::Display::setBrightness(static_cast<int>(brightness));
 }
 
+// Panel power hooks. Weak defaults keep the surface on every target; a board
+// whose panel can sleep provides the strong definitions in its display driver
+// (display-off + sleep-in, stop presenting, resume on wake).
+extern "C" __attribute__((weak)) void gea_display_set_powered(int on) {
+  (void)on;
+}
+
+extern "C" __attribute__((weak)) int gea_display_powered(void) {
+  return 1;
+}
+
+void DisplayBackend::sleep() {
+  gea_display_set_powered(0);
+}
+
+void DisplayBackend::wake() {
+  gea_display_set_powered(1);
+}
+
+bool DisplayBackend::awake() {
+  return gea_display_powered() != 0;
+}
+
 void DisplayBackend::setAA(double samples) {
   gea::platform::display::Display::setAA(static_cast<int>(samples));
 }

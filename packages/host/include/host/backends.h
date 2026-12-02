@@ -389,6 +389,11 @@ public:
   static double brightness();
   static void setBrightness(double brightness);
   static void setAA(double samples);
+  // Panel power. Weak-hooked (gea_display_set_powered / gea_display_powered):
+  // a no-op that always reports awake on boards without panel power control.
+  static void sleep();
+  static void wake();
+  static bool awake();
   static void setFlushConfig(double rows, double depth);
   // E-paper refresh policy + custom waveforms (weak-hooked: no-op on boards
   // without an e-paper panel). Negative numbers = leave unchanged. LUTs must

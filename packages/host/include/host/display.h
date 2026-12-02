@@ -148,6 +148,9 @@ struct DisplayFacade {
 
   double getBrightness() const { return gea::framework::display::DisplayBackend::brightness(); }
   void setBrightness(double brightness) const { gea::framework::display::DisplayBackend::setBrightness(brightness); }
+  void sleep() const { gea::framework::display::DisplayBackend::sleep(); }
+  void wake() const { gea::framework::display::DisplayBackend::wake(); }
+  bool awake() const { return gea::framework::display::DisplayBackend::awake(); }
   std::string orientation() const { return gea::framework::display::DisplayBackend::orientation(); }
   std::string getOrientation() const { return orientation(); }
   void setOrientation(const std::string &orientation) const { gea::framework::display::DisplayBackend::setOrientation(orientation); }
