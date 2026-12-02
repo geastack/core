@@ -887,6 +887,12 @@ double AccelerometerBackend::accelerationZ() { return 1.0; }
 double AccelerometerBackend::gyroscopeX() { return 0.0; }
 double AccelerometerBackend::gyroscopeY() { return 0.0; }
 double AccelerometerBackend::gyroscopeZ() { return 0.0; }
+// No fused orientation in the test host: the four read 0, as on every
+// target without a platform attitude() (see host/imu.cpp).
+double AccelerometerBackend::attitudeX() { return 0.0; }
+double AccelerometerBackend::attitudeY() { return 0.0; }
+double AccelerometerBackend::attitudeZ() { return 0.0; }
+double AccelerometerBackend::attitudeW() { return 0.0; }
 }  // namespace gea::framework::sensors
 
 namespace gea::platform::touch {
