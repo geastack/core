@@ -1595,6 +1595,11 @@ void Tree::setText(int node, const char *text)
 		int guard = 0;
 		for (int a = node; a >= 0 && a < nodeCount() && guard <= nodeCount(); a = this->node(a).parent, ++guard)
 		{
+			// A `<window>` is `display: none` only to the tree around it; its
+			// subtree shows in its own window. Stopping here keeps a label in a
+			// window from being stored as hidden: its box was never re-measured,
+			// so a growing label stayed clipped to its first width.
+			if (gea::embedded::ui::isDetachedRoot(this->node(a))) break;
 			if (this->node(a).computedStyle().display == 1)
 			{
 				// Same realloc-dangle guard as the visible path below: a node hidden

@@ -131,6 +131,158 @@ void runRequests() {
   }
 }
 
+namespace {
+
+std::mutex &bundleMutex() {
+  static std::mutex m;
+  return m;
+}
+
+std::vector<const HttpEmbeddedBundle *> &bundleTable() {
+  static std::vector<const HttpEmbeddedBundle *> table;
+  return table;
+}
+
+const HttpEmbeddedAsset *findAsset(const HttpEmbeddedBundle &bundle,
+                                   std::string_view path) {
+  for (std::size_t i = 0; i < bundle.count; ++i) {
+    if (bundle.assets[i].path && path == bundle.assets[i].path)
+      return &bundle.assets[i];
+  }
+  return nullptr;
+}
+
+// RFC 9110 If-None-Match: "*" or a comma-separated list of entity tags; weak
+// comparison, so W/"x" matches "x".
+bool etagMatches(std::string_view header, std::string_view etag) {
+  if (etag.empty() || header.empty())
+    return false;
+  std::size_t begin = 0;
+  while (begin < header.size()) {
+    auto end = header.find(',', begin);
+    if (end == std::string_view::npos)
+      end = header.size();
+    auto tag = header.substr(begin, end - begin);
+    while (!tag.empty() && (tag.front() == ' ' || tag.front() == '\t'))
+      tag.remove_prefix(1);
+    while (!tag.empty() && (tag.back() == ' ' || tag.back() == '\t'))
+      tag.remove_suffix(1);
+    if (tag == "*")
+      return true;
+    if (tag.substr(0, 2) == "W/")
+      tag.remove_prefix(2);
+    if (tag == etag)
+      return true;
+    begin = end + 1;
+  }
+  return false;
+}
+
+} // namespace
+
+bool register_embedded_bundle(const HttpEmbeddedBundle *bundle) {
+  if (!bundle || !bundle->name)
+    return false;
+  std::lock_guard<std::mutex> lock(bundleMutex());
+  for (auto &entry : bundleTable()) {
+    if (std::string_view(entry->name) == bundle->name) {
+      entry = bundle;
+      return true;
+    }
+  }
+  bundleTable().push_back(bundle);
+  return true;
+}
+
+const HttpEmbeddedBundle *find_embedded_bundle(std::string_view name) {
+  std::lock_guard<std::mutex> lock(bundleMutex());
+  for (const auto *bundle : bundleTable()) {
+    if (name == bundle->name)
+      return bundle;
+  }
+  return nullptr;
+}
+
+EmbeddedAssetResponse resolve_embedded_asset(std::string_view file,
+                                             std::string_view ifNoneMatch) {
+  EmbeddedAssetResponse response;
+  if (!is_embedded_asset_file(file))
+    return response;
+  auto rest = file.substr(kEmbeddedAssetScheme.size());
+  const auto slash = rest.find('/');
+  const auto name = rest.substr(0, slash);
+  std::string_view path =
+      slash == std::string_view::npos ? std::string_view("/")
+                                      : rest.substr(slash);
+  const HttpEmbeddedBundle *bundle = find_embedded_bundle(name);
+  if (!bundle)
+    return response;
+  if (path.empty() || path == "/")
+    path = "/index.html";
+  const HttpEmbeddedAsset *asset = findAsset(*bundle, path);
+  if (!asset && bundle->fallback) {
+    const auto lastSlash = path.rfind('/');
+    const auto segment =
+        lastSlash == std::string_view::npos ? path : path.substr(lastSlash + 1);
+    // A route ("/apps", "/settings/wifi") reloads the app; a missing file
+    // ("/assets/old-1a2b.js", "/favicon.ico") stays a 404, so a stale hashed
+    // name never comes back as HTML parsed as script.
+    if (segment.find('.') == std::string_view::npos)
+      asset = findAsset(*bundle, bundle->fallback);
+  }
+  if (!asset)
+    return response;
+
+  response.asset = asset;
+  response.contentType =
+      asset->contentType ? asset->contentType : "application/octet-stream";
+  if (asset->gzip)
+    response.headers.push_back({"Content-Encoding", "gzip"});
+  response.headers.push_back({"Vary", "Accept-Encoding"});
+  response.headers.push_back(
+      {"Cache-Control", asset->immutable ? "public, max-age=31536000, immutable"
+                                         : "no-cache"});
+  if (asset->etag && *asset->etag)
+    response.headers.push_back({"ETag", asset->etag});
+  response.status =
+      asset->etag && etagMatches(ifNoneMatch, asset->etag) ? 304 : 200;
+  return response;
+}
+
+const char *status_reason(int status) {
+  switch (status) {
+  case 200: return "OK";
+  case 201: return "Created";
+  case 202: return "Accepted";
+  case 204: return "No Content";
+  case 206: return "Partial Content";
+  case 301: return "Moved Permanently";
+  case 302: return "Found";
+  case 303: return "See Other";
+  case 304: return "Not Modified";
+  case 307: return "Temporary Redirect";
+  case 308: return "Permanent Redirect";
+  case 400: return "Bad Request";
+  case 401: return "Unauthorized";
+  case 403: return "Forbidden";
+  case 404: return "Not Found";
+  case 405: return "Method Not Allowed";
+  case 409: return "Conflict";
+  case 410: return "Gone";
+  case 413: return "Content Too Large";
+  case 415: return "Unsupported Media Type";
+  case 422: return "Unprocessable Content";
+  case 423: return "Locked";
+  case 429: return "Too Many Requests";
+  case 500: return "Internal Server Error";
+  case 501: return "Not Implemented";
+  case 502: return "Bad Gateway";
+  case 503: return "Service Unavailable";
+  case 504: return "Gateway Timeout";
+  default: return "";
+  }
+}
+
 HttpReply test_dispatch(NativeHttpServerHandle handle,
                         const std::string &method, const std::string &path,
                         const std::string &query) {
@@ -204,27 +356,66 @@ std::string methodName(int method) {
   }
 }
 
-const char *statusLine(int status) {
-  switch (status) {
-  case 200:
-    return "200 OK";
-  case 204:
-    return "204 No Content";
-  case 302:
-    return "302 Found";
-  case 303:
-    return "303 See Other";
-  case 400:
-    return "400 Bad Request";
-  case 404:
-    return "404 Not Found";
-  case 500:
-    return "500 Internal Server Error";
-  case 504:
-    return "504 Gateway Timeout";
-  default:
-    return "200 OK";
+// "404 Not Found". httpd_resp_set_status keeps the pointer until the reply
+// is sent, so the caller holds the returned string for the whole send. Every
+// status the app returns goes out as itself: an unknown code is still sent
+// with its own number (an API 401/409/429 must never leave as "200 OK").
+std::string statusLine(int status) {
+  if (status < 100 || status > 999)
+    status = 500;
+  const char *reason = status_reason(status);
+  std::string line = std::to_string(status);
+  line += ' ';
+  line += *reason ? reason : "Status";
+  return line;
+}
+
+bool sameHeaderName(const std::string &a, const char *b) {
+  const std::size_t n = std::strlen(b);
+  if (a.size() != n)
+    return false;
+  for (std::size_t i = 0; i < n; ++i) {
+    char x = a[i], y = b[i];
+    if (x >= 'A' && x <= 'Z')
+      x = static_cast<char>(x - 'A' + 'a');
+    if (y >= 'A' && y <= 'Z')
+      y = static_cast<char>(y - 'A' + 'a');
+    if (x != y)
+      return false;
   }
+  return true;
+}
+
+// Serve a compiled-in bundle file straight out of flash .rodata. Content-Type,
+// encoding and caching come from the bundle; the app's own headers are added
+// unless they name one of those.
+esp_err_t sendEmbedded(httpd_req_t *r, const HttpRequest &req,
+                       const HttpReply &reply) {
+  const EmbeddedAssetResponse resolved = resolve_embedded_asset(
+      reply.file, find_header(req.headers, "If-None-Match"));
+  const std::string status = statusLine(resolved.status);
+  httpd_resp_set_status(r, status.c_str());
+  if (!resolved.asset) {
+    httpd_resp_set_type(r, "text/plain");
+    return httpd_resp_sendstr(r, "Not found");
+  }
+  httpd_resp_set_type(r, resolved.contentType.c_str());
+  for (const auto &header : resolved.headers)
+    httpd_resp_set_hdr(r, header.name.c_str(), header.value.c_str());
+  for (const auto &header : reply.headers) {
+    if (!validHttpHeader(header))
+      continue;
+    bool owned = sameHeaderName(header.name, "Content-Type");
+    for (const auto &mine : resolved.headers)
+      owned = owned || sameHeaderName(header.name, mine.name.c_str());
+    if (!owned)
+      httpd_resp_set_hdr(r, header.name.c_str(), header.value.c_str());
+  }
+  if (resolved.status == 304 || req.method == "HEAD")
+    return httpd_resp_send(r, nullptr, 0);
+  return httpd_resp_send(
+      r, reinterpret_cast<const char *>(resolved.asset->data),
+      static_cast<ssize_t>(resolved.asset->size));
 }
 
 // Stream a file from disk to the client in chunks, so multi-MB recordings never
@@ -237,17 +428,19 @@ esp_err_t sendFile(httpd_req_t *r, const HttpReply &reply) {
     httpd_resp_sendstr(r, "File not found");
     return ESP_OK;
   }
-  httpd_resp_set_status(r, statusLine(reply.status));
+  const std::string status = statusLine(reply.status);
+  httpd_resp_set_status(r, status.c_str());
   httpd_resp_set_type(r, reply.contentType.c_str());
   for (const auto &header : reply.headers) {
     if (validHttpHeader(header))
       httpd_resp_set_hdr(r, header.name.c_str(), header.value.c_str());
   }
-  if (!reply.download.empty()) {
-    const std::string disposition =
-        "attachment; filename=\"" + reply.download + "\"";
+  const std::string disposition =
+      reply.download.empty()
+          ? std::string()
+          : "attachment; filename=\"" + reply.download + "\"";
+  if (!disposition.empty())
     httpd_resp_set_hdr(r, "Content-Disposition", disposition.c_str());
-  }
   auto *buffer = static_cast<char *>(std::malloc(kStreamChunkBytes));
   if (!buffer) {
     std::fclose(f);
@@ -300,8 +493,9 @@ esp_err_t wildcardHandler(httpd_req_t *r) {
 #else
   // Older IDF does not expose header enumeration; retain the standard fields
   // needed by device upload handlers without using private httpd structures.
-  for (const char *name : {"Host", "Content-Type", "Content-Length",
-                           "X-File-Name", "Authorization", "Origin"}) {
+  for (const char *name :
+       {"Host", "Content-Type", "Content-Length", "X-File-Name",
+        "Authorization", "Origin", "If-None-Match", "Accept-Encoding"}) {
     const auto length = httpd_req_get_hdr_value_len(r, name);
     if (!length)
       continue;
@@ -330,24 +524,34 @@ esp_err_t wildcardHandler(httpd_req_t *r) {
     received += static_cast<std::size_t>(count);
   }
 
+  // The embedded-asset path needs the request's validators after the
+  // rendezvous; keep the method and headers, the body has been consumed.
+  HttpRequest meta;
+  meta.method = req.method;
+  meta.headers = req.headers;
+
   const HttpReply reply = dispatchAndWait(
       server, std::move(req), kRendezvousTimeoutMs, kRendezvousPollMs,
       [](int ms) { vTaskDelay(pdMS_TO_TICKS(ms)); });
 
+  if (is_embedded_asset_file(reply.file))
+    return sendEmbedded(r, meta, reply);
   if (!reply.file.empty())
     return sendFile(r, reply);
 
-  httpd_resp_set_status(r, statusLine(reply.status));
+  const std::string status = statusLine(reply.status);
+  httpd_resp_set_status(r, status.c_str());
   httpd_resp_set_type(r, reply.contentType.c_str());
   for (const auto &header : reply.headers) {
     if (validHttpHeader(header))
       httpd_resp_set_hdr(r, header.name.c_str(), header.value.c_str());
   }
-  if (!reply.download.empty()) {
-    const std::string disposition =
-        "attachment; filename=\"" + reply.download + "\"";
+  const std::string disposition =
+      reply.download.empty()
+          ? std::string()
+          : "attachment; filename=\"" + reply.download + "\"";
+  if (!disposition.empty())
     httpd_resp_set_hdr(r, "Content-Disposition", disposition.c_str());
-  }
   httpd_resp_send(r, reply.body.data(), reply.body.size());
   return ESP_OK;
 }

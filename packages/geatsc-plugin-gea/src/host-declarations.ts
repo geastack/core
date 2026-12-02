@@ -75,6 +75,9 @@ const geaProfilerHostMethods = ['nowUs', 'nowCycles']
 const geaStorageHostMethods = ['getItem', 'setItem', 'removeItem', 'clear', 'key']
 const geaBatteryHostMethods = ['level', 'charging']
 const geaNotifyHostMethods = ['text', 'seq']
+const geaPhoneLinkHostMethods = ['start', 'stop', 'state', 'platform', 'peerName', 'passkey', 'forget', 'phoneTime', 'seq', 'next', 'kind', 'uid', 'appId', 'appName', 'title', 'subtitle', 'message', 'time', 'category', 'flags', 'positiveLabel', 'negativeLabel', 'performAction']
+const geaLocalNotificationsHostMethods = ['permission', 'requestPermission', 'post', 'cancelAll']
+const geaNotificationRelayHostMethods = ['supported', 'listenerEnabled', 'openListenerSettings', 'pair', 'paired', 'deviceName', 'forget', 'link', 'enabled', 'setEnabled', 'mutedApps', 'setMutedApps', 'forwardedCount', 'lastForwarded', 'appCount', 'appIdAt', 'appNameAt', 'sendTest']
 const geaSimdHostMethods = ['sumWindowsU8']
 const geaDeviceControlHostMethods = ['exec']
 const geaNativeBenchHostMethods = [
@@ -166,6 +169,9 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ...geaStorageHostMethods.map((method): [string, string[]] => [`gea::host::Storage.${method}`, geaHostDeclarations]),
       ...geaBatteryHostMethods.map((method): [string, string[]] => [`gea::host::Battery.${method}`, geaHostDeclarations]),
       ...geaNotifyHostMethods.map((method): [string, string[]] => [`gea::host::Notify.${method}`, geaHostDeclarations]),
+      ...geaPhoneLinkHostMethods.map((method): [string, string[]] => [`gea::host::PhoneLink.${method}`, geaHostDeclarations]),
+      ...geaLocalNotificationsHostMethods.map((method): [string, string[]] => [`gea::host::LocalNotifications.${method}`, geaHostDeclarations]),
+      ...geaNotificationRelayHostMethods.map((method): [string, string[]] => [`gea::host::NotificationRelay.${method}`, geaHostDeclarations]),
       ...geaSimdHostMethods.map((method): [string, string[]] => [`gea::host::Simd.${method}`, geaHostDeclarations]),
       ...geaDeviceControlHostMethods.map((method): [string, string[]] => [`gea::host::DeviceControl.${method}`, geaHostDeclarations]),
       ...geaNativeBenchHostMethods.map((method): [string, string[]] => [`gea::host::native_bench::${method}`, geaNativeBenchDeclarations]),
@@ -282,6 +288,9 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ['gea::host::Display.setVSync', geaHostDeclarations],
       ['gea::host::Display.setTextRasterCache', geaHostDeclarations],
       ['gea::host::Display.invalidate', geaHostDeclarations],
+      ['gea::host::Display.sleep', geaHostDeclarations],
+      ['gea::host::Display.wake', geaHostDeclarations],
+      ['gea::host::Display.awake', geaHostDeclarations],
       ['gea::host::Display.pixelFormat', geaHostDeclarations],
       ['gea::host::Display.getPixelFormat', geaHostDeclarations],
       ['gea::host::Display.setPixelFormat', geaHostDeclarations],

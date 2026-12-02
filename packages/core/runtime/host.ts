@@ -341,6 +341,11 @@ declare const __gea_Display: {
   }): void
   // Force a full (flashing, anti-ghost) refresh of the current frame now.
   epaperFullRefresh(): void
+  // Panel power: sleep() turns the panel off and stops presenting, wake()
+  // brings it back. awake() is false between the two.
+  sleep(): void
+  wake(): void
+  awake(): boolean
 }
 declare const __gea_Memory: {
   internalFree(): number
@@ -508,6 +513,57 @@ declare const __gea_Notify: {
   // seq() increments on each post so an app can detect a new one.
   text(): string
   seq(): number
+}
+declare const __gea_PhoneLink: {
+  start(name: string): void
+  stop(): void
+  state(): string
+  platform(): string
+  peerName(): string
+  passkey(): string
+  forget(): void
+  phoneTime(): number
+  seq(): number
+  next(): boolean
+  kind(): string
+  uid(): number
+  appId(): string
+  appName(): string
+  title(): string
+  subtitle(): string
+  message(): string
+  time(): number
+  category(): number
+  flags(): number
+  positiveLabel(): string
+  negativeLabel(): string
+  performAction(uid: number, positive: boolean): void
+}
+declare const __gea_LocalNotifications: {
+  permission(): string
+  requestPermission(): void
+  post(title: string, body: string, delaySeconds: number): number
+  cancelAll(): void
+}
+declare const __gea_NotificationRelay: {
+  supported(): boolean
+  listenerEnabled(): boolean
+  openListenerSettings(): void
+  pair(): void
+  paired(): boolean
+  deviceName(): string
+  forget(): void
+  link(): string
+  enabled(): boolean
+  setEnabled(enabled: boolean): void
+  mutedApps(): string
+  setMutedApps(packagesCsv: string): void
+  forwardedCount(): number
+  lastForwarded(): string
+  appCount(): number
+  appIdAt(index: number): string
+  appNameAt(index: number): string
+  sendTest(): void
 }
 declare const __gea_DeviceControl: {
   // Run a host shell command, return combined stdout+stderr (macOS companion).
@@ -1478,6 +1534,147 @@ export const Notify = {
   },
   seq(): number {
     return __gea_Notify.seq()
+  },
+}
+export const PhoneLink = {
+  start(name: string): void {
+    __gea_PhoneLink.start(name)
+  },
+  stop(): void {
+    __gea_PhoneLink.stop()
+  },
+  state(): string {
+    return __gea_PhoneLink.state()
+  },
+  platform(): string {
+    return __gea_PhoneLink.platform()
+  },
+  peerName(): string {
+    return __gea_PhoneLink.peerName()
+  },
+  passkey(): string {
+    return __gea_PhoneLink.passkey()
+  },
+  forget(): void {
+    __gea_PhoneLink.forget()
+  },
+  phoneTime(): number {
+    return __gea_PhoneLink.phoneTime()
+  },
+  seq(): number {
+    return __gea_PhoneLink.seq()
+  },
+  next(): boolean {
+    return __gea_PhoneLink.next()
+  },
+  kind(): string {
+    return __gea_PhoneLink.kind()
+  },
+  uid(): number {
+    return __gea_PhoneLink.uid()
+  },
+  appId(): string {
+    return __gea_PhoneLink.appId()
+  },
+  appName(): string {
+    return __gea_PhoneLink.appName()
+  },
+  title(): string {
+    return __gea_PhoneLink.title()
+  },
+  subtitle(): string {
+    return __gea_PhoneLink.subtitle()
+  },
+  message(): string {
+    return __gea_PhoneLink.message()
+  },
+  time(): number {
+    return __gea_PhoneLink.time()
+  },
+  category(): number {
+    return __gea_PhoneLink.category()
+  },
+  flags(): number {
+    return __gea_PhoneLink.flags()
+  },
+  positiveLabel(): string {
+    return __gea_PhoneLink.positiveLabel()
+  },
+  negativeLabel(): string {
+    return __gea_PhoneLink.negativeLabel()
+  },
+  performAction(uid: number, positive: boolean): void {
+    __gea_PhoneLink.performAction(uid, positive)
+  },
+}
+export const LocalNotifications = {
+  permission(): string {
+    return __gea_LocalNotifications.permission()
+  },
+  requestPermission(): void {
+    __gea_LocalNotifications.requestPermission()
+  },
+  post(title: string, body: string, delaySeconds = 0): number {
+    return __gea_LocalNotifications.post(title, body, delaySeconds)
+  },
+  cancelAll(): void {
+    __gea_LocalNotifications.cancelAll()
+  },
+}
+export const NotificationRelay = {
+  supported(): boolean {
+    return __gea_NotificationRelay.supported()
+  },
+  listenerEnabled(): boolean {
+    return __gea_NotificationRelay.listenerEnabled()
+  },
+  openListenerSettings(): void {
+    __gea_NotificationRelay.openListenerSettings()
+  },
+  pair(): void {
+    __gea_NotificationRelay.pair()
+  },
+  paired(): boolean {
+    return __gea_NotificationRelay.paired()
+  },
+  deviceName(): string {
+    return __gea_NotificationRelay.deviceName()
+  },
+  forget(): void {
+    __gea_NotificationRelay.forget()
+  },
+  link(): string {
+    return __gea_NotificationRelay.link()
+  },
+  enabled(): boolean {
+    return __gea_NotificationRelay.enabled()
+  },
+  setEnabled(enabled: boolean): void {
+    __gea_NotificationRelay.setEnabled(enabled)
+  },
+  mutedApps(): string {
+    return __gea_NotificationRelay.mutedApps()
+  },
+  setMutedApps(packagesCsv: string): void {
+    __gea_NotificationRelay.setMutedApps(packagesCsv)
+  },
+  forwardedCount(): number {
+    return __gea_NotificationRelay.forwardedCount()
+  },
+  lastForwarded(): string {
+    return __gea_NotificationRelay.lastForwarded()
+  },
+  appCount(): number {
+    return __gea_NotificationRelay.appCount()
+  },
+  appIdAt(index: number): string {
+    return __gea_NotificationRelay.appIdAt(index)
+  },
+  appNameAt(index: number): string {
+    return __gea_NotificationRelay.appNameAt(index)
+  },
+  sendTest(): void {
+    __gea_NotificationRelay.sendTest()
   },
 }
 export const DeviceControl = {

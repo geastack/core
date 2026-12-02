@@ -77,7 +77,9 @@ struct HttpRequest {
 };
 
 // What a handler returns. Either an inline `body`, or a `file` path to stream
-// from disk. `download` (when set) turns the response into an attachment.
+// from disk (or "asset://<bundle>/<path>" for a compiled-in bundle, see
+// HttpEmbeddedBundle below). `download` (when set) turns the response into an
+// attachment. `headers` apply to body, file and embedded replies alike.
 struct HttpReply {
   int status = 200;
   std::string contentType = "text/plain";
@@ -87,7 +89,87 @@ struct HttpReply {
   std::vector<HttpHeader> headers;
 };
 
+// One file of a compiled-in static bundle (a web dashboard served by the
+// device). The bytes live in flash `.rodata` and are sent straight from there
+// on the server worker task: nothing is copied into JS, the frame task or the
+// heap. Tables of these are emitted by a build step (see
+// examples/apps/relay/web/scripts/emit-device-assets.mjs).
+struct HttpEmbeddedAsset {
+  const char *path;        // request path, e.g. "/index.html", "/assets/app-1a2b.js"
+  const unsigned char *data;
+  std::size_t size;
+  const char *contentType; // e.g. "text/javascript; charset=utf-8"
+  const char *etag;        // strong validator INCLUDING quotes, or nullptr
+  bool gzip;               // bytes are gzip: send `Content-Encoding: gzip`
+  bool immutable;          // content-hashed name: cache for a year
+};
+
+struct HttpEmbeddedBundle {
+  const char *name; // addressed as "asset://<name>/<path>" in HttpReply.file
+  const HttpEmbeddedAsset *assets;
+  std::size_t count;
+  // Served (200) for a path that is not in the bundle and does not look like a
+  // file (its last segment has no '.'), so client-side routes reload; nullptr
+  // makes every miss a 404.
+  const char *fallback;
+};
+
 namespace http {
+
+// `HttpReply.file` values starting with this scheme are served from a
+// registered HttpEmbeddedBundle instead of the filesystem:
+//   { file: "asset://relay-dashboard" + req.path }
+// The bundle decides Content-Type, Content-Encoding, Cache-Control and ETag,
+// and answers a matching If-None-Match with 304.
+inline constexpr std::string_view kEmbeddedAssetScheme = "asset://";
+
+inline bool is_embedded_asset_file(std::string_view file) {
+  return file.substr(0, kEmbeddedAssetScheme.size()) == kEmbeddedAssetScheme;
+}
+
+// Registers a bundle under its name (a later registration of the same name
+// replaces the earlier one). Returns true so a generated table can register
+// itself from a namespace-scope initializer.
+bool register_embedded_bundle(const HttpEmbeddedBundle *bundle);
+const HttpEmbeddedBundle *find_embedded_bundle(std::string_view name);
+
+// The transport-independent answer for an embedded-asset reply.
+struct EmbeddedAssetResponse {
+  int status = 404;                         // 200, 304 or 404
+  const HttpEmbeddedAsset *asset = nullptr; // set for 200 and 304
+  std::vector<HttpHeader> headers;          // Content-Encoding, Cache-Control, ETag, Vary
+  std::string contentType = "text/plain";
+};
+
+// Resolves "asset://<bundle>/<path>" against the registered bundles. `path`
+// "" or "/" maps to "/index.html". `ifNoneMatch` is the request header value
+// ("" when absent).
+EmbeddedAssetResponse resolve_embedded_asset(std::string_view file,
+                                             std::string_view ifNoneMatch);
+
+// Case-insensitive request header lookup ("" when absent).
+inline std::string_view find_header(const std::vector<HttpHeader> &headers,
+                                    std::string_view name) {
+  for (const auto &header : headers) {
+    if (header.name.size() != name.size())
+      continue;
+    bool same = true;
+    for (std::size_t i = 0; i < name.size() && same; ++i) {
+      char a = header.name[i], b = name[i];
+      if (a >= 'A' && a <= 'Z')
+        a = static_cast<char>(a - 'A' + 'a');
+      if (b >= 'A' && b <= 'Z')
+        b = static_cast<char>(b - 'A' + 'a');
+      same = a == b;
+    }
+    if (same)
+      return header.value;
+  }
+  return {};
+}
+
+// Reason phrase for a status code ("OK", "Not Found", ...; "" if unknown).
+const char *status_reason(int status);
 
 // Handler signature on the native side. Runs on the frame task. Pure value
 // types in the signature (no gea_cpp_value), so this file's non-generated TUs
