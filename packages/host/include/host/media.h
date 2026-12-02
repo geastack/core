@@ -86,6 +86,8 @@ struct MediaDeviceInfo {
   std::string kind;
   std::string label;
   std::string groupId;
+  // Input channels the device has (0 when the platform cannot tell); a Gea extension over the browser's list.
+  double channelCount = 0;
 
   template <typename Value>
   static MediaDeviceInfo __gea_native_from_value(const Value &) { return {}; }
@@ -209,6 +211,8 @@ class TrackPcmReader {
 NativeMediaStreamHandle get_user_media_audio();
 // Captures from `deviceId` (an `audioinput` id from enumerate_devices; "" or "default" is the system default).
 NativeMediaStreamHandle get_user_media_audio(const std::string &deviceId);
+// As above, recording only input `channel` (0-based) of that device; a negative channel mixes them all.
+NativeMediaStreamHandle get_user_media_audio(const std::string &deviceId, int channel);
 NativeMediaRecorderHandle create_recorder(NativeMediaStreamHandle stream, const std::string &path, const std::string &mimeType);
 std::string recorder_state(NativeMediaRecorderHandle handle);
 std::string recorder_mime_type(NativeMediaRecorderHandle handle);
@@ -259,6 +263,8 @@ std::vector<MediaDeviceInfo> platform_input_devices();
 // The input the newest capture asked for ("" is the system default). The platform capture reads it when it
 // starts, and a request for a different device restarts a running capture on that device.
 std::string requested_input_device();
+// The input channel (0-based) the newest capture asked for; negative mixes every channel.
+int requested_input_channel();
 void platform_input_device_changed();
 
 // `deviceId` out of a MediaStreamConstraints-shaped value from
@@ -307,9 +313,45 @@ std::string constraint_device_id(const Value &value) {
   }
 }
 
+// The `channel` (a Gea extension: the 0-based input channel to record) out of the same constraints; -1 when
+// absent, which mixes every channel.
+template <typename Value>
+int constraint_channel(const Value &value);
+
+template <std::size_t Arm, typename Union>
+int constraint_channel_arm(const Union &value) {
+  if constexpr (Arm >= Union::arity) {
+    return -1;
+  } else {
+    if (value.template is<Arm>()) return constraint_channel(value.template get<Arm>());
+    return constraint_channel_arm<Arm + 1>(value);
+  }
+}
+
+template <typename Value>
+int constraint_channel(const Value &value) {
+  if constexpr (std::is_same_v<std::decay_t<Value>, bool>) {
+    return -1;
+  } else if constexpr (std::is_arithmetic_v<std::decay_t<Value>>) {
+    return value >= 0 ? static_cast<int>(value) : -1;
+  } else if constexpr (requires { value.has_value(); *value; }) {
+    return value.has_value() ? constraint_channel(*value) : -1;
+  } else if constexpr (requires { value.get(); *value; }) {
+    return value.get() ? constraint_channel(*value) : -1;
+  } else if constexpr (requires { std::decay_t<Value>::arity; value.template is<0>(); }) {
+    return constraint_channel_arm<0>(value);
+  } else if constexpr (requires { value.audio; }) {
+    return constraint_channel(value.audio);
+  } else if constexpr (requires { value.channel; }) {
+    return constraint_channel(value.channel);
+  } else {
+    return -1;
+  }
+}
+
 template <typename Constraints>
 NativeMediaStreamHandle get_user_media_audio(const Constraints &constraints) {
-  return get_user_media_audio(constraint_device_id(constraints));
+  return get_user_media_audio(constraint_device_id(constraints), constraint_channel(constraints));
 }
 
 }  // namespace media

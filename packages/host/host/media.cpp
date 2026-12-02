@@ -709,6 +709,11 @@ std::string &inputDevice() {
   static std::string device;
   return device;
 }
+
+int &inputChannel() {
+  static int channel = -1;
+  return channel;
+}
 }  // namespace
 
 #ifndef ESP_PLATFORM
@@ -725,7 +730,8 @@ std::vector<MediaDeviceInfo> enumerate_devices() {
   std::vector<MediaDeviceInfo> out;
   out.reserve(inputs.size() + 1);
   // As in a browser, the system default comes first under its own id; its label names the device it is now.
-  out.push_back(MediaDeviceInfo{"default", "audioinput", inputs.front().label, inputs.front().groupId});
+  out.push_back(MediaDeviceInfo{"default", "audioinput", inputs.front().label, inputs.front().groupId,
+                                inputs.front().channelCount});
   for (auto &input : inputs) out.push_back(std::move(input));
   return out;
 }
@@ -735,13 +741,22 @@ std::string requested_input_device() {
   return inputDevice();
 }
 
-NativeMediaStreamHandle get_user_media_audio(const std::string &deviceId) {
+int requested_input_channel() {
+  std::lock_guard<std::mutex> lock(inputDeviceMutex());
+  return inputChannel();
+}
+
+NativeMediaStreamHandle get_user_media_audio(const std::string &deviceId) { return get_user_media_audio(deviceId, -1); }
+
+NativeMediaStreamHandle get_user_media_audio(const std::string &deviceId, int channel) {
   const std::string next = deviceId == "default" ? std::string() : deviceId;
+  const int nextChannel = channel < 0 ? -1 : channel;
   bool changed = false;
   {
     std::lock_guard<std::mutex> lock(inputDeviceMutex());
-    changed = inputDevice() != next;
+    changed = inputDevice() != next || inputChannel() != nextChannel;
     inputDevice() = next;
+    inputChannel() = nextChannel;
   }
   if (changed) platform_input_device_changed();
   return get_user_media_audio();

@@ -3244,6 +3244,8 @@ export interface MediaStreamConstraints {
     | {
         /** An `audioinput` id from `enumerateDevices()`; absent or "default" captures the system default input. */
         deviceId?: ConstrainDeviceId
+        /** Gea extension: record only this input channel (0-based) of the device; absent mixes every channel. */
+        channel?: number
         sampleRate?: number
         channelCount?: number
         echoCancellation?: boolean
@@ -3259,6 +3261,8 @@ export interface MediaDeviceInfo {
   readonly kind: MediaDeviceKind
   readonly label: string
   readonly groupId: string
+  /** Gea extension: the device's input channel count, 0 when the platform cannot tell. */
+  readonly channelCount: number
 }
 
 export interface MediaDevices {
