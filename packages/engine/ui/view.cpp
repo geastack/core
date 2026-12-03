@@ -2525,6 +2525,16 @@ int ViewRenderer::canvasBackgroundSource()
 	return root;
 }
 
+bool paintsOnlyBackgroundColor(const Node &node)
+{
+	const ComputedStyle &s = node.computedStyle();
+	if (!s.has_bg || styleHasBackgroundImage(s) || hasAnyBorder(s) || hasAnyRadius(node)) return false;
+	const RareStyle &r = rstyle(s);
+	if (r.box_shadow_alpha || r.box_shadow_blur_radius) return false;
+	if (StyleValues::backgroundClip(s, r.bg_image_layer_count - 1) == 3) return false;
+	return !ViewGeometry::hasTransformChain(node, false);
+}
+
 void GEA_VIEW_HOT_SRAM_SECTION("view_renderer_record_box") ViewRenderer::recordBox(const Node &node, uint8_t parentAlpha)
 {
 	const Node *n = &node;
@@ -2550,6 +2560,13 @@ void GEA_VIEW_HOT_SRAM_SECTION("view_renderer_record_box") ViewRenderer::recordB
 		}
 	}
 	if (w <= 0 || h <= 0) return;
+	// A text run wrapped across its paragraph's line boxes has a box spanning
+	// every line's full width. Its background colour -- or that of the <span>
+	// around it, which then paints nothing else (FlexLayoutPass::
+	// paintsOnlyLineBackground) -- is painted line by line by TextRenderer::record.
+	if (n->render.inline_fragmented &&
+	    (n->type == NodeType::View || (n->type == NodeType::Text && paintsOnlyBackgroundColor(*n))))
+		return;
 
 	if (n->computedStyle().has_bg) {
 		// The color is the bottom layer; image longhands never replace it.

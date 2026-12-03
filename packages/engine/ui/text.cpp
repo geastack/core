@@ -1092,6 +1092,67 @@ static void drawStyledTextFontFamily(const char *text,int x,int y,gea::framework
 #endif
 }
 
+#ifdef GEA_EMBEDDED_HAS_GENERATED_FONTS
+// The line breaks of a wrapped run, from gLineBreakCache: filled on a miss, so
+// whoever asks first (the per-line background in TextRenderer::record, or the
+// draw) breaks the run and the other reuses it. Null when the run has more
+// lines than an entry holds.
+LineBreakCacheEntry *cachedLineBreaks(const char *text, int maxWidth, int firstLineIndent, int fontId, int fontSize, int lineAdvance,
+                                      int fontWeight, int fontStretch, const gea::framework::graphics::RasterizedFont &font)
+{
+	(void)fontWeight;
+	(void)fontStretch;
+	const auto lineBudget_ = [&](int li) {
+		const int budget = li == 0 ? maxWidth - firstLineIndent : maxWidth;
+		return budget < 1 ? 1 : budget;
+	};
+	const std::uint32_t hash = hashTextPrefix(text);
+	const int slot = lineBreakCacheSlot(text, maxWidth);
+	LineBreakCacheEntry &entry = gLineBreakCache[slot];
+	const bool cacheHit =
+		entry.textPtr == text &&
+		entry.textHashPrefix == hash &&
+		entry.maxWidth == maxWidth &&
+		entry.firstLineIndent == firstLineIndent &&
+		entry.fontId == fontId &&
+		entry.fontSize == fontSize &&
+#if GEA_CSS_FONT_STRETCH
+		entry.fontWeight==fontWeight && entry.fontStretch==fontStretch &&
+#endif
+		entry.lineHeight == lineAdvance;
+
+	if (!cacheHit) {
+		entry.textPtr = text;
+		entry.textHashPrefix = hash;
+		entry.maxWidth = maxWidth;
+		entry.firstLineIndent = firstLineIndent;
+		entry.fontId = fontId;
+		entry.fontSize = fontSize;
+#if GEA_CSS_FONT_STRETCH
+		entry.fontWeight=fontWeight;entry.fontStretch=fontStretch;
+#endif
+		entry.lineHeight = lineAdvance;
+		entry.lineCount = 0;
+
+		const char *p = text;
+		while (*p && entry.lineCount < kMaxCachedLines) {
+			const WrappedLine line = nextWrappedLine(p, lineBudget_(entry.lineCount),
+													 [&](int cp, int nextCp) { return font.advance(cp, nextCp); });
+			entry.renderBytes[entry.lineCount] = static_cast<std::uint16_t>(line.renderBytes > 65535 ? 65535 : line.renderBytes);
+			entry.consumedBytes[entry.lineCount] = static_cast<std::uint16_t>(line.consumedBytes > 65535 ? 65535 : line.consumedBytes);
+			entry.lineWidths[entry.lineCount] = static_cast<std::uint16_t>(line.width > 65535 ? 65535 : line.width);
+			entry.lineCount++;
+			p += line.consumedBytes;
+		}
+		// If we ran out of cache slots, mark invalid so we don't read junk.
+		if (*p) {
+			entry.textPtr = nullptr;  // invalidate; fall through to original loop
+		}
+	}
+	return entry.textPtr == text ? &entry : nullptr;
+}
+#endif
+
 class TextDrawer {
 public:
 	static void unionCoverageRow(const DisplayCommand &command, int screenY, int screenX,
@@ -1248,54 +1309,14 @@ private:
 		// Cache lookup: if the same (text content, layout params) was laid out
 		// previously, skip the per-glyph advance loop and iterate the cached
 		// chars[] array directly. See LineBreakCacheEntry comment.
-		const std::uint32_t hash = hashTextPrefix(text);
-		const int slot = lineBreakCacheSlot(text, maxWidth);
-		LineBreakCacheEntry &entry = gLineBreakCache[slot];
-		const bool cacheHit =
-			entry.textPtr == text &&
-			entry.textHashPrefix == hash &&
-			entry.maxWidth == maxWidth &&
-			entry.firstLineIndent == firstLineIndent &&
-			entry.fontId == fontId &&
-			entry.fontSize == fontSize &&
-#if GEA_CSS_FONT_STRETCH
-			entry.fontWeight==fontWeight && entry.fontStretch==fontStretch &&
-#endif
-			entry.lineHeight == lineAdvance;
-
-		if (!cacheHit) {
-			entry.textPtr = text;
-			entry.textHashPrefix = hash;
-			entry.maxWidth = maxWidth;
-			entry.firstLineIndent = firstLineIndent;
-			entry.fontId = fontId;
-			entry.fontSize = fontSize;
-#if GEA_CSS_FONT_STRETCH
-			entry.fontWeight=fontWeight;entry.fontStretch=fontStretch;
-#endif
-			entry.lineHeight = lineAdvance;
-			entry.lineCount = 0;
-
-			const char *p = text;
-			while (*p && entry.lineCount < kMaxCachedLines) {
-				const WrappedLine line = nextWrappedLine(p, lineBudget_(entry.lineCount),
-														 [&](int cp, int nextCp) { return font.advance(cp, nextCp); });
-				entry.renderBytes[entry.lineCount] = static_cast<std::uint16_t>(line.renderBytes > 65535 ? 65535 : line.renderBytes);
-				entry.consumedBytes[entry.lineCount] = static_cast<std::uint16_t>(line.consumedBytes > 65535 ? 65535 : line.consumedBytes);
-				entry.lineWidths[entry.lineCount] = static_cast<std::uint16_t>(line.width > 65535 ? 65535 : line.width);
-				entry.lineCount++;
-				p += line.consumedBytes;
-			}
-			// If we ran out of cache slots, mark invalid so we don't read junk.
-			if (*p) {
-				entry.textPtr = nullptr;  // invalidate; fall through to original loop
-			}
-		}
+		LineBreakCacheEntry *cached = cachedLineBreaks(text, maxWidth, firstLineIndent, fontId, fontSize, lineAdvance,
+		                                               fontWeight, fontStretch, font);
 
 		// Iterate cached (or freshly populated) lines with the Y-clip filter.
 		// Above-clip lines skip the entire render call. The lineStart pointer
 		// advances via cached `chars` — no per-glyph advance work.
-		if (entry.textPtr == text) {
+		if (cached) {
+			const LineBreakCacheEntry &entry = *cached;
 			int penY = y;
 			const char *lineStart = text;
 			for (int li = 0; li < entry.lineCount; li++) {
@@ -2011,6 +2032,71 @@ int TextRenderer::measureHeight(const char *text, int fontId, int fontSize, int 
 	return measured.height;
 }
 
+// CSS paints the background of an inline box split across lines on each line
+// fragment, not over a rectangle. A wrapped run -- and the <span> around it --
+// has a box as wide as every line it touches (see LayoutBox::inline_indent), so
+// paint the colour here instead, one rectangle per line, measured and placed
+// exactly as the DrawText command below draws that line. The run's own padding
+// pads every fragment vertically, and only the first and last one sideways.
+static void recordInlineLineBackgrounds(const Node &run, const Node &source, const char *text, int drawX, int drawY, int drawW,
+                                        int containerW, int inlineIndent, uint8_t parentAlpha)
+{
+	const GlyphAdvanceSource advance = advanceSourceForNode(run);
+	if (!advance.valid || advance.lineAdvance <= 0 || !text) return;
+	const ComputedStyle &bg = source.computedStyle();
+	const bool own = &source == &run;
+	const int padT = own ? bg.padding[0] : 0, padR = own ? bg.padding[1] : 0;
+	const int padB = own ? bg.padding[2] : 0, padL = own ? bg.padding[3] : 0;
+	const uint8_t alpha = combineAlpha(parentAlpha, bg.bg_alpha);
+	if (alpha != parentAlpha)
+		appendAlphaCommand(alpha, source.layout.x, source.layout.y, source.layout.width, source.layout.height);
+	// A negative indent is the trimmed leading whitespace: the line is drawn that
+	// far left so its spaces fall outside the box. They carry no background.
+	const int trimmed = inlineIndent < 0 ? -inlineIndent : 0;
+	const auto paintLine = [&](int li, int lineWidth, bool last) {
+		int x = (li == 0 ? drawX + inlineIndent : drawX) + alignedOffset(run.computedStyle().text_align, containerW, lineWidth);
+		int w = lineWidth;
+		if (li == 0) { x += trimmed - padL; w += padL - trimmed; }
+		if (last) w += padR;
+		const int y = drawY + li * advance.lineAdvance - padT;
+		const int h = advance.lineAdvance + padT + padB;
+		if (w <= 0) return;
+		DisplayCommand *cmd = DisplayList::instance().append();
+		if (!cmd) return;
+		cmd->type = DisplayCommandType::FillRect;
+		cmd->bx = x; cmd->by = y; cmd->bw = w; cmd->bh = h;
+		cmd->fill.x = x; cmd->fill.y = y;
+		cmd->fill.w = w; cmd->fill.h = h;
+		cmd->fill.color = bg.bg_color;
+	};
+	bool painted = false;
+#ifdef GEA_EMBEDDED_HAS_GENERATED_FONTS
+	// The same breaks the draw uses, from the same cache entry: the draw that
+	// follows reuses them instead of breaking the run a second time.
+	if (advance.rasterized) {
+		const ComputedStyle &rs = run.computedStyle();
+		const int fontSize = rs.font_size > 0 ? rs.font_size : kBitmapFontHeight;
+		if (const LineBreakCacheEntry *lines = cachedLineBreaks(text, drawW, inlineIndent, rs.font_id, fontSize, advance.lineAdvance,
+		                                                        rs.font_weight, rs.font_stretch, advance.font)) {
+			for (int li = 0; li < lines->lineCount; li++) paintLine(li, lines->lineWidths[li], li == lines->lineCount - 1);
+			painted = true;
+		}
+	}
+#endif
+	if (!painted) {
+		const char *p = text;
+		for (int li = 0; *p; li++) {
+			const int budget = li == 0 ? drawW - inlineIndent : drawW;
+			const WrappedLine line = nextWrappedLine(p, budget < 1 ? 1 : budget, advance);
+			if (line.consumedBytes <= 0) break;
+			paintLine(li, line.width, !p[line.consumedBytes]);
+			p += line.consumedBytes;
+		}
+	}
+	if (alpha != parentAlpha)
+		appendAlphaCommand(parentAlpha, source.layout.x, source.layout.y, source.layout.width, source.layout.height);
+}
+
 void GEA_TEXT_HOT_SRAM TextRenderer::record(const Node &node, uint8_t parentAlpha)
 {
 	const Node *n = &node;
@@ -2341,6 +2427,17 @@ void GEA_TEXT_HOT_SRAM TextRenderer::record(const Node &node, uint8_t parentAlph
 		std::fflush(stdout);
 	}
 
+
+	if (n->render.inline_fragmented && !transformed) {
+		if (n->parent >= 0) {
+			const Node &wrapper = Tree::instance().node(n->parent);
+			if (wrapper.render.inline_fragmented && wrapper.type == NodeType::View && wrapper.computedStyle().has_bg &&
+			    wrapper.computedStyle().bg_alpha > 0)
+				recordInlineLineBackgrounds(*n, wrapper, measureText, drawX, drawY, drawW, containerW, inlineIndent, parentAlpha);
+		}
+		if (n->computedStyle().bg_alpha > 0 && paintsOnlyBackgroundColor(*n))
+			recordInlineLineBackgrounds(*n, *n, measureText, drawX, drawY, drawW, containerW, inlineIndent, parentAlpha);
+	}
 
 	const uint8_t effectiveAlpha = combineAlpha(parentAlpha, n->computedStyle().text_alpha);
 	if (effectiveAlpha != parentAlpha) appendAlphaCommand(effectiveAlpha, bx, by, bw, bh);

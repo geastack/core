@@ -2862,6 +2862,18 @@ namespace gea::embedded::ui
 				Node *n = &state.nodes[i];
 				if (!n->render.dirty)
 					continue;
+				// A <span> wrapped across line boxes has its background painted by its
+				// run, line by line (TextRenderer::record): re-record the run with it.
+				if (n->render.inline_fragmented && n->type == NodeType::View && state.nodeCommandDirty[i])
+				{
+					for (int c = n->first_child; c >= 0; c = state.nodes[c].next_sibling)
+					{
+						if (state.nodes[c].type != NodeType::Text || !state.nodes[c].render.inline_fragmented)
+							continue;
+						state.nodes[c].render.dirty = 1;
+						state.nodeCommandDirty[c] = 1;
+					}
+				}
 				// Shift this node's commands still owe AFTER its ancestors translate theirs.
 				// Every dirty ancestor with children translates its WHOLE subtree by its own
 				// delta minus what its own ancestors already applied, so those applied deltas

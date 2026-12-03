@@ -4,6 +4,7 @@
 #include "memory.h"
 #include "tree_state.h"
 #include "refresh_perf.h"
+#include "style_values.h"
 
 #include "graphics/font.h"
 
@@ -882,7 +883,13 @@ public:
 		int firstLineHeight = 0;
 		// Carried across a wrapped run: the pen its last line ended at, that
 		// line's already-fixed baseline, and the ascent/descent it contributes.
-		int penStart = 0;
+		// A <span> transparent to its paragraph's inline flow is also laid out on
+		// its own (measured, repositioned), with its run as its only content. The
+		// run must keep the first line the paragraph gave it, starting at the pen
+		// the span inherited: otherwise that line is re-broken for the full width
+		// and drawn from the paragraph's left edge, over what precedes the span.
+		int penStart = node_.render.inline_fragmented && node_.type == NodeType::View && node_.layout.inline_indent > 0
+		    ? node_.layout.inline_indent : 0;
 		bool continuing = false;
 		int continuedBaseline = 0;
 		int inheritedAscent = 0;
@@ -939,6 +946,9 @@ public:
 				// run, or the one inside a transparent <span> wrapper.
 				const int innerRun = isFragmentableRun(cn) ? -1 : transparentInlineRun(cn);
 				Node &subject = innerRun >= 0 ? nodes[innerRun] : cn;
+				// Set below only for a run that wraps across this paragraph's lines.
+				cn.render.inline_fragmented = 0;
+				subject.render.inline_fragmented = 0;
 				if (isFragmentableRun(subject)) {
 					const int padH = boxInset(subject.computedStyle(), 1) + boxInset(subject.computedStyle(), 3);
 					const int padV = boxInset(subject.computedStyle(), 0) + boxInset(subject.computedStyle(), 2);
@@ -977,6 +987,8 @@ public:
 						subject.layout.height = clampInt16(boxH);
 						subject.layout.width = clampInt16(boxW);
 						subject.layout.inline_indent = clampInt16(indent);
+						subject.render.inline_fragmented = wraps;
+						cn.render.inline_fragmented = wraps;
 						if (innerRun >= 0) {
 							// The wrapper is transparent: it takes the run's box exactly, and
 							// the run sits at its origin, so childFirstBaseline's recursion
@@ -1194,7 +1206,14 @@ public:
 	// convenient, because only its content is ever painted.
 	static bool paintsNoBox(const Node &n)
 	{
-		if (n.computedStyle().has_bg || hasAnyBorder(n.computedStyle())) return false;
+		if (n.computedStyle().has_bg) return false;
+		return paintsNoBoxBesidesBackgroundColor(n);
+	}
+
+	// paintsNoBox, leaving the background colour out of it.
+	static bool paintsNoBoxBesidesBackgroundColor(const Node &n)
+	{
+		if (hasAnyBorder(n.computedStyle())) return false;
 #if GEA_EMBEDDED_RARE_STYLE_INLINE
 		const RareStyle &r = rstyle(n.computedStyle());
 		if (r.translate_present || r.transform_present || r.rotate_present || r.scale_present || r.filter_present ||
@@ -1212,6 +1231,25 @@ public:
 		return true;
 	}
 
+	// True when the box paints nothing, or nothing but a plain background colour.
+	// A background never moves anything in CSS, so it must not decide whether a
+	// <span> joins its paragraph's line boxes. TextRenderer::record paints that
+	// colour once per line the wrapped run lands on, which is what CSS paints for
+	// an inline box split across lines. A gradient, a rounded corner, a shadow or
+	// a transform has no per-line painting here yet, so it keeps the span a box.
+	static bool paintsOnlyLineBackground(const Node &n)
+	{
+		const ComputedStyle &s = n.computedStyle();
+		if (!s.has_bg) return paintsNoBox(n);
+		if (styleHasBackgroundImage(s)) return false;
+		for (int r = 0; r < 4; r++) {
+			if (s.border_radius[GEA_CSS_RADIUS_INDEX(r)] != 0) return false;
+			if (s.border_radius_percent[GEA_CSS_RADIUS_INDEX(r)] != kUnset) return false;
+		}
+		if (StyleValues::backgroundClip(s, rstyle(s).bg_image_layer_count - 1) == 3) return false;
+		return paintsNoBoxBesidesBackgroundColor(n);
+	}
+
 	// A <span> that only wraps text is TRANSPARENT to inline flow: CSS breaks lines
 	// inside it exactly as if its content sat directly in the paragraph, which is
 	// why `<p>… <span>score value</span> …</p>` may put "score" on one line and
@@ -1220,7 +1258,7 @@ public:
 	static int transparentInlineRun(const Node &wrapper)
 	{
 		if (wrapper.type != NodeType::View) return -1;
-		if (!paintsNoBox(wrapper)) return -1;
+		if (!paintsOnlyLineBackground(wrapper)) return -1;
 		if (boxInset(wrapper.computedStyle(), 0) || boxInset(wrapper.computedStyle(), 1) || boxInset(wrapper.computedStyle(), 2) ||
 		    boxInset(wrapper.computedStyle(), 3))
 			return -1;
@@ -2071,6 +2109,7 @@ private:
 			mainOffset += mainSize + mainMarginAfter + mainGap_;
 			// Flex items own their boxes; nothing here shares a line box.
 			childNode.render.inline_baseline = 0;
+			childNode.render.inline_fragmented = 0;
 		}
 	}
 

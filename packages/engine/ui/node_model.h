@@ -1680,6 +1680,11 @@ struct RenderState {
 	// glyphs reach, so runs of different words — or different fonts — on one line
 	// end up at different heights. A run that owns its line keeps the centring.
 	uint8_t inline_baseline : 1;
+	// This box's text run wraps across its paragraph's line boxes (a <span>
+	// transparent to inline flow, or the run inside it). Its box is the whole
+	// width of every line it touches, so a background is painted per line by
+	// TextRenderer::record instead of over that box.
+	uint8_t inline_fragmented : 1;
 	// Only one paint shortcut may own this scratch space. Mixed changes use
 	// the ordinary dirty-region replay. The recolor destination is bg_color.
 	union {

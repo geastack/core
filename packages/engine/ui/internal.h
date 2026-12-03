@@ -549,6 +549,12 @@ void rootScrollImageHoldTick();
 		static std::vector<int> collectChildren(int node, bool groupRoot = true, bool includePositioned = true);
 	};
 
+	// True when everything `node`'s box paints is a plain background colour: no
+	// border, radius, image, gradient, text clip, shadow or transform. Such a
+	// background can be painted per line fragment when the node's text wraps
+	// across its paragraph's lines (TextRenderer::record).
+	bool paintsOnlyBackgroundColor(const Node &node);
+
 	class ViewRenderer
 	{
 	public:
