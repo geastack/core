@@ -30,6 +30,28 @@ test('microphone capture and PCM playback report automatic AEC prerequisites', (
   assert.ok(analysis.features.includes('audio-playback'))
 })
 
+test('echoCancellation: false on every microphone request reports the AEC opt-out', (t) => {
+  const entry = app(t, { 'index.tsx': 'navigator.mediaDevices.getUserMedia({ audio: { sampleRate: 44100, channelCount: 1, echoCancellation: false } }); new AudioContext();' })
+  const { features } = analyzeSourceHostBindings(entry)
+  assert.ok(features.includes('audio-capture'))
+  assert.ok(features.includes('audio-capture-without-echo-cancellation'))
+  assert.ok(!features.includes('audio-capture-echo-cancellation'))
+})
+
+test('a microphone request that leaves echoCancellation on keeps AEC', (t) => {
+  for (const audio of ['true', '{ channelCount: 1 }', '{ echoCancellation: true }', '{ echoCancellation: wanted }']) {
+    const entry = app(t, { 'index.tsx': `navigator.mediaDevices.getUserMedia({ audio: ${audio} }); new PcmAudioStream(24000);` })
+    const { features } = analyzeSourceHostBindings(entry)
+    assert.ok(features.includes('audio-capture-echo-cancellation'), audio)
+    assert.ok(!features.includes('audio-capture-without-echo-cancellation'), audio)
+  }
+  const mixed = app(t, {
+    'index.tsx': "import './voice'\nnavigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false } }); new PcmAudioStream(24000);",
+    'voice.ts': 'navigator.mediaDevices.getUserMedia({ audio: true })',
+  })
+  assert.ok(analyzeSourceHostBindings(mixed).features.includes('audio-capture-echo-cancellation'))
+})
+
 test('video capture detects camera without enabling microphone capture', (t) => {
   const entry = app(t, { 'index.tsx': 'navigator.mediaDevices.getUserMedia({ audio: false, video: true }); new PcmAudioStream(24000);' })
   const analysis = analyzeSourceHostBindings(entry)
