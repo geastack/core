@@ -3,6 +3,7 @@
 #include "app.h"
 #include "events.h"
 #include "ui/tree_internal.h"
+#include "ui/tree_state.h"
 
 #include <cstdlib>
 #include <cstdio>
@@ -70,14 +71,14 @@ bool verifyVisibleRowBindings(int listNode, const char *phase)
 		const int itemNumber = std::atoi(label.c_str() + 1);
 		const int pixelTop = std::atoi(pixels.c_str());
 		const int expectedTop = (itemNumber - 1) * row.layout.height;
-		if (itemNumber <= 0 || pixelTop != expectedTop || row.style.pos_offsets[0] != expectedTop) {
+		if (itemNumber <= 0 || pixelTop != expectedTop || gea::embedded::ui::positionPxOffset<0>(row) != expectedTop) {
 			std::fprintf(stderr,
 			             "[test_gea_virtual_list_main] %s row %d binding mismatch: label=%s pixels=%s top=%d rowH=%d expectedTop=%d\n",
 			             phase,
 			             rowId,
 			             label.c_str(),
 			             pixels.c_str(),
-			             row.style.pos_offsets[0],
+			             gea::embedded::ui::positionPxOffset<0>(row),
 			             row.layout.height,
 			             expectedTop);
 			return false;
@@ -183,6 +184,36 @@ int main()
 		}
 	}
 	dispatchTouch(gea::framework::events::TouchPhase::Up, false, dragX, dragY - 6 * 83);
+
+	// Deep in the list the recycled rows sit far past 32767 px. Position offsets
+	// used to be int16 there, so a row placed at index * rowHeight wrapped to a
+	// negative top and vanished; jump well beyond that and beyond 65535 too.
+	const int rowH = tree.node(tree.node(mountedLists[0]).first_child).layout.height;
+	const int deepTargets[] = {32767 - 3, 40000, 70000, 700000};
+	int frameMs = 200;
+	for (const int target : deepTargets) {
+		dispatchTouch(gea::framework::events::TouchPhase::Down, true, dragX, dragY);
+		tree.setScrollTop(mountedLists[0], target);
+		for (int i = 0; i < 4; ++i) {
+			frameMs += 16;
+			gea::framework::app::Application::frame(frameMs);
+		}
+		dispatchTouch(gea::framework::events::TouchPhase::Up, false, dragX, dragY);
+		frameMs += 16;
+		gea::framework::app::Application::frame(frameMs);
+		const int scrollY = tree.node(mountedLists[0]).layout.scroll_y;
+		if (scrollY < target - rowH || scrollY > target + rowH) {
+			std::fprintf(stderr, "[test_gea_virtual_list_main] deep scroll to %d landed at %d\n", target, scrollY);
+			dumpTree("test_gea_virtual_list_main");
+			return 1;
+		}
+		char phase[32];
+		std::snprintf(phase, sizeof phase, "deep-%d", target);
+		if (!verifyVisibleRowBindings(mountedLists[0], phase)) {
+			dumpTree("test_gea_virtual_list_main");
+			return 1;
+		}
+	}
 
 	return 0;
 }

@@ -65,7 +65,7 @@ bool hasTransformState(const Node &node)
 template <int side>
 int resolvedPositionOffset(const Node &child, int basis)
 {
-	int offset = GEA_CSS_POSITION_PX(child.computedStyle(), side) != kUnset ? GEA_CSS_POSITION_PX(child.computedStyle(), side) : 0;
+	int offset = positionPxOffset<side>(child);
 	const int percent = GEA_CSS_POSITION_PERCENT(child.computedStyle(), side);
 	if (percent != kUnset) {
 		const int numerator = basis * percent;

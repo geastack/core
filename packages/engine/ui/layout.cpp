@@ -3737,7 +3737,7 @@ private:
 	template <int side>
 	int resolvedPositionOffsetWithBasis(const Node &node, int percentBasis) const
 	{
-		int offset = GEA_CSS_POSITION_PX(node.computedStyle(), side) != kUnset ? GEA_CSS_POSITION_PX(node.computedStyle(), side) : 0;
+		int offset = positionPxOffset<side>(node);
 		const int percent = GEA_CSS_POSITION_PERCENT(node.computedStyle(), side);
 		if (percent != kUnset) {
 			const int numerator = percentBasis * percent;
@@ -3797,7 +3797,7 @@ bool hasPositionOffsetValue(const Node &node)
 template <int side>
 int resolvedPositionOffsetForBasis(const Node &node, int percentBasis)
 {
-	int offset = GEA_CSS_POSITION_PX(node.computedStyle(), side) != kUnset ? GEA_CSS_POSITION_PX(node.computedStyle(), side) : 0;
+	int offset = positionPxOffset<side>(node);
 	const int percent = GEA_CSS_POSITION_PERCENT(node.computedStyle(), side);
 	if (percent != kUnset) {
 		const int numerator = percentBasis * percent;

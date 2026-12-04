@@ -1959,7 +1959,7 @@ void TextRenderer::layout(int id, int avail_w)
 	n->layout.height = measured.height;
 }
 
-bool TextRenderer::remeasureContentBox(int id, bool keepBoxWidth)
+bool TextRenderer::remeasureContentBox(int id, bool keepBoxWidth, int maxContentWidth)
 {
 	Node &n = Tree::instance().nodes()[id];
 	if (n.type != NodeType::Text) return false;
@@ -1979,6 +1979,10 @@ bool TextRenderer::remeasureContentBox(int id, bool keepBoxWidth)
 	if (keepBoxWidth) content_w = n.layout.width - boxInsets(n.computedStyle(), true);
 	else if (n.computedStyle().width != kUnset) content_w = contentSizeToBorderSize(n.computedStyle(), n.computedStyle().width, true) - boxInset(n.computedStyle(), 1) - boxInset(n.computedStyle(), 3);
 	else if ((n.computedStyle().width_percent != kUnset || n.computedStyle().width_expression >= 0) && n.layout.width > 0) content_w = n.layout.width - boxInset(n.computedStyle(), 1) - boxInset(n.computedStyle(), 3);
+	// maxContentWidth: the width the parent's line leaves this box (a shrinkable
+	// flex-row item, or a run in a block's inline line). Natural-width text wraps
+	// within it instead of hugging a string longer than the line.
+	if (maxContentWidth >= 0 && content_w > maxContentWidth) content_w = maxContentWidth;
 	if (content_w < 0) content_w = 0;
 	const TextLayoutMeasure measured = measureTextLayoutForNode(n, n.text.c_str(), content_w);
 	if (keepBoxWidth) {

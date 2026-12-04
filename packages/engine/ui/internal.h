@@ -638,7 +638,7 @@ void rootScrollImageHoldTick();
 		// Returns true when the box changed. Anchoring is left to the caller.
 		// keepBoxWidth re-wraps within the current layout.width (a cross-
 		// stretched block's box) and only updates the height.
-		static bool remeasureContentBox(int id, bool keepBoxWidth = false);
+		static bool remeasureContentBox(int id, bool keepBoxWidth = false, int maxContentWidth = -1);
 		// Flex layout resized this text item's main (inline) size: re-wrap the
 		// run within the new layout.width and update layout.height. Returns the
 		// widest wrapped line's border-box width — larger than layout.width only
