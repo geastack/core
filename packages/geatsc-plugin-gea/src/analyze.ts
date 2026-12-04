@@ -198,6 +198,16 @@ function addBindingsForHostGlobals(text: string, bindings: Set<string>): void {
 
 function addMediaCapabilities(file: string, text: string, bindings: Set<string>, features: Set<string>): void {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
+  // getUserMedia defaults echoCancellation to true, so only a literal
+  // `echoCancellation: false` on every microphone request opts the app out
+  // of the automatic AEC pipeline (and its 16 kHz device clock).
+  let captures = 0
+  let capturesWithoutEcho = 0
+  const disablesEchoCancellation = (property: ts.ObjectLiteralElementLike | undefined): boolean => {
+    if (!property || !ts.isPropertyAssignment(property) || !ts.isObjectLiteralExpression(property.initializer)) return false
+    const echo = property.initializer.properties.find(member => member.name && member.name.getText(source).replace(/['"]/g, '') === 'echoCancellation')
+    return Boolean(echo && ts.isPropertyAssignment(echo) && echo.initializer.kind === ts.SyntaxKind.FalseKeyword)
+  }
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node) && node.expression.getText(source) === 'navigator.mediaDevices.getUserMedia') {
       const constraints = node.arguments[0]
@@ -209,7 +219,11 @@ function addMediaCapabilities(file: string, text: string, bindings: Set<string>,
           (property && (!ts.isPropertyAssignment(property) || property.initializer.kind !== ts.SyntaxKind.FalseKeyword))
         if (requested) {
           if (kind === 'video') bindings.add('camera')
-          else features.add('audio-capture')
+          else {
+            features.add('audio-capture')
+            captures++
+            if (disablesEchoCancellation(property)) capturesWithoutEcho++
+          }
         }
       }
     }
@@ -219,6 +233,8 @@ function addMediaCapabilities(file: string, text: string, bindings: Set<string>,
     ts.forEachChild(node, visit)
   }
   visit(source)
+  if (captures > 0 && captures === capturesWithoutEcho) features.add('audio-capture-without-echo-cancellation')
+  else if (captures > 0) features.add('audio-capture-echo-cancellation')
 }
 
 // Only a quoted `https://` counts: a bare one is almost always a comment
