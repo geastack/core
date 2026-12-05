@@ -12,6 +12,6 @@ assert.match(entry, /gea_cycle_collection_defer_end\(\) GEA_PROGRAM_HOOK;/)
 assert.match(entry, /gea_embedded_assets_prepare\(\) GEA_PROGRAM_HOOK;/)
 
 const initBody = entry.slice(entry.indexOf('void Application::init'), entry.indexOf('namespace {', entry.indexOf('void Application::init')))
-const frameBody = entry.slice(entry.indexOf('void Application::frame'), entry.indexOf('void Application::toggleSettings'))
+const frameBody = entry.slice(entry.indexOf('void Application::frame'), entry.indexOf('}  // namespace gea::framework::app', entry.indexOf('void Application::frame')))
 assert.match(initBody, /FrameCycleCollectionDeferral deferCycleCollection;/)
 assert.match(frameBody, /FrameCycleCollectionDeferral deferCycleCollection;/)

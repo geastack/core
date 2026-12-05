@@ -375,10 +375,9 @@ declare const __gea_Memory: {
 }
 declare const __gea_Input: {
   // Reads-and-clears the one-shot back-button-pressed flag. Set by the
-  // platform launcher-button task (BOOT short press on ESP32) and by any
-  // application's `_settings_toggle()` stub when a `SettingsToggle` event
-  // is dispatched. Apps that own UI overlays (Settings panel) poll this in
-  // their rAF loop and dismiss the overlay if visible.
+  // platform launcher-button task (BOOT short press on ESP32). Apps that own
+  // UI overlays (Settings panel) poll this in their rAF loop and dismiss the
+  // overlay if visible.
   consumeBackButton(): boolean
 }
 declare const __gea_Buttons: {

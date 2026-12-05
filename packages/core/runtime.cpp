@@ -308,11 +308,6 @@ void dispatch_event(const events::Event &event, const RuntimeOptions &options)
 
 	case events::EventType::Timeout:
 		break;
-
-	case events::EventType::SettingsToggle:
-		// Only wakes the loop: a system shell that queued it acts on it in
-		// its between-frames hook (runtime.h).
-		break;
 	}
 }
 

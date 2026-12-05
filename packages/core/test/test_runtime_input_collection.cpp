@@ -142,7 +142,7 @@ struct Application {
 };
 } // namespace app
 namespace events {
-enum class EventType { Touch, Frame, Timeout, SettingsToggle };
+enum class EventType { Touch, Frame, Timeout };
 enum class TouchPhase { Down, Move, Up };
 enum class PointerEventType { KeyDown, KeyUp };
 struct Event {
@@ -442,8 +442,7 @@ void testUiPause() {
   };
   post(events::EventType::Touch, events::TouchPhase::Move);
   post(events::EventType::Frame);
-  post(events::EventType::SettingsToggle);
-  waitFor([&] { return received >= discarded + 3; });
+  waitFor([&] { return received >= discarded + 2; });
   assert(callbackCount == firstCallback && frames == firstFrame);
   assert(framePending &&
          "discarding a Frame leaves the scheduler's coalescing flag set");

@@ -445,6 +445,4 @@ void Application::frame(int timestampMs)
 #endif
 }
 
-void Application::toggleSettings() {}
-
 }  // namespace gea::framework::app

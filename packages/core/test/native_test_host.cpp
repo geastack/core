@@ -662,7 +662,6 @@ void Application::frame(int timestampMs)
 	generated::drainMicrotasks();
 	gea::embedded::ui::Document::instance().refreshMountedIfDirty();
 }
-void Application::toggleSettings() {}
 }  // namespace gea::framework::app
 
 namespace gea::framework::audio {

@@ -3,8 +3,7 @@
 namespace gea::framework::input {
 
 // Sets a one-shot "back button pressed" flag. Called from the platform
-// launcher-button task (BOOT short press on ESP32) and from the per-app
-// application's `_settings_toggle()` entry stub.
+// launcher-button task (BOOT short press on ESP32).
 void pressBackButton();
 
 // Reads and clears the flag. Returns true if there was a pending press.

@@ -480,9 +480,7 @@ public:
   // Reads and clears the one-shot back-button-pressed flag. Polled by the
   // launcher's rAF loop; when true and Settings is visible, the launcher
   // closes Settings. Set from the platform's launcher-button task (BOOT
-  // short press on ESP32) and from an application's `_settings_toggle()`
-  // entry stub (fired by `Application::toggleSettings()` for `SettingsToggle`
-  // events a system shell posts, host/system.h).
+  // short press on ESP32).
   static bool consumeBackButton();
 };
 
