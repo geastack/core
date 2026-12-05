@@ -2,8 +2,9 @@
 // CoreBluetooth backend for the generic GATT central (navigator.bluetooth.central,
 // BluetoothCentralDriver in ble.h) on macOS and iOS. Everything runs on the main
 // queue, where the Gea frame loop polls it: CoreBluetooth's delegate callbacks
-// fill the scan list, the link state and the per-characteristic notification
-// queues, and the app drains them each frame.
+// fill the scan list, the link states and the per-characteristic notification
+// queues, and the app drains them each frame. Each link slot (select()) holds its
+// own peripheral, so an app can stay connected to several at once.
 //
 // The CBCentralManager is created on first use, so only apps that touch the
 // central ask for Bluetooth access. Such apps need NSBluetoothAlwaysUsageDescription
@@ -13,12 +14,20 @@
 #import <CoreBluetooth/CoreBluetooth.h>
 #import <Foundation/Foundation.h>
 
+#include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "ble.h"
+
+// GEA_BLE_TRACE=1 prints characteristics, writes and notifications to stderr.
+static bool bleTrace() {
+  static const bool on = std::getenv("GEA_BLE_TRACE") != nullptr;
+  return on;
+}
 
 __asm__(".linker_option \"-framework\", \"CoreBluetooth\"");
 
@@ -61,6 +70,21 @@ NSArray<CBUUID *> *uuidsOf(const char *csv) {
   return uuids;
 }
 
+// One slot's connection (BLE.central.select picks the slot): its peripheral, what was
+// discovered on it and the notifications waiting to be read. A peripheral is in at most one slot.
+struct Link {
+  CBPeripheral *peripheral = nil;
+  NSArray<CBUUID *> *services = nil;
+  std::size_t pendingServices = 0;
+  std::string state = "idle";
+  std::string error;
+  std::map<std::string, CBCharacteristic *> characteristics;
+  std::map<std::string, std::vector<std::uint8_t>> received;
+  std::set<std::string> subscribed;
+  /** Characteristics a write with response has gone through on, this connection. */
+  std::set<std::string> acknowledged;
+};
+
 }  // namespace
 
 @interface GeaBluetoothCentral : NSObject <CBCentralManagerDelegate, CBPeripheralDelegate>
@@ -75,22 +99,15 @@ NSArray<CBUUID *> *uuidsOf(const char *csv) {
   NSArray<CBUUID *> *_scanServices;
   bool _wantsScan;
 
-  CBPeripheral *_peripheral;
-  NSArray<CBUUID *> *_linkServices;
-  std::size_t _pendingServices;
-  std::string _link;
-  std::string _linkError;
-  std::map<std::string, CBCharacteristic *> _characteristics;
-  std::map<std::string, std::vector<std::uint8_t>> _received;
-  std::set<std::string> _subscribed;
+  /** Every slot ever selected; entries are never erased, so pointers to them stay good. */
+  std::map<std::string, Link> _links;
+  std::string _slot;
 }
 
 - (instancetype)init {
   if ((self = [super init])) {
     _peripherals = [NSMutableDictionary dictionary];
     _wantsScan = false;
-    _pendingServices = 0;
-    _link = "idle";
     _manager = [[CBCentralManager alloc] initWithDelegate:self queue:dispatch_get_main_queue()];
   }
   return self;
@@ -105,6 +122,21 @@ NSArray<CBUUID *> *uuidsOf(const char *csv) {
     case CBManagerStateResetting: return "resetting";
     default: return "unknown";
   }
+}
+
+- (void)select:(const char *)slot {
+  _slot = slot ? slot : "";
+}
+
+- (Link &)current {
+  return _links[_slot];
+}
+
+- (Link *)linkOf:(CBPeripheral *)peripheral {
+  if (!peripheral) return nullptr;
+  for (auto &entry : _links)
+    if (entry.second.peripheral == peripheral) return &entry.second;
+  return nullptr;
 }
 
 - (void)resumeScan {
@@ -129,12 +161,30 @@ NSArray<CBUUID *> *uuidsOf(const char *csv) {
   _scanIndex.clear();
 }
 
+// Ends a link: the connection is cancelled (a no-op once it is gone) and the slot reads
+// "closed" with the reason. Undrained notifications stay readable.
+- (void)close:(Link &)link reason:(NSString *)reason {
+  CBPeripheral *peripheral = link.peripheral;
+  link.peripheral = nil;
+  if (peripheral) {
+    peripheral.delegate = nil;
+    [_manager cancelPeripheralConnection:peripheral];
+  }
+  link.characteristics.clear();
+  link.subscribed.clear();
+  link.acknowledged.clear();
+  link.pendingServices = 0;
+  link.state = "closed";
+  link.error = utf8(reason ?: @"disconnected");
+}
+
 - (void)centralManagerDidUpdateState:(CBCentralManager *)central {
   if (central.state == CBManagerStatePoweredOn) {
     [self resumeScan];
-  } else if (_peripheral) {
-    [self closed:@"bluetooth is off"];
+    return;
   }
+  for (auto &entry : _links)
+    if (entry.second.peripheral) [self close:entry.second reason:@"bluetooth is off"];
 }
 
 - (void)centralManager:(CBCentralManager *)central
@@ -171,15 +221,10 @@ NSArray<CBUUID *> *uuidsOf(const char *csv) {
 }
 
 - (void)connect:(const char *)identifier services:(const char *)servicesCsv {
-  if (_peripheral) {
-    _peripheral.delegate = nil;
-    [_manager cancelPeripheralConnection:_peripheral];
-    _peripheral = nil;
-  }
-  _characteristics.clear();
-  _received.clear();
-  _subscribed.clear();
-  _linkError.clear();
+  Link &link = [self current];
+  if (link.peripheral) [self close:link reason:@"replaced"];
+  link.received.clear();
+  link.error.clear();
 
   NSString *key = nsString(identifier);
   CBPeripheral *peripheral = _peripherals[key];
@@ -188,68 +233,61 @@ NSArray<CBUUID *> *uuidsOf(const char *csv) {
     peripheral = uuid ? [_manager retrievePeripheralsWithIdentifiers:@[ uuid ]].firstObject : nil;
   }
   if (!peripheral) {
-    _link = "closed";
-    _linkError = "unknown peripheral";
+    link.state = "closed";
+    link.error = "unknown peripheral";
     return;
   }
-  _peripheral = peripheral;
-  _linkServices = uuidsOf(servicesCsv);
-  _link = "connecting";
+  // A peripheral lives in one slot: connecting it here takes it from wherever it was.
+  if (Link *other = [self linkOf:peripheral]) [self close:*other reason:@"connected in another slot"];
+  link.peripheral = peripheral;
+  link.services = uuidsOf(servicesCsv);
+  link.state = "connecting";
   peripheral.delegate = self;
   [_manager connectPeripheral:peripheral options:nil];
 }
 
-- (void)closed:(NSString *)reason {
-  _peripheral.delegate = nil;
-  _peripheral = nil;
-  _characteristics.clear();
-  _subscribed.clear();
-  _link = "closed";
-  _linkError = utf8(reason ?: @"disconnected");
-}
-
 - (void)disconnect {
-  if (_peripheral) [_manager cancelPeripheralConnection:_peripheral];
-  if (_peripheral || _link != "idle") [self closed:@"disconnected"];
+  Link &link = [self current];
+  if (link.peripheral || link.state != "idle") [self close:link reason:@"disconnected"];
 }
 
 - (void)centralManager:(CBCentralManager *)central didConnectPeripheral:(CBPeripheral *)peripheral {
-  if (peripheral != _peripheral) return;
-  _link = "discovering";
-  [peripheral discoverServices:_linkServices.count ? _linkServices : nil];
+  Link *link = [self linkOf:peripheral];
+  if (!link) return;
+  link->state = "discovering";
+  [peripheral discoverServices:link->services.count ? link->services : nil];
 }
 
 - (void)centralManager:(CBCentralManager *)central
     didFailToConnectPeripheral:(CBPeripheral *)peripheral
                          error:(NSError *)error {
-  if (peripheral == _peripheral) [self closed:error.localizedDescription ?: @"connection failed"];
+  if (Link *link = [self linkOf:peripheral]) [self close:*link reason:error.localizedDescription ?: @"connection failed"];
 }
 
 - (void)centralManager:(CBCentralManager *)central
     didDisconnectPeripheral:(CBPeripheral *)peripheral
                       error:(NSError *)error {
-  if (peripheral == _peripheral) [self closed:error.localizedDescription ?: @"disconnected"];
+  if (Link *link = [self linkOf:peripheral]) [self close:*link reason:error.localizedDescription ?: @"disconnected"];
 }
 
 - (void)peripheral:(CBPeripheral *)peripheral didDiscoverServices:(NSError *)error {
-  if (peripheral != _peripheral) return;
+  Link *link = [self linkOf:peripheral];
+  if (!link) return;
   if (error) {
-    [_manager cancelPeripheralConnection:peripheral];
-    [self closed:error.localizedDescription];
+    [self close:*link reason:error.localizedDescription];
     return;
   }
-  for (CBUUID *wanted in _linkServices) {
+  for (CBUUID *wanted in link->services) {
     BOOL present = NO;
     for (CBService *service in peripheral.services) present = present || [service.UUID isEqual:wanted];
     if (!present) {
-      [_manager cancelPeripheralConnection:peripheral];
-      [self closed:[@"service not found: " stringByAppendingString:wanted.UUIDString]];
+      [self close:*link reason:[@"service not found: " stringByAppendingString:wanted.UUIDString]];
       return;
     }
   }
-  _pendingServices = peripheral.services.count;
-  if (_pendingServices == 0) {
-    _link = "ready";
+  link->pendingServices = peripheral.services.count;
+  if (link->pendingServices == 0) {
+    link->state = "ready";
     return;
   }
   for (CBService *service in peripheral.services) [peripheral discoverCharacteristics:nil forService:service];
@@ -258,49 +296,85 @@ NSArray<CBUUID *> *uuidsOf(const char *csv) {
 - (void)peripheral:(CBPeripheral *)peripheral
     didDiscoverCharacteristicsForService:(CBService *)service
                                    error:(NSError *)error {
-  if (peripheral != _peripheral) return;
+  Link *link = [self linkOf:peripheral];
+  if (!link) return;
   for (CBCharacteristic *characteristic in service.characteristics) {
-    _characteristics[slotKey(service.UUID, characteristic.UUID)] = characteristic;
+    link->characteristics[slotKey(service.UUID, characteristic.UUID)] = characteristic;
+    if (bleTrace())
+      fprintf(stderr, "[ble] %s / %s properties 0x%lx\n", service.UUID.UUIDString.UTF8String,
+              characteristic.UUID.UUIDString.UTF8String, (unsigned long)characteristic.properties);
   }
-  if (_pendingServices > 0 && --_pendingServices == 0) _link = "ready";
+  if (link->pendingServices > 0 && --link->pendingServices == 0) link->state = "ready";
 }
 
 - (CBCharacteristic *)characteristic:(const char *)service of:(const char *)characteristic {
   CBUUID *serviceID = uuidOf(service);
   CBUUID *characteristicID = uuidOf(characteristic);
   if (!serviceID || !characteristicID) return nil;
-  auto found = _characteristics.find(slotKey(serviceID, characteristicID));
-  return found == _characteristics.end() ? nil : found->second;
+  Link &link = [self current];
+  auto found = link.characteristics.find(slotKey(serviceID, characteristicID));
+  return found == link.characteristics.end() ? nil : found->second;
 }
 
 - (void)subscribe:(const char *)service characteristic:(const char *)characteristic {
   CBCharacteristic *target = [self characteristic:service of:characteristic];
-  if (target && _peripheral) [_peripheral setNotifyValue:YES forCharacteristic:target];
+  Link &link = [self current];
+  if (target && link.peripheral) [link.peripheral setNotifyValue:YES forCharacteristic:target];
 }
 
 - (bool)subscribed:(const char *)service characteristic:(const char *)characteristic {
   CBCharacteristic *target = [self characteristic:service of:characteristic];
-  return target && _subscribed.count(slotKey(target.service.UUID, target.UUID)) > 0;
+  return target && [self current].subscribed.count(slotKey(target.service.UUID, target.UUID)) > 0;
 }
 
 - (void)peripheral:(CBPeripheral *)peripheral
     didUpdateNotificationStateForCharacteristic:(CBCharacteristic *)characteristic
                                           error:(NSError *)error {
-  if (peripheral != _peripheral) return;
+  Link *link = [self linkOf:peripheral];
+  if (!link) return;
   const std::string key = slotKey(characteristic.service.UUID, characteristic.UUID);
   if (error || !characteristic.isNotifying) {
-    _subscribed.erase(key);
-    if (error) _linkError = utf8(error.localizedDescription);
+    if (error)
+      fprintf(stderr, "[ble] notify on %s failed: %s\n", characteristic.UUID.UUIDString.UTF8String,
+              error.localizedDescription.UTF8String);
+    link->subscribed.erase(key);
+    if (error) link->error = utf8(error.localizedDescription);
     return;
   }
-  _subscribed.insert(key);
+  link->subscribed.insert(key);
+}
+
+// A write the peripheral refused (for example one that needs pairing first) only shows up here.
+- (void)peripheral:(CBPeripheral *)peripheral
+    didWriteValueForCharacteristic:(CBCharacteristic *)characteristic
+                             error:(NSError *)error {
+  if (bleTrace() && !error) fprintf(stderr, "[ble] write to %s acknowledged\n", characteristic.UUID.UUIDString.UTF8String);
+  Link *link = [self linkOf:peripheral];
+  if (!link) return;
+  if (!error) {
+    link->acknowledged.insert(slotKey(characteristic.service.UUID, characteristic.UUID));
+    return;
+  }
+  fprintf(stderr, "[ble] write to %s failed: %s\n", characteristic.UUID.UUIDString.UTF8String,
+          error.localizedDescription.UTF8String);
+  // Refused for want of pairing: the system asked to pair once on this connection and the
+  // peripheral said no, and it never asks again on the same one. Close the link, so the app
+  // sees "not paired" instead of a ready link that drops every write, and its next connect
+  // makes the system ask again (once the peripheral is in pairing mode, the prompt shows).
+  if ([error.domain isEqualToString:CBATTErrorDomain] &&
+      (error.code == CBATTErrorInsufficientAuthentication || error.code == CBATTErrorInsufficientEncryption))
+    [self close:*link reason:@"not paired"];
 }
 
 - (void)peripheral:(CBPeripheral *)peripheral
     didUpdateValueForCharacteristic:(CBCharacteristic *)characteristic
                               error:(NSError *)error {
-  if (peripheral != _peripheral || error || !characteristic.value.length) return;
-  auto &queue = _received[slotKey(characteristic.service.UUID, characteristic.UUID)];
+  if (bleTrace())
+    fprintf(stderr, "[ble] notify %s %lu bytes%s\n", characteristic.UUID.UUIDString.UTF8String,
+            (unsigned long)characteristic.value.length, error ? " (error)" : "");
+  Link *link = [self linkOf:peripheral];
+  if (!link || error || !characteristic.value.length) return;
+  auto &queue = link->received[slotKey(characteristic.service.UUID, characteristic.UUID)];
   const auto *bytes = static_cast<const std::uint8_t *>(characteristic.value.bytes);
   // Bounded: an app that never drains a chatty characteristic loses the oldest bytes.
   constexpr std::size_t limit = 4 * 1024 * 1024;
@@ -313,14 +387,32 @@ NSArray<CBUUID *> *uuidsOf(const char *csv) {
              bytes:(const std::uint8_t *)bytes
             length:(int)length {
   CBCharacteristic *target = [self characteristic:service of:characteristic];
-  if (!target || _link != "ready" || length < 0) return false;
-  const BOOL quiet = (target.properties & CBCharacteristicPropertyWriteWithoutResponse) != 0;
+  Link &link = [self current];
+  CBPeripheral *peripheral = link.peripheral;
+  if (!target || !peripheral || link.state != "ready" || length < 0) return false;
+  BOOL quiet = (target.properties & CBCharacteristicPropertyWriteWithoutResponse) != 0;
+  // A message too long for one write without response would arrive cut in pieces, and a peripheral
+  // that reads each write as one message (the Limitless Pendant) drops them. A write with response
+  // carries it whole, so it is used whenever the characteristic takes one.
+  if (quiet && (target.properties & CBCharacteristicPropertyWrite) != 0 &&
+      static_cast<NSUInteger>(length) > [peripheral maximumWriteValueLengthForType:CBCharacteristicWriteWithoutResponse])
+    quiet = NO;
+  // A write without response that the peripheral refuses (it wants pairing first, like the Limitless
+  // Pendant) is dropped without a word, and nothing starts the pairing. So until a write with response
+  // has gone through on this characteristic, writes ask for one: a refusal for want of encryption makes
+  // macOS pair, and once one is acknowledged the link is good for writes without response.
+  if (quiet && (target.properties & CBCharacteristicPropertyWrite) != 0 &&
+      !link.acknowledged.count(slotKey(target.service.UUID, target.UUID)))
+    quiet = NO;
   const CBCharacteristicWriteType type = quiet ? CBCharacteristicWriteWithoutResponse : CBCharacteristicWriteWithResponse;
-  const NSUInteger chunk = MAX((NSUInteger)20, [_peripheral maximumWriteValueLengthForType:type]);
+  const NSUInteger chunk = MAX((NSUInteger)20, [peripheral maximumWriteValueLengthForType:type]);
+  if (bleTrace())
+    fprintf(stderr, "[ble] write %s %d bytes %s, chunk %lu\n", target.UUID.UUIDString.UTF8String, length,
+            quiet ? "without response" : "with response", (unsigned long)chunk);
   const NSUInteger total = static_cast<NSUInteger>(length);
   for (NSUInteger offset = 0; offset < total; offset += chunk) {
     NSData *part = [NSData dataWithBytes:bytes + offset length:MIN(chunk, total - offset)];
-    [_peripheral writeValue:part forCharacteristic:target type:type];
+    [peripheral writeValue:part forCharacteristic:target type:type];
   }
   return true;
 }
@@ -329,8 +421,9 @@ NSArray<CBUUID *> *uuidsOf(const char *csv) {
   CBUUID *serviceID = uuidOf(service);
   CBUUID *characteristicID = uuidOf(characteristic);
   if (!serviceID || !characteristicID) return {};
-  auto found = _received.find(slotKey(serviceID, characteristicID));
-  if (found == _received.end()) return {};
+  Link &link = [self current];
+  auto found = link.received.find(slotKey(serviceID, characteristicID));
+  if (found == link.received.end()) return {};
   std::vector<std::uint8_t> bytes = std::move(found->second);
   found->second.clear();
   return bytes;
@@ -338,7 +431,8 @@ NSArray<CBUUID *> *uuidsOf(const char *csv) {
 
 - (void)requestRead:(const char *)service characteristic:(const char *)characteristic {
   CBCharacteristic *target = [self characteristic:service of:characteristic];
-  if (target && _peripheral) [_peripheral readValueForCharacteristic:target];
+  Link &link = [self current];
+  if (target && link.peripheral) [link.peripheral readValueForCharacteristic:target];
 }
 
 @end
@@ -365,9 +459,10 @@ class AppleBluetoothCentralDriver final : public BluetoothCentralDriver {
   void clearScan() override {
     if (instance_) [instance_ clearScan];
   }
+  void select(const char *slot) override { [central() select:slot]; }
   void connect(const char *id, const char *servicesCsv) override { [central() connect:id services:servicesCsv]; }
-  const char *link() override { return instance_ ? instance_->_link.c_str() : "idle"; }
-  const char *linkError() override { return instance_ ? instance_->_linkError.c_str() : ""; }
+  const char *link() override { return instance_ ? [instance_ current].state.c_str() : "idle"; }
+  const char *linkError() override { return instance_ ? [instance_ current].error.c_str() : ""; }
   void subscribe(const char *service, const char *characteristic) override {
     if (instance_) [instance_ subscribe:service characteristic:characteristic];
   }

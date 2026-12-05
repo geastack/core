@@ -80,6 +80,8 @@ public:
 	static AudioContext sharedContext();
 	static int volume();
 	static void setVolume(int volume_percent);
+	// True on a board with a speaker path (volume() means something).
+	static bool hasOutput();
 	static bool playFile(const std::string &path);
 	// File playback with a position. One file plays at a time: playFile and
 	// playFileFrom replace whatever file was playing. playFileFrom starts
@@ -120,6 +122,8 @@ public:
 	static bool flush();
 	static int volume();
 	static void setVolume(int volume_percent);
+	// False from a board's audio_absent/stub driver; true otherwise.
+	static bool present();
 	static double outputLatency(int sample_rate);
 };
 #endif

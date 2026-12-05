@@ -167,6 +167,7 @@ declare const navigator: {
       scanServicesAt(index: number): string
       scanManufacturerDataAt(index: number): Uint8Array
       clearScan(): void
+      select(slot: string): void
       connect(id: string, services: string): void
       link(): string
       linkError(): string
@@ -374,10 +375,9 @@ declare const __gea_Memory: {
 }
 declare const __gea_Input: {
   // Reads-and-clears the one-shot back-button-pressed flag. Set by the
-  // platform launcher-button task (BOOT short press on ESP32) and by any
-  // application's `_settings_toggle()` stub when a `SettingsToggle` event
-  // is dispatched. Apps that own UI overlays (Settings panel) poll this in
-  // their rAF loop and dismiss the overlay if visible.
+  // platform launcher-button task (BOOT short press on ESP32). Apps that own
+  // UI overlays (Settings panel) poll this in their rAF loop and dismiss the
+  // overlay if visible.
   consumeBackButton(): boolean
 }
 declare const __gea_Buttons: {
@@ -792,6 +792,9 @@ export const BLE: typeof navigator.bluetooth = {
     },
     connect(id: string, services: string): void {
       navigator.bluetooth.central.connect(id, services)
+    },
+    select(slot: string): void {
+      navigator.bluetooth.central.select(slot)
     },
     link(): string {
       return navigator.bluetooth.central.link()

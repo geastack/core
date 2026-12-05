@@ -84,7 +84,10 @@ public:
 	void setPressValue(int node, int pressValue);
 	int pressValue(int node) const;
 	gea::framework::events::EventListenerId setEventListener(int node, const char *type, gea::framework::events::EventListener listener);
+	gea::framework::events::EventListenerId setOwnedEventListener(
+	    int node, const char *type, gea::framework::events::EventListener listener, const void *identity, bool capture, bool once);
 	bool removeEventListener(int node, const char *type, gea::framework::events::EventListenerId listenerId);
+	bool removeOwnedEventListener(int node, const char *type, const void *identity, bool capture);
 	bool hasEventListener(int node) const;
 	// A delegated JSX handler of `type` was registered for `node` (see
 	// gea_ui_note_delegated_listener).

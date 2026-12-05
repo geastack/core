@@ -9,6 +9,7 @@
 #include "svg_element.h"
 #include <stdexcept>
 #include <cstring>
+#include <optional>
 
 #include <algorithm>
 #include <cmath>
@@ -75,29 +76,32 @@ int g_listenerTypeCounts[kEventTypeCount] = {};
 EventListenerId g_nextEventListenerId = 1;
 #endif
 
+struct NativeListenerName {
+	const char *name;
+	int nodeSlot;
+	bool document;
+};
+// Pointer aliases share the corresponding touch slot. Dispatch still
+// projects the subscriber's requested spelling inside its callback.
+constexpr NativeListenerName kNativeListenerNames[] = {
+#define GEA_DOM_NODE_EVENT(name, slot) {#name, slot, true},
+#define GEA_DOM_DOCUMENT_EVENT(name) {#name, -1, true},
+#define GEA_DOM_WINDOW_EVENT(name) {#name, -1, false},
+#include "dom_event_catalog.def"
+#undef GEA_DOM_NODE_EVENT
+#undef GEA_DOM_DOCUMENT_EVENT
+#undef GEA_DOM_WINDOW_EVENT
+};
+const NativeListenerName *nativeListenerName(const char *type)
+{
+	for (const auto &event : kNativeListenerNames)
+		if (sameName(type, event.name)) return &event;
+	return nullptr;
+}
 int eventTypeIndex(const char *type)
 {
-	if (sameName(type, "click")) return 0;
-	// Pointer events are the cross-platform input API (the web build binds the
-	// same onPointerDown/Move/Up handlers, where the browser raises them for both
-	// mouse and touch). On device the controller only synthesizes touch*, so a
-	// pointer* listener shares its touch* sibling's slot and is fired by the same
-	// touch dispatch — otherwise addEventListener() would drop it as an unknown
-	// type and the handler would never run (maps' pan/zoom did exactly that).
-	if (sameName(type, "touchstart") || sameName(type, "pointerdown")) return 1;
-	if (sameName(type, "touchmove") || sameName(type, "pointermove")) return 2;
-	if (sameName(type, "touchend") || sameName(type, "pointerup")) return 3;
-	if (sameName(type, "input")) return 4;
-	if (sameName(type, "change")) return 9;
- if (sameName(type,"focusin")) return 10;
- if (sameName(type,"focusout")) return 11;
-	if (sameName(type, "wheel")) return 12;
-	if (sameName(type, "close")) return 13;
-	if (sameName(type, "keydown")) return 5;
-	if (sameName(type, "scroll")) return 6;
-	if (sameName(type, "keyup")) return 7;
-	if (sameName(type, "pointercancel") || sameName(type, "touchcancel")) return 8;
-	return -1;
+	const auto *event = nativeListenerName(type);
+	return event ? event->nodeSlot : -1;
 }
 
 }  // namespace
@@ -157,9 +161,6 @@ bool staleListenerRealm() { return g_activeListenerRealm != 0 && g_activeListene
 std::vector<WindowListenerEntry> g_documentListeners;
 std::uint64_t g_nextDocumentListenerId = 1;
 bool g_resettingDocumentListeners = false;
-bool supportedDocumentType(const char *type) {
- return eventTypeIndex(type) >= 0 || sameName(type, "rotary");
-}
 std::vector<WindowListenerEntry> g_windowListeners;
 std::uint64_t g_nextWindowListenerId = 1;
 bool g_resettingWindowListeners = false;
@@ -178,7 +179,7 @@ std::vector<gea::framework::events::EventTarget> captureEventPath(Tree &tree, in
  return path;
 }
 bool supportedWindowType(const char *type) {
- return eventTypeIndex(type) >= 0 || sameName(type, "rotary") || sameName(type, "blur") || sameName(type, "resize");
+ return nativeListenerName(type) != nullptr;
 }
 }
 
@@ -253,10 +254,15 @@ bool dispatchWindowEvent(gea::framework::events::PointerEvent &event, bool captu
  return dispatched;
 }
 
+bool documentEventTypeIsSupported(const char *type) {
+ const auto *event = nativeListenerName(type);
+ return event && event->document;
+}
+
 bool addDocumentEventListener(const char *type, const void *identity,
                            gea::framework::events::EventListener listener,
                            bool capture, bool once) {
- if (g_nativeEventRealmRetired || g_resettingDocumentListeners || staleListenerRealm() || !supportedDocumentType(type) || !identity || !listener) return false;
+ if (g_nativeEventRealmRetired || g_resettingDocumentListeners || staleListenerRealm() || !documentEventTypeIsSupported(type) || !identity || !listener) return false;
  const std::string key(type);
  for (const auto &entry : g_documentListeners)
   if (entry.type == key && entry.identity == identity && entry.capture == capture) return true;
@@ -681,7 +687,13 @@ void NodeEventListeners::clear()
 
 EventListenerId Tree::setEventListener(int node, const char *type, gea::framework::events::EventListener listener)
 {
- if (g_nativeEventRealmRetired) return kInvalidEventListenerId;
+	return setOwnedEventListener(node, type, std::move(listener), nullptr, false, false);
+}
+
+EventListenerId Tree::setOwnedEventListener(
+    int node, const char *type, gea::framework::events::EventListener listener, const void *identity, bool capture, bool once)
+{
+	if (g_nativeEventRealmRetired || (identity && staleListenerRealm())) return kInvalidEventListenerId;
 #if GEA_UI_NODE_LISTENERS
 	auto &state = treeState();
 	if (node < 0 || node >= state.nodeCount) return kInvalidEventListenerId;
@@ -691,6 +703,12 @@ EventListenerId Tree::setEventListener(int node, const char *type, gea::framewor
 	if (eventTypeIndex(type) < 0) return kInvalidEventListenerId;
 	auto &list = ensureRareData(node).listeners;
 	const int typeIndex = eventTypeIndex(type);
+	if (identity) {
+		for (const auto &entry : list.entries) {
+			if (entry.type == typeIndex && entry.subscribedType == type && entry.identity == identity && entry.capture == capture)
+				return entry.id;
+		}
+	}
 	if (!list.hasType(typeIndex)) {
 		++g_listenerTypeCounts[typeIndex];
 		list.types |= 1u << typeIndex;
@@ -699,12 +717,27 @@ EventListenerId Tree::setEventListener(int node, const char *type, gea::framewor
 	if (id == kInvalidEventListenerId) id = g_nextEventListenerId++;
 	list.entries.push_back(NodeEventListenerEntry{
 		id, static_cast<std::uint8_t>(typeIndex), std::string(type),
-		std::make_shared<gea::framework::events::EventListener>(std::move(listener))});
+		std::make_shared<gea::framework::events::EventListener>(std::move(listener)),
+		identity, capture, once});
 	return id;
 #else
 	if (node >= 0 && node < treeState().nodeCount && listener && eventTypeIndex(type) >= 0) std::abort();
 	return kInvalidEventListenerId;
 #endif
+}
+
+bool Tree::removeOwnedEventListener(int node, const char *type, const void *identity, bool capture)
+{
+#if GEA_UI_NODE_LISTENERS
+	if (g_nativeEventRealmRetired || staleListenerRealm() || !identity || !type) return false;
+	const auto *record = rareDataFor(node);
+	if (!record) return false;
+	for (const auto &entry : record->listeners.entries) {
+		if (entry.subscribedType == type && entry.identity == identity && entry.capture == capture)
+			return removeEventListener(node, type, entry.id);
+	}
+#endif
+	return false;
 }
 
 bool Tree::removeEventListener(int node, const char *type, EventListenerId listenerId)
@@ -844,57 +877,66 @@ bool Tree::dispatchEventAlongPath(gea::framework::events::PointerEvent &event,
  if (event.propagationStopped || !event.target.valid()) return dispatched;
  if (windowPhases) dispatched = dispatchDocumentEvent(event, true) || dispatched;
  if (event.propagationStopped || !event.target.valid()) return dispatched;
-	for (const auto &owner : path) {
-  if (g_nativeEventRealmRetired) break;
-  if (!owner.valid()) continue;
-  const int node = owner.id();
-		if (!event.bubbles && node != event.targetId) break;
-		NodeRareData *rd = rareDataFor(node);
-		if (!rd) continue;
+	using gea::framework::events::EventPhase;
+	const auto dispatchRealm = g_rootEventRealm;
+	const auto runNodePhase = [&](const gea::framework::events::EventTarget &owner, bool capture, EventPhase phase) {
+		if (!owner.valid() || g_nativeEventRealmRetired || dispatchRealm != g_rootEventRealm) return;
+		const int node = owner.id();
+		auto *record = rareDataFor(node);
 		const int typeIndex = eventTypeIndex(event.typeName());
-		if (!rd->listeners.hasType(typeIndex)) continue;
-
+		if (!record || !record->listeners.hasType(typeIndex)) return;
 		event.currentTargetId = node;
 		event.currentTarget = owner;
-		event.eventPhase = node == event.targetId ? gea::framework::events::EventPhase::AtTarget
-		                                           : gea::framework::events::EventPhase::Bubbling;
-		// pressId/pressValue ride on the event from the first ancestor that has one
-		// (the listener-bearing node here, `rd`), else the original target's. Both
-		// now live in the rare-data block, so read them through it.
-		const int currentPressId = rd->attributes.pressId;
-		const int currentPressValue = rd->attributes.pressValue;
-		event.pressId = currentPressId >= 0 ? currentPressId : targetPressId;
-		event.pressValue = currentPressValue >= 0 ? currentPressValue : targetPressValue;
-		// A delegated handler may dispose its own conditional branch, removing
-		// listeners from this same body list during dispatch. The shared callback
-		// keeps the in-flight function alive after its entry is erased. Reacquire the
-		// list after every callback and advance by monotonic listener id; listeners
-		// added during this dispatch are above maxId and do not receive this event.
-		const EventListenerId maxId = rd->listeners.entries.back().id;
+		event.eventPhase = phase;
+		const int pressId = record->attributes.pressId;
+		const int pressValue = record->attributes.pressValue;
+		event.pressId = pressId >= 0 ? pressId : targetPressId;
+		event.pressValue = pressValue >= 0 ? pressValue : targetPressValue;
+
+		// Reacquire the list after each callback. Removed handlers disappear
+		// immediately, and newly registered handlers have IDs above this phase's bound.
+		const EventListenerId maxId = record->listeners.entries.back().id;
 		EventListenerId cursor = kInvalidEventListenerId;
 		for (;;) {
-   if (g_nativeEventRealmRetired || !owner.valid()) break;
-			rd = rareDataFor(node);
-			if (!rd) break;
-			if (!rd->listeners.hasType(typeIndex)) break;
-			EventListenerId nextId = kInvalidEventListenerId;
+			if (!owner.valid() || g_nativeEventRealmRetired || dispatchRealm != g_rootEventRealm) return;
+			record = rareDataFor(node);
+			if (!record || !record->listeners.hasType(typeIndex)) return;
+			std::optional<ListenerRealmScope> realm;
 			std::shared_ptr<gea::framework::events::EventListener> callback;
-   std::string subscribedType;
-			for (const auto &entry : rd->listeners.entries) {
-				if (entry.type != typeIndex) continue;
-				if (entry.id <= cursor || entry.id > maxId) continue;
-				nextId = entry.id;
+			std::string subscribedType;
+			bool once = false;
+			bool owned = false;
+			for (const auto &entry : record->listeners.entries) {
+				if (entry.type != typeIndex || entry.capture != capture || entry.id <= cursor || entry.id > maxId) continue;
+				cursor = entry.id;
 				callback = entry.listener;
-    subscribedType = entry.subscribedType;
+				subscribedType = entry.subscribedType;
+				once = entry.once;
+				owned = entry.identity != nullptr;
 				break;
 			}
-			if (!callback) break;
-			cursor = nextId;
-   SubscriberTypeScope projection(event, subscribedType);
+			if (!callback) return;
+			// The callback's own destruction may reenter after a Tree clear.
+			// Retain the old realm until its last in-flight owner is released.
+			if (owned) realm.emplace(dispatchRealm);
+			// A once callback must already be absent in any reentrant dispatch.
+			if (once) removeEventListener(node, subscribedType.c_str(), cursor);
+			SubscriberTypeScope projection(event, subscribedType);
 			(*callback)(event);
 			dispatched = true;
 		}
-		if (event.propagationStopped || !event.bubbles) break;
+	};
+	for (std::size_t index = path.size(); index > 1; --index) {
+		runNodePhase(path[index - 1], true, EventPhase::Capturing);
+		if (event.propagationStopped || !event.target.valid()) return dispatched;
+	}
+	runNodePhase(path.front(), true, EventPhase::AtTarget);
+	if (!event.propagationStopped) runNodePhase(path.front(), false, EventPhase::AtTarget);
+	if (event.bubbles && !event.propagationStopped) {
+		for (std::size_t index = 1; index < path.size(); ++index) {
+			runNodePhase(path[index], false, EventPhase::Bubbling);
+			if (event.propagationStopped) break;
+		}
 	}
  if (windowPhases && event.bubbles && !event.propagationStopped)
   dispatched = dispatchDocumentEvent(event, false) || dispatched;

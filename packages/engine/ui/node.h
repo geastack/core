@@ -240,6 +240,7 @@ public:
 	// lowering (gea_ir::domFirstChild), which geatsc resolves on Node-typed
 	// receivers; a same-named member function would shadow it.
 	NodeHandle firstChildHandle() const;
+	NodeHandle lastChildHandle() const;
 	ChildNodeList childNodesHandle() const;
 	NodeHandle nextSiblingHandle() const;
 	NodeHandle previousSiblingHandle() const;
@@ -297,6 +298,12 @@ public:
 	void setTagName(const char *tagName) const;
 	const char *tagName() const;
 	std::string domNodeName() const;
+	// Empty means the IDL property belongs to another interface.
+	std::string domContentEditable() const;
+	std::string domInputType() const;
+	std::string domTextContent() const;
+	void setDomTextContent(const char *text) const;
+	bool isHtmlIFrame() const;
 	const std::string *characterData() const;
 	void setCharacterData(const char *text) const;
 	void setCharacterData(const std::string &text) const { setCharacterData(text.c_str()); }
@@ -306,6 +313,9 @@ public:
 	void setPressValue(int pressValue) const;
 	gea::framework::events::EventListenerId addEventListener(const char *type, gea::framework::events::EventListener listener) const;
 	bool removeEventListener(const char *type, gea::framework::events::EventListenerId listenerId) const;
+	gea::framework::events::EventListenerId addOwnedEventListener(
+	    const char *type, gea::framework::events::EventListener listener, const void *identity, bool capture = false, bool once = false) const;
+	bool removeOwnedEventListener(const char *type, const void *identity, bool capture = false) const;
 };
 
 // Reads the current native cascade each time, including after stylesheet changes.

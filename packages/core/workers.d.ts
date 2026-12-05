@@ -1,5 +1,5 @@
 /** Web worker APIs implemented by the native host. */
-export type WorkerMessage = string | ArrayBuffer
+export type WorkerMessage = string | ArrayBuffer | null
 
 export interface MessageEvent<T = WorkerMessage> {
   readonly data: T

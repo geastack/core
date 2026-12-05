@@ -5294,13 +5294,53 @@ void testAutomaticFlexGrowIntrinsicSize()
 	    tree.node(card).layout.y + tree.node(card).layout.height, "following controls fit inside auto-height card padding");
 }
 
+// A transcript highlights the word being spoken by giving its <span> a background. A box-less span is laid
+// out as a transparent run in the paragraph's line boxes; with a background it becomes a box. Adding the
+// class after mount must lay the line out exactly as mounting with the class does -- a paint-only refresh
+// left the span at its transparent-run geometry and the highlighted word vanished.
+void testInlineHighlightRelayout()
+{
+	struct Geometry { int x, y, w, h, tx, ty, tw; };
+	auto build = [](bool highlightAtMount, bool toggle) {
+		resetNativeHost(); StyleSheet::instance().clear(); setViewportMetrics(300, 300, 1.0);
+		StyleSheet::instance().registerRule("word-now", "background-color", "#00ff00");
+		auto &tree = Tree::instance();
+		const int root = makeDiv(-1, nullptr);
+		auto style = NodeHandle(root).style();
+		style.width(60); style.set(Property::FontId, 9101); style.set(Property::FontSize, 10); style.setProperty("line-height", "10px");
+		int target = -1, targetText = -1;
+		for (int i = 0; i < 6; ++i) {
+			const int word = makeSpan(root, i == 3 && highlightAtMount ? "word-now" : "");
+			auto text = Document::instance().createText(i == 5 ? "XX" : "XX "); NodeHandle(word).appendChild(text);
+			if (i == 3) { target = word; targetText = text.id(); }
+		}
+		tree.mount(root, 300, 300);
+		if (toggle) { tree.setClassName(target, "word-now"); tree.refresh(root, 300, 300); }
+		const auto &n = tree.node(target).layout; const auto &t = tree.node(targetText).layout;
+		return Geometry{n.x, n.y, n.width, n.height, t.x, t.y, t.width};
+	};
+	const Geometry mounted = build(true, false), toggled = build(false, true);
+	expectEqual(toggled.x, mounted.x, "highlight class added after mount lays the span out at the mounted x");
+	expectEqual(toggled.y, mounted.y, "highlight class added after mount lays the span out at the mounted y");
+	expectEqual(toggled.w, mounted.w, "highlight class added after mount gives the span its mounted width");
+	expectEqual(toggled.h, mounted.h, "highlight class added after mount gives the span its mounted height");
+	expectEqual(toggled.tx, mounted.tx, "highlighted word's text keeps the mounted x");
+	expectEqual(toggled.ty, mounted.ty, "highlighted word's text keeps the mounted y");
+	expectEqual(toggled.tw, mounted.tw, "highlighted word's text keeps the mounted width");
+}
+
 int main(int argc, char **argv)
 {
+	if (argc > 1 && std::strcmp(argv[1], "inline-highlight") == 0) {
+		testInlineHighlightRelayout();
+		return gFailures ? 1 : 0;
+	}
 	if (argc > 1 && std::strcmp(argv[1], "automatic-flex-size") == 0) {
 		testAutomaticFlexGrowIntrinsicSize();
 		return gFailures ? 1 : 0;
 	}
 	testBoxSizingAndDeferredCalc();
+	testInlineHighlightRelayout();
 	testBaselineAlignment();
 	testSelfRelativeAlignment();
 	testForcedLineBreaks();

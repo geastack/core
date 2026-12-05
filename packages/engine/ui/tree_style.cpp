@@ -1264,7 +1264,8 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 	// place: geometry is untouched, so they don't demand a relayout pass.
 	// Keep geometry dirt separate from transform dirt: coalescing both must
 	// not let a retained transform update suppress the required relayout.
-	if (isLayoutProperty(prop) || (isTransformProperty(prop) && state.fixedPositionUsed))
+	// Gaining or losing a background turns an inline <span> from a transparent run into a box: geometry.
+	if (isLayoutProperty(prop) || (isTransformProperty(prop) && state.fixedPositionUsed) || (isBgColorChange && previousHasBg != style.has_bg))
 		n->render.layout_dirty = 1;
 #if GEA_CSS_SCROLLING
 	n->render.non_scroll_dirty = 1;

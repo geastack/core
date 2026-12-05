@@ -7,12 +7,17 @@
 #include <ui/tree_events.h>
 #include <cstddef>
 #include <string>
+#include <string_view>
 #include <type_traits>
 
 namespace gea {
 template <typename Signature> struct CallableObject;
 template <typename T> class Optional;
 struct Undefined;
+class Value;
+namespace detail {
+template <typename T> const void *payloadTypeTagFor();
+}
 }
 
 namespace gea::host {
@@ -32,22 +37,57 @@ struct DocumentFacade {
 
 inline constexpr DocumentFacade documentValue{};
 
-using gea::embedded::ui::getComputedStyle;
-
-inline auto getComputedStyle(gea::embedded::ui::NodeHandle node, std::nullptr_t)
+template <typename Node>
+  requires std::is_same_v<Node, gea::embedded::ui::NodeHandle>
+inline gea::embedded::ui::NativeComputedStyle getComputedStyle(
+  Node node,
+  std::string_view pseudo = {}
+)
 {
-  return getComputedStyle(node);
+  if (static_cast<int>(node.nodeType) != 1)
+    throwRuntimeError("TypeError", "getComputedStyle requires a live element");
+  return gea::embedded::ui::getComputedStyle(node, pseudo);
 }
 
-inline auto getComputedStyle(gea::embedded::ui::NodeHandle node, const gea::Undefined &)
+// Templates, like the overload they forward to: a plain inline body would
+// instantiate it -- and odr-use throwRuntimeError, which only the generated
+// runtime defines -- in every host translation unit that includes this header.
+template <typename Node>
+  requires std::is_base_of_v<gea::embedded::ui::NodeHandle, Node>
+inline auto getComputedStyle(const Node &node, std::nullptr_t)
 {
-  return getComputedStyle(node);
+  return gea::host::getComputedStyle(static_cast<const gea::embedded::ui::NodeHandle &>(node));
+}
+
+template <typename Node>
+  requires std::is_base_of_v<gea::embedded::ui::NodeHandle, Node>
+inline auto getComputedStyle(const Node &node, const gea::Undefined &)
+{
+  return gea::host::getComputedStyle(static_cast<const gea::embedded::ui::NodeHandle &>(node));
 }
 
 template <typename T>
 auto getComputedStyle(gea::embedded::ui::NodeHandle node, const gea::Optional<T> &pseudo)
 {
-  return pseudo.has_value() ? getComputedStyle(node, std::string_view(*pseudo)) : getComputedStyle(node);
+  return pseudo.has_value() ? gea::host::getComputedStyle(node, std::string_view(*pseudo)) : gea::host::getComputedStyle(node);
+}
+
+template <typename Node, typename Pseudo = std::string_view>
+  requires std::is_same_v<Node, gea::embedded::ui::NodeHandle>
+gea::embedded::ui::NativeComputedStyle getComputedStyle(
+  const gea::Optional<Node> &node,
+  Pseudo pseudo = {}
+)
+{
+  if (!node.has_value()) throwRuntimeError("TypeError", "getComputedStyle requires a live element");
+  return gea::host::getComputedStyle(*node, pseudo);
+}
+
+template <typename Node, typename Pseudo = std::string_view>
+  requires (std::is_same_v<Node, std::nullptr_t> || std::is_same_v<Node, gea::Undefined>)
+gea::embedded::ui::NativeComputedStyle getComputedStyle(const Node &, const Pseudo & = {})
+{
+  throwRuntimeError("TypeError", "getComputedStyle requires a live element");
 }
 
 inline gea::embedded::ui::NodeHandle documentCreateElementNS(const std::string &uri, const std::string &name)
@@ -70,6 +110,9 @@ struct SelectionFacade {
   gea::embedded::ui::DocumentSelection state() const {
     return gea::embedded::ui::Document::instance().selection();
   }
+  int rangeCount() const {
+    return state().anchorNode.valid() ? 1 : 0;
+  }
   void selectAllChildren(const gea::embedded::ui::NodeHandle &node) const {
     gea::embedded::ui::Document::instance().selectAllChildren(node);
   }
@@ -78,7 +121,35 @@ struct SelectionFacade {
   }
 };
 
+// One interface object for the engine's realm. Iframe nodes are created
+// through Document, so this value has no construct entry.
+struct HTMLIFrameElementInterface {};
+inline constexpr HTMLIFrameElementInterface htmlIFrameElementInterface{};
+
+template <typename T>
+bool isHtmlIFrame(const T &value)
+{
+  using gea::embedded::ui::NodeHandle;
+  using gea::embedded::ui::ViewElement;
+  if constexpr (std::is_base_of_v<NodeHandle, T>) {
+    return value.isHtmlIFrame();
+  } else if constexpr (std::is_same_v<T, gea::Value>) {
+    if (value.payloadType() == gea::detail::payloadTypeTagFor<NodeHandle>() && value.payload())
+      return value.template as<NodeHandle>().isHtmlIFrame();
+    if (value.payloadType() == gea::detail::payloadTypeTagFor<ViewElement>() && value.payload())
+      return value.template as<ViewElement>().isHtmlIFrame();
+    return false;
+  } else {
+    return false;
+  }
+}
+
 struct WindowFacade {
+  constexpr bool operator==(const WindowFacade &) const = default;
+  const void* identity() const {
+    static const char owner = 0;
+    return &owner;
+  }
   SelectionFacade getSelection() const { return {}; }
   template <typename Result, typename Argument>
   void addEventListener(const std::string &type,

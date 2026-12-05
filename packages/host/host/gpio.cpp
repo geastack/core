@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <new>
 #include <utility>
 
 namespace gea::framework::gpio {
@@ -57,7 +58,10 @@ struct OpenPin {
 	std::function<void()> onEdge;
 };
 
-OpenPin gOpen[kMaxOpen];
+// Allocated by the first open(): Home keeps this file for the programs it
+// loads, and a static table would hold 1.8 KB of internal RAM on every board
+// whether or not anything opens a pin.
+OpenPin *gOpen = nullptr;
 
 std::int64_t nowMs()
 {
@@ -70,12 +74,13 @@ bool isOutput(int mode) { return mode == Platform::Output || mode == Platform::O
 OpenPin *lookup(double handle)
 {
 	const int slot = static_cast<int>(handle);
-	if (slot < 0 || slot >= kMaxOpen || !gOpen[slot].used) return nullptr;
+	if (!gOpen || slot < 0 || slot >= kMaxOpen || !gOpen[slot].used) return nullptr;
 	return &gOpen[slot];
 }
 
 void deliverEdges()
 {
+	if (!gOpen) return;
 	const unsigned fired = Platform::takeEdges();
 	const std::int64_t now = nowMs();
 	for (int slot = 0; slot < kMaxOpen; ++slot) {
@@ -115,6 +120,8 @@ double GpioBackend::open(double pinValue, double modeValue, double edgesValue, d
 	const int edges = toPin(edgesValue) & (Platform::kRising | Platform::kFalling);
 	const int pollMs = toPin(pollMsValue);
 	if (edges && isOutput(mode)) return -1;
+	if (!gOpen) gOpen = new (std::nothrow) OpenPin[kMaxOpen];
+	if (!gOpen) return -1;
 	int slot = -1;
 	for (int i = 0; i < kMaxOpen; ++i) {
 		if (gOpen[i].used && gOpen[i].pin == pin) return -1;

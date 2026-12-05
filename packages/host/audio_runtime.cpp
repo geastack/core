@@ -1033,6 +1033,7 @@ audio::OscillatorNode audio::AudioContext::createOscillator() const {
 // Drivers without a latency estimate retain the standard unknown value, zero.
 __attribute__((weak)) double audio::OutputDriver::outputLatency(int) { return 0; }
 __attribute__((weak)) bool audio::OutputDriver::flush() { return false; }
+__attribute__((weak)) bool audio::OutputDriver::present() { return true; }
 double audio::AudioSystem::processingLatency() { return double(kChunkSamples) / kSampleRate; }
 double audio::AudioSystem::outputLatency() { return audio::OutputDriver::outputLatency(kSampleRate); }
 
@@ -1046,6 +1047,14 @@ int audio::AudioSystem::volume() {
 
 void audio::AudioSystem::setVolume(int volumePercent) {
   AudioEngine::instance().setVolume(volumePercent);
+}
+
+bool audio::AudioSystem::hasOutput() {
+#if GEA_EMBEDDED_AUDIO_DISABLED
+  return false;
+#else
+  return audio::OutputDriver::present();
+#endif
 }
 
 namespace {

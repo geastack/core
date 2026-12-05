@@ -111,6 +111,7 @@ export function geaModuleGraphPlugins(options = {}) {
     imports: new Map(),
     assets: new Map(),
     rawModules: new Map(),
+    compileFromTransformed: options.compileFromTransformed,
     // GEA_MODULE_GRAPH_ENTRY_REACHABLE_ONLY=0 keeps the unpruned graph, so a
     // build can be A/B'd against the reachability filter without editing the
     // generated vite config.
@@ -272,6 +273,7 @@ function writeModuleGraph(pluginContext, state) {
       hasModuleSideEffects: info?.moduleSideEffects ?? null,
       originalSource: originalPath,
       transformedSource: transformedPath,
+      ...(state.compileFromTransformed?.(id) ? { compileFromTransformed: true } : {}),
       originalBytes: originalCode === undefined ? 0 : Buffer.byteLength(originalCode),
       transformedBytes: transformedCode === undefined ? 0 : Buffer.byteLength(transformedCode),
       ...(asset ? {

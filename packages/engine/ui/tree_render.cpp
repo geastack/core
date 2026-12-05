@@ -1579,6 +1579,29 @@ namespace gea::embedded::ui
 				extras[extraCount++] = i;
 			}
 
+			// A static node the shift cannot carry (a gradient backdrop behind the
+			// pages) that spans the whole viewport is repainted in full by step 5
+			// below, so the shift buys nothing: it only adds a framebuffer-sized
+			// memmove and splits the repaint into overlapping regions that replay
+			// the backdrop several times over, on one core. The plain dirty replay
+			// draws the frame once and splits it across both cores.
+			for (int i = 0; i < state.nodeCount; i++)
+			{
+				Node *n = &state.nodes[i];
+				if (n->computedStyle().display == kDisplayNone)
+					continue;
+				if (i == wrapper || panIsDescendantOf(i, wrapper) || n->render.dirty)
+					continue;
+				if (panNodeIsHorizontallyScrollSafe(*n, vx, vw))
+					continue;
+				const DirtyRegions::Rect b = transformedBoundsRect(*n, false, i);
+				if (b.x0 <= vx && b.x1 >= vx + vw - 1 && b.y0 <= vy && b.y1 >= vy + vh - 1)
+				{
+					resetPanCoverage();
+					return false;
+				}
+			}
+
 			// Every reason to decline this frame has now been checked, so it is finally
 			// safe to touch the retained display list. Nothing above this line may mutate
 			// it: `refresh()` has already done its own display-list maintenance for this
@@ -1987,10 +2010,13 @@ namespace gea::embedded::ui
 #if GEA_CSS_SCROLLING
 		// Where each scroll container's first child sat, unscrolled, when its
 		// `<window>` was last laid out in full: the child's box plus the scroll
-		// the pass resolved it at. A later scroll then needs no relayout -- the
-		// descendants move by the difference, as the engine's own scroll-only
-		// refresh moves them -- and since the shift is measured against this
-		// base rather than accumulated, applying it again is a no-op.
+		// the pass resolved it at, relative to the container's own box. A later
+		// scroll then needs no relayout -- the descendants move by the difference,
+		// as the engine's own scroll-only refresh moves them -- and since the shift
+		// is measured against this base rather than accumulated, applying it again
+		// is a no-op. Relative, the base stays right when an ancestor's scroll moves
+		// the container and its content together; held in window coordinates, the
+		// container's next scroll moved its content back by that ancestor's scroll.
 		struct ScrollBase {
 			int child = -1;
 			int x = 0;
@@ -2006,7 +2032,8 @@ namespace gea::embedded::ui
 				const int child = node.first_child;
 				gScrollBases[id] = ScrollBase{};
 				if (node.computedStyle().overflow == 2 && child >= 0)
-					gScrollBases[id] = {child, state.nodes[child].layout.x + node.layout.scroll_x, state.nodes[child].layout.y + node.layout.scroll_y};
+					gScrollBases[id] = {child, state.nodes[child].layout.x + node.layout.scroll_x - node.layout.x,
+					                    state.nodes[child].layout.y + node.layout.scroll_y - node.layout.y};
 				for (int c = child; c >= 0; c = state.nodes[c].next_sibling) self(self, c);
 			};
 			visit(visit, root);
@@ -2040,8 +2067,8 @@ namespace gea::embedded::ui
 			const ScrollBase &base = gScrollBases[id];
 			if (base.child < 0 || base.child != node.first_child) return false;
 			const Node &child = state.nodes[base.child];
-			const int dx = base.x - node.layout.scroll_x - child.layout.x;
-			const int dy = base.y - node.layout.scroll_y - child.layout.y;
+			const int dx = node.layout.x + base.x - node.layout.scroll_x - child.layout.x;
+			const int dy = node.layout.y + base.y - node.layout.scroll_y - child.layout.y;
 			if (dx || dy) shiftDescendants(state, id, dx, dy);
 			// The scroll is applied: nothing else in this refresh may apply it
 			// again. Left dirty, the mounted root's scroll-only pass (which scans

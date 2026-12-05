@@ -33,6 +33,32 @@ struct CloseOnRelease {
 };
 int main() {
   assert(registeredBeforeMain);
+  {
+    MessageChannel channel;
+    unsigned delivered = 0;
+    channel.port1.setOnMessage([&](MessageEvent &event) {
+      switch (delivered++) {
+      case 0:
+        assert(std::holds_alternative<std::nullptr_t>(event.data.value));
+        assert(event.data.byteSize() == 0);
+        break;
+      case 1:
+        assert(std::get<std::string>(event.data.value) == "value");
+        break;
+      case 2:
+        assert(std::get<MessageData::Bytes>(event.data.value) == MessageData::Bytes({7, 42}));
+        break;
+      default:
+        assert(false);
+      }
+    });
+    channel.port2.postMessage(nullptr);
+    channel.port2.postMessage("value");
+    channel.port2.postMessage(MessageData::Bytes({7, 42}));
+    assert(delivered == 0);
+    Context::runMainPending();
+    assert(delivered == 3);
+  }
   auto staticWorker = Worker::create("static-worker.js");
   staticWorker.terminate();
   for (bool replace : {false, true}) {

@@ -358,6 +358,7 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ['gea::host::navigator.bluetooth.central.write', geaHostDeclarations],
       ['gea::host::navigator.bluetooth.central.read', geaHostDeclarations],
       ['gea::host::navigator.bluetooth.central.requestRead', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.select', geaHostDeclarations],
       ['gea::host::navigator.bluetooth.central.disconnect', geaHostDeclarations],
       ['gea::host::navigator.bluetooth.connections.count', geaHostDeclarations],
       ['gea::host::navigator.bluetooth.connections.kindAt', geaHostDeclarations],

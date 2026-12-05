@@ -5,6 +5,26 @@ import ts from "typescript";
 
 import { createGeaHostShims } from "../dist/host-shims.js";
 
+test("native touch list getters return arrays of declared TouchPoint values", () => {
+  const shims = createGeaHostShims();
+  const touchPoint = shims.nativeTypes.TouchPoint;
+  assert.ok(shims.nativeNonNullableCarriers.includes(touchPoint));
+  for (const name of ["touches", "targetTouches", "changedTouches"]) {
+    const row = shims.nativeMemberPropertyGetters[name].find((getter) =>
+      getter.receiverTypes.includes("TouchEvent"),
+    );
+    assert.ok(row);
+    assert.equal(row.resultArrayElementDeclaration, "TouchPoint");
+    assert.equal(row.returnType, `gea::Ref<gea::ArrayObject<${touchPoint}>>`);
+    assert.ok(row.emit.includes(`event.${name}Length`));
+  }
+  for (const name of ["identifier", "target", "screenX", "screenY", "clientX", "clientY", "pageX", "pageY"]) {
+    assert.ok(shims.nativeMemberPropertyGetters[name].some((row) =>
+      row.receiverTypes.includes(touchPoint),
+    ));
+  }
+});
+
 test("devicePixelRatio reads the native display scale", () => {
   const declaration = fileURLToPath(
     new URL("../../core/index.d.ts", import.meta.url),

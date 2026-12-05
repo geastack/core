@@ -9,6 +9,93 @@ namespace gea::framework::app::generated { void drainMicrotasks() {} }
 namespace gea::framework::graphics::generated { void ensureLinked() {} }
 using namespace gea::embedded::ui;
 using namespace gea::framework::events;
+
+static void checkOwnedNodeListeners(Tree &tree, Document &document)
+{
+ auto root = document.createElement("main");
+ auto child = document.createElement("button");
+ root.appendChild(child);
+ tree.mount(root.id(), 320, 240);
+ std::vector<int> order;
+ int listenerIdentity, targetIdentity, removedIdentity, newIdentity;
+ auto rootListener = [&](PointerEvent &event) {
+  assert(event.currentTarget.identity() == root.identity());
+  order.push_back(event.eventPhase == EventPhase::Capturing ? 1 : 4);
+ };
+ const auto capture = root.addOwnedEventListener("click", rootListener, &listenerIdentity, true);
+ assert(capture != kInvalidEventListenerId);
+ assert(root.addOwnedEventListener("click", [](PointerEvent &) { assert(false); }, &listenerIdentity, true, true) == capture);
+ const auto bubble = root.addOwnedEventListener("click", rootListener, &listenerIdentity);
+ assert(bubble != kInvalidEventListenerId && bubble != capture);
+ child.addOwnedEventListener("click", [&](PointerEvent &event) {
+  assert(event.eventPhase == EventPhase::AtTarget);
+  order.push_back(2);
+ }, &targetIdentity, true, true);
+ child.addOwnedEventListener("click", [&](PointerEvent &) { order.push_back(3); }, &targetIdentity);
+ const auto dispatch = [&]() {
+  PointerEvent click{};
+  click.type = PointerEventType::Click;
+  click.targetId = child.id();
+  tree.dispatchEvent(click);
+ };
+ dispatch();
+ assert((order == std::vector<int>{1, 2, 3, 4}));
+ assert(root.removeOwnedEventListener("click", &listenerIdentity, true));
+ assert(!root.removeOwnedEventListener("click", &listenerIdentity, true));
+ order.clear();
+ dispatch();
+ assert((order == std::vector<int>{3, 4}));
+
+ assert(child.removeOwnedEventListener("click", &targetIdentity));
+ assert(root.removeOwnedEventListener("click", &listenerIdentity));
+ int once = 0, removed = 0, late = 0;
+ child.addOwnedEventListener("click", [&](PointerEvent &) {
+  ++once;
+  assert(child.removeOwnedEventListener("click", &removedIdentity));
+  child.addOwnedEventListener("click", [&](PointerEvent &) { ++late; }, &newIdentity);
+  dispatch();
+ }, &targetIdentity, false, true);
+ child.addOwnedEventListener("click", [&](PointerEvent &) { ++removed; }, &removedIdentity);
+ dispatch();
+ assert(once == 1 && removed == 0 && late == 1);
+ dispatch();
+ assert(once == 1 && removed == 0 && late == 2);
+
+ const int retiredId = child.id();
+ tree.removeNode(retiredId);
+ auto replacement = document.createElement("button");
+ assert(replacement.id() == retiredId);
+ root.appendChild(replacement);
+ replacement.addOwnedEventListener("click", [&](PointerEvent &) { ++late; }, &newIdentity);
+ assert(!child.removeOwnedEventListener("click", &newIdentity));
+ assert(replacement.removeOwnedEventListener("click", &newIdentity));
+
+ NodeHandle successor;
+ bool destructorRefused = false;
+ struct RetirementReentry {
+  NodeHandle &successor;
+  const void *identity;
+  bool &refused;
+  ~RetirementReentry() {
+   refused = successor.addOwnedEventListener("click", [](PointerEvent &) { assert(false); }, identity) == kInvalidEventListenerId;
+  }
+ };
+ auto lifetime = std::make_shared<RetirementReentry>(successor, &newIdentity, destructorRefused);
+ replacement.addOwnedEventListener("click", [&, lifetime](PointerEvent &) {
+  tree.clear();
+  successor = document.createElement("button");
+  assert(successor.addOwnedEventListener("click", [](PointerEvent &) { assert(false); }, &newIdentity) == kInvalidEventListenerId);
+ }, &targetIdentity, false, true);
+ lifetime.reset();
+ PointerEvent retired{};
+ retired.type = PointerEventType::Click;
+ retired.targetId = replacement.id();
+ tree.dispatchEvent(retired);
+ assert(destructorRefused);
+ assert(successor.addOwnedEventListener("click", [](PointerEvent &) {}, &newIdentity) != kInvalidEventListenerId);
+ tree.clear();
+}
+
 int main() {
  auto &tree=Tree::instance();auto &doc=Document::instance();tree.clear();
  auto root=doc.createElement("main"),node=doc.createElement("button");
@@ -91,6 +178,8 @@ int main() {
  assert(!addDocumentEventListener("click",&identities[256],[](PointerEvent &){}));
  assert(!addDocumentEventListener("click",nullptr,[](PointerEvent &){}));
  tree.clear();
+
+ checkOwnedNodeListeners(tree, doc);
 
  // Process exit retirement is permanent, idempotent and releases both targets without dispatch.
  auto finalOwner=std::make_shared<int>(42);std::weak_ptr<int> finalWeak=finalOwner;

@@ -232,6 +232,8 @@ public:
 	virtual std::vector<std::uint8_t> scanManufacturerDataAt(int index) { (void)index; return {}; }
 	virtual void clearScan() {}
 
+	// Pick the link slot the link calls act on (connect, link, linkError, subscribe, subscribed, write, read, requestRead, disconnect). Each slot holds its own peripheral, so an app can stay connected to several at once; apps that never call it use the one default slot "".
+	virtual void select(const char *slot) { (void)slot; }
 	virtual void connect(const char *id, const char *servicesCsv) { (void)id; (void)servicesCsv; }
 	// "idle", "connecting", "discovering", "ready" or "closed".
 	virtual const char *link() { return "idle"; }

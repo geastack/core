@@ -79,7 +79,7 @@ assert.ok(!oldCore.stdout.includes('UNREACHABLE'))
 
 assert.match(linuxBuild, /source "\$GEA_CORE\/gea_sources\.sh"/, 'Raspberry Pi uses the current package manifest path')
 assert.match(linuxBuild, /export GEA_CORE GEA_HOST_DIR GEA_ENGINE_DIR GEA_ELEMENTS_DIR\b/)
-assert.doesNotMatch(linuxBuild, /^export .*GEA_GEAOS_PACKAGE_DIR/m, 'a single app never needs the geaos package')
+assert.doesNotMatch(linuxBuild, /GEAOS/i, 'the target build knows no system shell')
 // Sailfish stages source files before calling the same opt-in manifest.
 const sailfish = readFileSync(resolve(linux, 'targets/sailfish-os/prepare.mjs'), 'utf8')
 assert.match(sailfish, /cxxSources\(\{\s*\.\.\.env,\s*GEA_DESKTOP_WEBSOCKET_CURL:\s*'1'\s*\}\)/)

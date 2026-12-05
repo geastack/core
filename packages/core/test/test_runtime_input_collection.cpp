@@ -120,6 +120,10 @@ extern "C" void __attribute__((weak)) gea_cycle_collection_defer_end() {
   gea::collectCyclesIfNeeded();
 }
 
+// No system shell: nothing runs between frames, no gesture yields early.
+extern "C" bool gea_runtime_between_frames(const gea::framework::RuntimeOptions &) { return false; }
+extern "C" bool gea_runtime_should_yield() { return false; }
+
 namespace gea::framework {
 bool Runtime::boot(const RuntimeOptions &) { return true; }
 namespace app {
@@ -138,7 +142,7 @@ struct Application {
 };
 } // namespace app
 namespace events {
-enum class EventType { Touch, Frame, Timeout, SettingsToggle };
+enum class EventType { Touch, Frame, Timeout };
 enum class TouchPhase { Down, Move, Up };
 enum class PointerEventType { KeyDown, KeyUp };
 struct Event {
@@ -189,15 +193,6 @@ bool consumeKeyEvent(HardwareKeyEvent &event) {
   return true;
 }
 } // namespace input
-struct SettingsSurface {
-  static SettingsSurface &instance() {
-    static SettingsSurface value;
-    return value;
-  }
-  bool active() { return false; }
-  void handleTap(int, int) {}
-  void toggle() {}
-};
 namespace services {
 std::deque<events::Event> queuedEvents;
 struct AppState {
@@ -447,8 +442,7 @@ void testUiPause() {
   };
   post(events::EventType::Touch, events::TouchPhase::Move);
   post(events::EventType::Frame);
-  post(events::EventType::SettingsToggle);
-  waitFor([&] { return received >= discarded + 3; });
+  waitFor([&] { return received >= discarded + 2; });
   assert(callbackCount == firstCallback && frames == firstFrame);
   assert(framePending &&
          "discarding a Frame leaves the scheduler's coalescing flag set");

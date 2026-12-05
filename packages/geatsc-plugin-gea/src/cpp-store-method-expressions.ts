@@ -854,7 +854,9 @@ function lowerHostFacadeCall(context: StoreMethodLowerContext, path: string | nu
     'bluetooth.central.subscribed': { target: 'gea::host::navigator.bluetooth.central.subscribed', hints: ['string', 'string'] },
     'BLE.central.requestRead': { target: 'gea::host::navigator.bluetooth.central.requestRead', hints: ['string', 'string'] },
     'bluetooth.central.requestRead': { target: 'gea::host::navigator.bluetooth.central.requestRead', hints: ['string', 'string'] },
+    'BLE.central.select': { target: 'gea::host::navigator.bluetooth.central.select', hints: ['string'] },
     'BLE.central.disconnect': { target: 'gea::host::navigator.bluetooth.central.disconnect' },
+    'bluetooth.central.select': { target: 'gea::host::navigator.bluetooth.central.select', hints: ['string'] },
     'bluetooth.central.disconnect': { target: 'gea::host::navigator.bluetooth.central.disconnect' },
 
     // BLE connection registry — mirrors `BLE.connections` in host-shims.ts.

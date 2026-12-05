@@ -8,7 +8,6 @@
 #include "events.h"
 #include "touch.h"
 #include "power.h"
-#include "program.h"
 #include "services/app_runner.h"
 #include "services/app_state.h"
 #include "services/battery_service.h"
@@ -17,10 +16,6 @@
 #include "services/frame_scheduler.h"
 #include "services/network_services.h"
 #include "services/runtime_log.h"
-#if GEA_GEAOS
-// The system settings overlay belongs to GeaOS; a single app has none.
-#include "services/settings_surface.h"
-#endif
 #include "services/storage_service.h"
 
 #include "host/storage.h"
@@ -59,14 +54,9 @@
 
 extern "C" void gea_cycle_collection_defer_begin() __attribute__((weak));
 extern "C" void gea_cycle_collection_defer_end() __attribute__((weak));
-#if GEA_EMBEDDED_GEAPP_HOST
 // The firmware program's stylesheet registration (app_main.cpp calls it at
 // boot); a switch back to the firmware program registers it again.
 void gea_plugin_cpp_register_prelude() __attribute__((weak));
-extern "C" void gea_cpp_retire_finalized_program() __attribute__((weak));
-extern "C" void gea_cpp_collect_released_program() __attribute__((weak));
-extern "C" void gea_render_parallel_release() __attribute__((weak));
-#endif
 
 namespace gea::framework {
 
@@ -225,32 +215,15 @@ void run_app_frame(int timestampMs, void *context)
 	// Start CSS tracks added by later conditional mounts, retaining existing timelines.
 	gea::embedded::ui::StyleSheet::instance().startCssAnimations(nowMs);
 	gea::css::AnimationEngine::instance().tick(nowMs);
-	// Render-only while settings overlays the frozen application.
-#if GEA_GEAOS
-	const bool refreshOnly = SettingsSurface::instance().active();
-#else
-	constexpr bool refreshOnly = false;
-#endif
-	if (refreshOnly)
-		gea::embedded::ui::Document::instance().refreshMountedIfDirty();
-	else {
-		dispatch_rotary_input();
-		dispatch_key_input();
-		app::Application::frame(timestampMs);
-	}
+	dispatch_rotary_input();
+	dispatch_key_input();
+	app::Application::frame(timestampMs);
 }
 
 void dispatch_event(const events::Event &event, const RuntimeOptions &options)
 {
 	switch (event.type) {
 	case events::EventType::Touch: {
-#if GEA_GEAOS
-		if (SettingsSurface::instance().active()) {   // settings is modal: taps go to it
-			if (event.touchPhase == events::TouchPhase::Up)
-				SettingsSurface::instance().handleTap(event.x, event.y);
-			break;
-		}
-#endif
 		services::AppState::lock();
 		bool touchChangedScene;
 		{
@@ -302,9 +275,7 @@ void dispatch_event(const events::Event &event, const RuntimeOptions &options)
 		// false after the window and the loop quiesces — no busy-render on a hold.
 		for (;;) {
 			if (Runtime::uiPauseRequested()) break;
-#if GEA_EMBEDDED_GEAPP_HOST
-			if (program::launchPending()) break;
-#endif
+			if (gea_runtime_should_yield()) break;
 #if defined(ESP_PLATFORM) && defined(GEA_NATIVE_DEBUGGER) && GEA_NATIVE_DEBUGGER
 			if (services::FrameScheduler::debuggerFrameRate() > 0) break;
 #endif
@@ -337,127 +308,38 @@ void dispatch_event(const events::Event &event, const RuntimeOptions &options)
 
 	case events::EventType::Timeout:
 		break;
-
-	case events::EventType::SettingsToggle:
-#if GEA_GEAOS
-		services::AppState::lock();
-		SettingsSurface::instance().toggle();
-		services::AppState::unlock();
-#endif
-		break;
 	}
 }
 
-#if GEA_EMBEDDED_GEAPP_HOST
-// Replaces the running program (program.h). Runs on the runtime loop between
-// frames: the outgoing program is torn down while its code is still mapped
-// (its tree, timers and callbacks go first, then its static destructors), and
-// only then is its image freed and the next program loaded and mounted.
-// A program being read in the background (Host::beginLoad) while the
-// firmware's own program keeps drawing; the switch completes once it is in.
-bool g_programLoading = false;
-char g_programLoadingId[64] = "";
+#endif
 
-// `background`: the next program was started with beginLoad and is finished
-// here; otherwise it is loaded inline. `backgroundError`: beginLoad refused it.
-void completeSwitch(const RuntimeOptions &options, const char *id, bool background, const char *backgroundError)
+}  // namespace
+
+#if !defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) || !GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
+void Runtime::unmountApp() { app::Application::unmount(); }
+
+void Runtime::registerFirmwarePrelude()
 {
-	program::Host *host = program::host();
-	services::AppState::lock();
-	const program::Hooks *previous = program::loaded();
-	app::Application::unmount();
-	if (previous) {
-		// Its module cells go first, while everything they reach is intact, and
-		// the cycles they anchored (a scene graph, a store's tree) are collected
-		// now: after the static destructors that would no longer be safe.
-		if (previous->releaseGlobals) {
-			previous->releaseGlobals();
-			if (gea_cpp_collect_released_program) gea_cpp_collect_released_program();
-		}
-		host->finalize(previous);
-		// Its static destructors ran just now and may have queued work or
-		// buffered cycle candidates of their own: retire those, untraced,
-		// before the image they point into is freed (gea_runtime.h).
-		if (gea_cpp_retire_finalized_program) gea_cpp_retire_finalized_program();
-		program::setLoaded(nullptr, "");
-		host->release(previous);
-	}
-	// The display's second-core render worker is started the first time a
-	// frame splits its raster, and its 8 KB internal stack goes with the
-	// program that needed it -- the launcher's too: its loading screen animates
-	// while the next program is read in, starts the worker, and a worker kept
-	// from there cost Neon 13 KB of internal RAM (4.8 fps, not ~50). Only after
-	// finalize: a program task (gea3d's present pipeline) may have been
-	// submitting to it until finalize deleted it.
-	if (gea_render_parallel_release) gea_render_parallel_release();
-	const program::Hooks *next = nullptr;
-	if (id[0]) {
-		char error[160] = "";
-		if (backgroundError && backgroundError[0]) std::snprintf(error, sizeof(error), "%s", backgroundError);
-		else if (background) next = host->finishLoad(error, sizeof(error));
-		else next = host->load(id, error, sizeof(error));
-		program::setLastError(next ? "" : error);
-	}
-	program::setLoaded(next, id);
-	if (host) host->configure(next ? id : "");
-	if (next) {
-		if (next->registerPrelude) next->registerPrelude();
-	} else if (gea_plugin_cpp_register_prelude) {
-		gea_plugin_cpp_register_prelude();
-	}
+	if (gea_plugin_cpp_register_prelude) gea_plugin_cpp_register_prelude();
+}
+
+void Runtime::mountApp(const RuntimeOptions &options)
+{
 	g_animationsScanned = false;
-	services::AppState::unlock();
 #if defined(ESP_PLATFORM)
 	services::AppRunner::initApplication(options.width, options.height);
 #else
 	app::Application::init(options.width, options.height, GEA_EMBEDDED_CSS_LAYOUT_DEVICE_PIXEL_RATIO);
 #endif
-	// Present the new program at once rather than on the next timer tick.
+}
+
+void Runtime::presentFrame(const RuntimeOptions &options)
+{
 	events::Event frame{};
 	frame.type = events::EventType::Frame;
 	dispatch_event(frame, options);
 }
-
-void switchProgram(const RuntimeOptions &options)
-{
-	char id[64];
-	if (!program::takeLaunchRequest(id, sizeof(id))) return;
-	program::Host *host = program::host();
-	if (id[0] && !host) {
-		program::setLastError("this firmware cannot load programs");
-		return;
-	}
-	if (std::strcmp(id, program::runningId()) == 0 && (id[0] == '\0') == (program::loaded() == nullptr)) return;
-	// Leaving the firmware's own program: it keeps running (and animating its
-	// loading screen) while the next program is read in.
-	if (id[0] && !program::loaded()) {
-		char error[160] = "";
-		if (host->beginLoad(id, error, sizeof(error))) {
-			std::snprintf(g_programLoadingId, sizeof(g_programLoadingId), "%s", id);
-			g_programLoading = true;
-			return;
-		}
-		if (error[0]) {
-			completeSwitch(options, id, false, error);
-			return;
-		}
-	}
-	completeSwitch(options, id, false, nullptr);
-}
-
-// Completes a background load once it is in; until then the loop runs frames.
-bool finishProgramLoad(const RuntimeOptions &options)
-{
-	if (!g_programLoading || !program::host()->loadDone()) return false;
-	g_programLoading = false;
-	completeSwitch(options, g_programLoadingId, true, nullptr);
-	return true;
-}
 #endif
-
-#endif
-
-}  // namespace
 
 void Runtime::requestUiPause(bool paused)
 {
@@ -734,12 +616,8 @@ void Runtime::run(const RuntimeOptions &options)
 			dispatch_event(refresh, options);
 			continue;
 		}
-#if GEA_EMBEDDED_GEAPP_HOST && (!defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) || !GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT)
-		if (finishProgramLoad(options)) continue;
-		if (!g_programLoading && program::launchPending()) {
-			switchProgram(options);
-			continue;
-		}
+#if !defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) || !GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
+		if (gea_runtime_between_frames(options)) continue;
 #endif
 		events::Event event{};
 		if (services::FrameScheduler::receiveEvent(&event)) {
@@ -751,3 +629,13 @@ void Runtime::run(const RuntimeOptions &options)
 }
 
 }  // namespace gea::framework
+
+// A single app has nothing to do between frames and never yields a gesture
+// early. A system shell that switches programs defines both (runtime.h).
+extern "C" __attribute__((weak)) bool gea_runtime_between_frames(const gea::framework::RuntimeOptions &options)
+{
+	(void)options;
+	return false;
+}
+
+extern "C" __attribute__((weak)) bool gea_runtime_should_yield() { return false; }

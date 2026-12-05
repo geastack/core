@@ -3,6 +3,13 @@
 
 #include "power.h"
 
+namespace gea::host::haptics {
+// The device's vibration switch (a system setting): while off, Haptics.vibrate
+// does nothing and reports false. On by default.
+bool enabled();
+void setEnabled(bool on);
+}  // namespace gea::host::haptics
+
 namespace gea::host {
 
 // Battery state for app code. level() is the charge percentage (0-100) read from
@@ -26,6 +33,7 @@ inline constexpr BatteryFacade Battery{};
 
 struct HapticsFacade {
   bool vibrate(double durationMs, double strength = 100) const {
+    if (!haptics::enabled()) return false;
     return gea::platform::power::Power::vibrate(durationMs, static_cast<int>(strength));
   }
 };

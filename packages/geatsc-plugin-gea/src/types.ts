@@ -24,6 +24,7 @@ export interface HostShimDefinitions {
   >;
   nativeTypes?: Record<string, string>;
   nativeReferenceIdentities?: string[];
+  nativeNonNullableCarriers?: string[];
   /** Identity-preserving views: destination carrier -> source carrier -> {value} template. */
   nativeViews?: Record<string, Record<string, string>>;
   /**
@@ -43,6 +44,7 @@ export interface HostShimDefinitions {
    */
   nativeConstructors?: Record<string, string>;
   hostGlobalObjects?: Record<string, string>;
+  hostInstanceTests?: Record<string, string>;
   /**
    * The C++ TYPE of each `hostGlobalObjects` value, keyed by the same global
    * name -- `window` -> `gea::host::WindowFacade` for the
@@ -76,7 +78,7 @@ export interface HostShimDefinitions {
   hostNamespacePropertyAccessors?: Record<string, string[]>;
   hostNamespacePropertySetters?: Record<string, Record<string, string>>;
   documentMethods?: Record<string, string>;
-  nativeDocumentMethods?: Record<string, NativeNamespaceMethodBinding>;
+  nativeDocumentMethods?: Record<string, NativeDocumentMethodBinding>;
   /**
    * Intrinsic JSX tags whose SINGLE-TEXT-RUN form is a text node rather than a
    * view container.
@@ -143,6 +145,30 @@ export interface NativeMemberBinding {
   receiverTypes?: string[];
   emit?: string;
   returnType?: string;
+  /** Registered source declaration of an ordinary native getter result sharing a C++ carrier. */
+  resultDeclaration?: string;
+  /** Registered source declaration of the native element in an owned array getter result. */
+  resultArrayElementDeclaration?: string;
+  /** Source value represented by an empty native getter result. */
+  optionalResultAbsence?: 'null' | 'undefined';
+  /** Nullable native view of this getter's result, preserving the original native object identity. */
+  nullableNativeResult?: { backing: string; emit: string };
+  /** Fixed arguments which require a native handle without JavaScript coercion. */
+  checkedNativeArguments?: Readonly<Record<number, string>>;
+  nullableNativeArguments?: readonly number[];
+  nativeArgumentBrandChecks?: readonly number[];
+  /** Fixed method arguments converted to JavaScript strings after method selection. */
+  stringArguments?: readonly number[];
+  /** A direct member read may observe this native receiver test at Get time. */
+  receiverPresenceTest?: string;
+  perNativeReceiver?: true;
+  storeArgument?: 'nullable-dom-string';
+  /** This getter cannot publish its receiver, invoke source, or mutate it. */
+  doesNotPublishReceiver?: true;
+  /** This native setter preserves its own property descriptor. The setter may invoke source callbacks. */
+  preservesOwnDescriptor?: true;
+  /** This getter returns a snapshot of the installed ambient native event. */
+  returnsAmbientEventSnapshot?: true;
   noThrow?: boolean;
   argumentRoles?: readonly HostRuntimeCallableArgumentRole[];
   dynamicRecordSchemas?: readonly HostRuntimeDynamicRecordSchema[];
@@ -151,9 +177,17 @@ export interface NativeMemberBinding {
 export interface NativeNamespaceMethodBinding {
   emit: string;
   returnType?: string;
+  untypedResultDeclaration?: string;
   noThrow?: boolean;
   argumentRoles?: readonly HostRuntimeCallableArgumentRole[];
   dynamicRecordSchemas?: readonly HostRuntimeDynamicRecordSchema[];
+}
+
+export interface NativeDocumentMethodBinding extends NativeNamespaceMethodBinding {
+  /** Additional evaluated arguments this host entry may omit. */
+  ignoredTrailingArguments?: number;
+  /** Fixed method arguments converted to DOMString before the host call. */
+  stringArguments?: readonly number[];
 }
 
 export type HostRuntimeValueRole = "checker-carrier" | "dynamic-value";

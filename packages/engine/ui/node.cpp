@@ -83,6 +83,12 @@ NodeHandle NodeHandle::firstChildHandle() const
 	return NodeHandle(Tree::instance().firstChildOf(id()));
 }
 
+NodeHandle NodeHandle::lastChildHandle() const
+{
+	if (!valid()) return NodeHandle();
+	return NodeHandle(Tree::instance().node(id()).last_child);
+}
+
 NodeHandle NodeHandle::nextSiblingHandle() const
 {
 	if (!valid()) return NodeHandle();
@@ -491,11 +497,91 @@ std::string NodeHandle::domNodeName() const
 	return qualified;
 }
 
+static bool isHtmlElement(const NodeHandle &node)
+{
+	const auto *uri = node.namespaceURI();
+	return uri && *uri == "http://www.w3.org/1999/xhtml";
+}
+
+static std::string asciiLowercase(std::string text)
+{
+	for (auto &ch : text)
+		if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + ('a' - 'A'));
+	return text;
+}
+
+std::string NodeHandle::domContentEditable() const
+{
+	if (!isHtmlElement(*this)) return {};
+	if (!hasAttribute("contenteditable")) return "inherit";
+	auto value = asciiLowercase(getAttribute("contenteditable"));
+	if (value.empty()) return "true";
+	if (value == "true" || value == "false" || value == "plaintext-only") return value;
+	return "inherit";
+}
+
+std::string NodeHandle::domInputType() const
+{
+	if (!isHtmlElement(*this) || std::string_view(tagName()) != "input") return {};
+	auto value = asciiLowercase(getAttribute("type"));
+	static constexpr std::string_view known[] = {
+		"hidden", "text", "search", "tel", "url", "email", "password",
+		"date", "month", "week", "time", "datetime-local", "number", "range",
+		"color", "checkbox", "radio", "file", "submit", "image", "reset", "button"
+	};
+	return std::find(std::begin(known), std::end(known), value) != std::end(known) ? value : "text";
+}
+
+std::string NodeHandle::domTextContent() const
+{
+	if (const auto *data = characterData()) return *data;
+	if (!valid()) return {};
+
+	const auto &tree = Tree::instance();
+	const int root = id();
+	int current = root;
+	std::string result;
+	while (true) {
+		const auto &node = tree.node(current);
+		const int type = static_cast<int>(NodeHandle(current).nodeType);
+		// Native text-bearing elements keep their inline text on the element
+		// itself, before the separately allocated child nodes.
+		if (type == 1 || type == 3) result += node.text.str();
+		if ((type == 1 || type == 11) && node.first_child >= 0) {
+			current = node.first_child;
+			continue;
+		}
+		while (current != root && tree.node(current).next_sibling < 0) current = tree.node(current).parent;
+		if (current == root) return result;
+		current = tree.node(current).next_sibling;
+	}
+}
+
 const std::string *NodeHandle::characterData() const
 {
 	const int type = static_cast<int>(nodeType);
 	if (type != 3 && type != 8) return nullptr;
 	return &Tree::instance().node(id()).text.str();
+}
+
+void NodeHandle::setDomTextContent(const char *text) const
+{
+	const int type = static_cast<int>(nodeType);
+	if (type == 3 || type == 8) {
+		setCharacterData(text);
+		return;
+	}
+	if (type != 1 && type != 11) return;
+
+	auto &tree = Tree::instance();
+	NodeHandle replacement;
+	if (text && *text) {
+		replacement = NodeHandle(tree.createText());
+		replacement.setText(text);
+	}
+	setText("");
+	while (auto child = firstChildHandle()) removeChild(child);
+	if (replacement) appendChild(replacement);
 }
 
 void NodeHandle::setCharacterData(const char *text) const
@@ -510,6 +596,12 @@ const std::string *NodeHandle::namespaceURI() const
 	static const std::string html = "http://www.w3.org/1999/xhtml";
 	if (!metadata || !metadata->hasExplicitNamespace) return &html;
 	return metadata->namespaceUri == kInvalidCssAtom ? nullptr : &cssAtomString(metadata->namespaceUri);
+}
+
+bool NodeHandle::isHtmlIFrame() const
+{
+	const auto *metadata = valid() ? rareDataFor(id()) : nullptr;
+	return metadata && metadata->htmlIFrameIdentity;
 }
 
 const std::string *NodeHandle::namespacePrefix() const
@@ -556,6 +648,18 @@ bool NodeHandle::removeEventListener(const char *type, gea::framework::events::E
 {
 	if (!valid()) return false;
 	return Tree::instance().removeEventListener(id(), type, listenerId);
+}
+
+gea::framework::events::EventListenerId NodeHandle::addOwnedEventListener(
+    const char *type, gea::framework::events::EventListener listener, const void *identity, bool capture, bool once) const
+{
+	if (!valid() || !identity) return gea::framework::events::kInvalidEventListenerId;
+	return Tree::instance().setOwnedEventListener(id(), type, std::move(listener), identity, capture, once);
+}
+
+bool NodeHandle::removeOwnedEventListener(const char *type, const void *identity, bool capture) const
+{
+	return valid() && Tree::instance().removeOwnedEventListener(id(), type, identity, capture);
 }
 
 }  // namespace gea::embedded::ui

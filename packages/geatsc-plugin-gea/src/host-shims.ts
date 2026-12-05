@@ -2,7 +2,7 @@ import { extendRtcShims } from "./rtc-shims.js";
 import { extendWorkerShims } from "./worker-shims.js";
 import { extendAudioWorkletShims } from "./audio-worklet-shims.js";
 import { fileURLToPath } from "node:url";
-import type { HostShimDefinitions } from "./types.js";
+import type { HostShimDefinitions, NativeMemberBinding } from "./types.js";
 import {
   geaHostExternDeclarations,
   geaVirtualListRowHeightEmit,
@@ -35,6 +35,7 @@ const NODE_HANDLE_RECEIVER_TYPES = [
   "ButtonElement",
   "InputElement",
 ];
+const DOM_ELEMENT_METHOD_PRESENT = "(static_cast<int>(({receiver}).nodeType) == 1)";
 
 // Receiver type names for the event a listener is handed. One native struct
 // backs every gea event (`gea::framework::events::PointerEvent`), so the
@@ -66,6 +67,24 @@ const EVENT_RECEIVER_TYPES = [
   "InputEvent",
   "KeyEvent",
 ];
+
+const TOUCH_POINT = "gea::framework::events::TouchPoint";
+const TOUCH_POINT_RECEIVER_TYPES = [TOUCH_POINT, "TouchPoint"];
+const TOUCH_LIST_RECEIVER_TYPES = [
+  "gea::framework::events::PointerEvent",
+  "TouchEvent",
+];
+const touchListGetter = (
+  field: "touches" | "targetTouches" | "changedTouches",
+): NativeMemberBinding => ({
+  // The event owns fixed buffers. The source array can outlive the dispatch,
+  // so copy exactly the active points into independently owned native storage.
+  emit: `([](const auto &event) { const auto &points = event.${field}; const auto count = std::clamp(event.${field}Length, 0, static_cast<int>(std::size(points))); auto list = gea::makeRef<gea::ArrayObject<${TOUCH_POINT}>>(); list->reserve(count); for (int i = 0; i < count; ++i) list->push(points[i]); return list; })({receiver})`,
+  returnType: `gea::Ref<gea::ArrayObject<${TOUCH_POINT}>>`,
+  resultArrayElementDeclaration: "TouchPoint",
+  receiverTypes: TOUCH_LIST_RECEIVER_TYPES,
+  doesNotPublishReceiver: true,
+});
 
 // Receiver type names for the two WebRTC/WebSocket host wrappers. Both the
 // qualified storage type and the interface name a declaration site spells
@@ -310,7 +329,9 @@ export function createGeaHostShims(): HostShimDefinitions {
         // gea runtime is written against all lower to that one concrete handle, so
         // component templates flow as `NodeHandle` end-to-end with no `gea_cpp_value`
         // record bridge.
+        nativeNonNullableCarriers: ["gea::host::DocumentFacade", "gea::host::SelectionFacade", TOUCH_POINT],
         nativeReferenceIdentities: [
+          "gea::host::WindowFacade",
           "gea::embedded::ui::NodeHandle",
           "gea::embedded::ui::ChildNodeList",
           "gea::framework::events::EventTarget",
@@ -363,7 +384,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           // record the listener adapter cannot build from `PointerEvent&`, so the
           // app aborted on the first scroll.
           Event: "gea::framework::events::PointerEvent",
-          TouchPoint: "gea::framework::events::TouchPoint",
+          TouchPoint: TOUCH_POINT,
           // The text-input half of the same join. `onInput={e => ...}` /
           // `onKeyDown={e => ...}` declare `InputEvent` / `KeyEvent` (index.d.ts),
           // and the engine dispatches the SAME `PointerEvent&` for them: the macOS
@@ -386,6 +407,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           // `event.currentTarget.getAttribute("value")`.
           InputEventTarget: "gea::framework::events::EventTarget",
           GeaWindow: "gea::host::WindowFacade",
+          GeaHTMLIFrameElementInterface: "gea::host::HTMLIFrameElementInterface",
           GeaDocumentSelection: "gea::host::SelectionFacade",
           PressEventTarget: "gea::framework::events::EventTarget",
           // gea-embedded's own element interfaces (index.d.ts) — without these a
@@ -550,6 +572,9 @@ export function createGeaHostShims(): HostShimDefinitions {
           // NVS-backed facade rather than the standalone in-memory runtime store. This
           // also makes the `localStorage.length` property read lower to the facade.
           localStorage: "gea::host::Storage",
+        },
+        hostInstanceTests: {
+          "gea::host::HTMLIFrameElementInterface": "gea::host::isHtmlIFrame",
         },
         // The C++ type of each object named above, read off the host's own headers
         // (`packages/host/include/host/{navigator,window,storage}.h`). See
@@ -1072,6 +1097,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             write: "gea::host::navigator.bluetooth.central.write",
             read: "gea::host::navigator.bluetooth.central.read",
             requestRead: "gea::host::navigator.bluetooth.central.requestRead",
+            select: "gea::host::navigator.bluetooth.central.select",
             disconnect: "gea::host::navigator.bluetooth.central.disconnect",
           },
           "bluetooth.central": {
@@ -1094,6 +1120,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             write: "gea::host::navigator.bluetooth.central.write",
             read: "gea::host::navigator.bluetooth.central.read",
             requestRead: "gea::host::navigator.bluetooth.central.requestRead",
+            select: "gea::host::navigator.bluetooth.central.select",
             disconnect: "gea::host::navigator.bluetooth.central.disconnect",
           },
           "navigator.bluetooth.central": {
@@ -1116,6 +1143,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             write: "gea::host::navigator.bluetooth.central.write",
             read: "gea::host::navigator.bluetooth.central.read",
             requestRead: "gea::host::navigator.bluetooth.central.requestRead",
+            select: "gea::host::navigator.bluetooth.central.select",
             disconnect: "gea::host::navigator.bluetooth.central.disconnect",
           },
           "bluetooth.mouse": {
@@ -1898,6 +1926,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           },
           window: {
             document: "gea::host::documentValue",
+            HTMLIFrameElement: "gea::host::htmlIFrameElementInterface",
             ErrorEvent: "gea::Undefined{}",
             attachEvent: "gea::Undefined{}",
             detachEvent: "gea::Undefined{}",
@@ -2096,20 +2125,26 @@ export function createGeaHostShims(): HostShimDefinitions {
           // record-typed `document` (an app-side ambient `declare const document:
           // {…}`) produces `document()->createElement(…)` — a compile error on the
           // by-reference host Document.
-          // The argument passes through untouched — Document::createElement/createText
-          // take both `const char *` and `const std::string &`, covering every form
-          // geatsc emits for the argument (no .c_str() adaptation in the template).
+          // The native factory takes the tag after the DOMString conversion.
           createElement: {
             emit: "gea::embedded::ui::Document::instance().createElement(({arg0}))",
             returnType: "gea::embedded::ui::NodeHandle",
+            untypedResultDeclaration: "Element",
+            // The native document has no custom element registry. The JavaScript
+            // options operand is evaluated, but only the tag reaches the factory.
+            ignoredTrailingArguments: 1,
+            stringArguments: [0],
           },
           createElementNS: {
             emit: "gea::host::documentCreateElementNS(({arg0}), ({arg1}))",
             returnType: "gea::embedded::ui::NodeHandle",
+            untypedResultDeclaration: "Element",
+            stringArguments: [1],
           },
           createTextNode: {
             emit: "gea::embedded::ui::Document::instance().createText(({arg0}))",
             returnType: "gea::embedded::ui::NodeHandle",
+            stringArguments: [0],
           },
           // Like `createElement`/`createText` above, the argument passes through
           // untouched: `Document::getElementById`/`querySelector`/`querySelectorAll`
@@ -2198,6 +2233,16 @@ export function createGeaHostShims(): HostShimDefinitions {
             { emit: "((void)({receiver}), std::string(\"#document\"))", returnType: "std::string", receiverTypes: ["gea::host::DocumentFacade"] },
             { emit: "({receiver}).domNodeName()", returnType: "std::string", receiverTypes: NODE_HANDLE_RECEIVER_TYPES },
           ],
+          contentEditable: [{
+            emit: "([&]() -> gea::Optional<std::string> { auto value = ({receiver}).domContentEditable(); return value.empty() ? gea::Optional<std::string>{} : gea::Optional<std::string>(std::move(value)); }())",
+            returnType: "gea::Optional<std::string>",
+            optionalResultAbsence: "undefined",
+            receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
+          }],
+          textContent: [
+            { emit: "((void)({receiver}), nullptr)", returnType: "std::nullptr_t", receiverTypes: ["gea::host::DocumentFacade"] },
+            { emit: "({receiver}).domTextContent()", returnType: "std::string", receiverTypes: NODE_HANDLE_RECEIVER_TYPES },
+          ],
           tagName: [{
             emit: "({receiver}).domNodeName()",
             returnType: "std::string",
@@ -2211,11 +2256,13 @@ export function createGeaHostShims(): HostShimDefinitions {
           namespaceURI: [{
             emit: "([&]() -> gea::Optional<std::string> { const auto* value = ({receiver}).namespaceURI(); return value ? gea::Optional<std::string>(*value) : gea::Optional<std::string>{}; }())",
             returnType: "gea::Optional<std::string>",
+            optionalResultAbsence: "null",
             receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
           }],
           prefix: [{
             emit: "([&]() -> gea::Optional<std::string> { const auto* value = ({receiver}).namespacePrefix(); return value ? gea::Optional<std::string>(*value) : gea::Optional<std::string>{}; }())",
             returnType: "gea::Optional<std::string>",
+            optionalResultAbsence: "null",
             receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
           }],
           oninput: [{
@@ -2252,25 +2299,60 @@ export function createGeaHostShims(): HostShimDefinitions {
             emit: WINDOW_EVENT_VALUE,
             returnType: "gea::Optional<gea::framework::events::PointerEvent>",
             receiverTypes: ["gea::host::WindowFacade", "GeaWindow"],
+            returnsAmbientEventSnapshot: true,
+          }],
+          window: [{
+            emit: "((void)({receiver}), gea::host::window)",
+            returnType: "gea::host::WindowFacade",
+            resultDeclaration: "GeaWindow",
+            receiverTypes: ["gea::host::WindowFacade", "GeaWindow"],
           }],
           document: [{
             emit: "gea::host::documentValue",
             returnType: "gea::host::DocumentFacade",
             receiverTypes: ["gea::host::WindowFacade", "GeaWindow"],
           }],
+          HTMLIFrameElement: [{
+            emit: "gea::host::htmlIFrameElementInterface",
+            returnType: "gea::host::HTMLIFrameElementInterface",
+            receiverTypes: ["gea::host::WindowFacade", "GeaWindow"],
+          }],
           defaultView: [{
             emit: "gea::host::window",
             returnType: "gea::host::WindowFacade",
+            resultDeclaration: "GeaWindow",
             receiverTypes: ["gea::host::DocumentFacade", "Document"],
+          }],
+          createRange: [{
+            emit: "((void)({receiver}), gea::Undefined{})",
+            returnType: "gea::Undefined",
+            receiverTypes: ["gea::host::DocumentFacade"],
+          }],
+          rangeCount: [{
+            emit: "static_cast<double>(({receiver}).rangeCount())",
+            returnType: "double",
+            receiverTypes: ["gea::host::SelectionFacade"],
+          }],
+          extend: [{
+            emit: "((void)({receiver}), gea::Undefined{})",
+            returnType: "gea::Undefined",
+            receiverTypes: ["gea::host::SelectionFacade"],
+          }],
+          addRange: [{
+            emit: "((void)({receiver}), gea::Undefined{})",
+            returnType: "gea::Undefined",
+            receiverTypes: ["gea::host::SelectionFacade"],
           }],
           anchorNode: [{
             emit: "({receiver}).state().anchorNode",
             returnType: "gea::embedded::ui::NodeHandle",
+            resultDeclaration: "Node",
             receiverTypes: ["gea::host::SelectionFacade"],
           }],
           focusNode: [{
             emit: "({receiver}).state().focusNode",
             returnType: "gea::embedded::ui::NodeHandle",
+            resultDeclaration: "Node",
             receiverTypes: ["gea::host::SelectionFacade"],
           }],
           anchorOffset: [{ emit: "static_cast<double>(({receiver}).state().anchorOffset)", returnType: "double", receiverTypes: ["gea::host::SelectionFacade"] }],
@@ -2341,15 +2423,32 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "std::string(({receiver}).typeName())",
               returnType: "std::string",
               receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
+            },
+            {
+              emit: "([&]() -> gea::Optional<std::string> { auto value = ({receiver}).domInputType(); return value.empty() ? gea::Optional<std::string>{} : gea::Optional<std::string>(std::move(value)); }())",
+              returnType: "gea::Optional<std::string>",
+              optionalResultAbsence: "undefined",
+              receiverTypes: ["InputElement", "HTMLInputElement"],
             },
           ],
-          button: [{ emit: "static_cast<double>(({receiver}).button)", returnType: "double", receiverTypes: EVENT_RECEIVER_TYPES }],
-          buttons: [{ emit: "static_cast<double>(({receiver}).buttons)", returnType: "double", receiverTypes: EVENT_RECEIVER_TYPES }],
+          button: [{ emit: "static_cast<double>(({receiver}).button)", returnType: "double", receiverTypes: EVENT_RECEIVER_TYPES, doesNotPublishReceiver: true }],
+          buttons: [{ emit: "static_cast<double>(({receiver}).buttons)", returnType: "double", receiverTypes: EVENT_RECEIVER_TYPES, doesNotPublishReceiver: true }],
+          touches: [touchListGetter("touches")],
+          targetTouches: [touchListGetter("targetTouches")],
+          changedTouches: [touchListGetter("changedTouches")],
+          identifier: [{
+            emit: "static_cast<double>(({receiver}).identifier)",
+            returnType: "double",
+            receiverTypes: TOUCH_POINT_RECEIVER_TYPES,
+            doesNotPublishReceiver: true,
+          }],
           pointerId: [
             {
               emit: "static_cast<double>(({receiver}).pointerId)",
               returnType: "double",
               receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
             },
           ],
           pressId: [
@@ -2357,6 +2456,7 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "static_cast<double>(({receiver}).pressId)",
               returnType: "double",
               receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
             },
           ],
           pressValue: [
@@ -2364,6 +2464,7 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "static_cast<double>(({receiver}).pressValue)",
               returnType: "double",
               receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
             },
           ],
           // `KeyEvent.keyCode` / `.which` (index.d.ts). One engine field backs both,
@@ -2374,6 +2475,7 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "static_cast<double>(({receiver}).keyCode)",
               returnType: "double",
               receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
             },
           ],
           which: [
@@ -2381,6 +2483,31 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "static_cast<double>(({receiver}).keyCode)",
               returnType: "double",
               receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
+            },
+          ],
+          eventPhase: [
+            {
+              emit: "static_cast<double>(({receiver}).eventPhase)",
+              returnType: "double",
+              receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
+            },
+          ],
+          bubbles: [
+            {
+              emit: "(({receiver}).bubbles)",
+              returnType: "bool",
+              receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
+            },
+          ],
+          cancelable: [
+            {
+              emit: "(({receiver}).cancelable)",
+              returnType: "bool",
+              receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
             },
           ],
           defaultPrevented: [
@@ -2388,6 +2515,7 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "static_cast<bool>(({receiver}).defaultPrevented)",
               returnType: "bool",
               receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
             },
           ],
           // Typed native keyboard carrier fields, populated by the host. No
@@ -2397,6 +2525,7 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "(({receiver}).key)",
               returnType: "std::string",
               receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
             },
           ],
           code: [
@@ -2404,6 +2533,7 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "(({receiver}).code)",
               returnType: "std::string",
               receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
             },
           ],
           altKey: [
@@ -2411,6 +2541,7 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "(({receiver}).altKey)",
               returnType: "bool",
               receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
             },
           ],
           ctrlKey: [
@@ -2418,6 +2549,7 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "(({receiver}).ctrlKey)",
               returnType: "bool",
               receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
             },
           ],
           metaKey: [
@@ -2425,6 +2557,7 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "(({receiver}).metaKey)",
               returnType: "bool",
               receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
             },
           ],
           shiftKey: [
@@ -2432,6 +2565,7 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "(({receiver}).shiftKey)",
               returnType: "bool",
               receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
             },
           ],
           repeat: [
@@ -2439,6 +2573,7 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "(({receiver}).repeat)",
               returnType: "bool",
               receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
             },
           ],
           isComposing: [
@@ -2446,6 +2581,7 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "(({receiver}).isComposing)",
               returnType: "bool",
               receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
             },
           ],
           // The node an event names. Both are real members of the engine's event
@@ -2458,6 +2594,17 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "(({receiver}).target)",
               returnType: "gea::framework::events::EventTarget",
               receiverTypes: EVENT_RECEIVER_TYPES,
+              nullableNativeResult: {
+                backing: "gea::embedded::ui::NodeHandle",
+                emit: "([](const auto &target) { using Node = gea::embedded::ui::NodeHandle; return target.valid() ? gea::Optional<Node>{Node(target)} : gea::Optional<Node>{}; })(({receiver}).target)",
+              },
+            },
+            {
+              emit: "gea::embedded::ui::NodeHandle(({receiver}).target)",
+              returnType: "gea::embedded::ui::NodeHandle",
+              resultDeclaration: "Element",
+              receiverTypes: TOUCH_POINT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
             },
           ],
           currentTarget: [
@@ -2473,6 +2620,7 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "static_cast<double>(({receiver}).x)",
               returnType: "double",
               receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
             },
           ],
           y: [
@@ -2481,48 +2629,55 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "static_cast<double>(({receiver}).y)",
               returnType: "double",
               receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
             },
           ],
           clientX: [
             {
               emit: "static_cast<double>(({receiver}).clientX)",
               returnType: "double",
-              receiverTypes: EVENT_RECEIVER_TYPES,
+              receiverTypes: [...EVENT_RECEIVER_TYPES, ...TOUCH_POINT_RECEIVER_TYPES],
+              doesNotPublishReceiver: true,
             },
           ],
           clientY: [
             {
               emit: "static_cast<double>(({receiver}).clientY)",
               returnType: "double",
-              receiverTypes: EVENT_RECEIVER_TYPES,
+              receiverTypes: [...EVENT_RECEIVER_TYPES, ...TOUCH_POINT_RECEIVER_TYPES],
+              doesNotPublishReceiver: true,
             },
           ],
           pageX: [
             {
               emit: "static_cast<double>(({receiver}).pageX)",
               returnType: "double",
-              receiverTypes: EVENT_RECEIVER_TYPES,
+              receiverTypes: [...EVENT_RECEIVER_TYPES, ...TOUCH_POINT_RECEIVER_TYPES],
+              doesNotPublishReceiver: true,
             },
           ],
           pageY: [
             {
               emit: "static_cast<double>(({receiver}).pageY)",
               returnType: "double",
-              receiverTypes: EVENT_RECEIVER_TYPES,
+              receiverTypes: [...EVENT_RECEIVER_TYPES, ...TOUCH_POINT_RECEIVER_TYPES],
+              doesNotPublishReceiver: true,
             },
           ],
           screenX: [
             {
               emit: "static_cast<double>(({receiver}).screenX)",
               returnType: "double",
-              receiverTypes: EVENT_RECEIVER_TYPES,
+              receiverTypes: [...EVENT_RECEIVER_TYPES, ...TOUCH_POINT_RECEIVER_TYPES],
+              doesNotPublishReceiver: true,
             },
           ],
           screenY: [
             {
               emit: "static_cast<double>(({receiver}).screenY)",
               returnType: "double",
-              receiverTypes: EVENT_RECEIVER_TYPES,
+              receiverTypes: [...EVENT_RECEIVER_TYPES, ...TOUCH_POINT_RECEIVER_TYPES],
+              doesNotPublishReceiver: true,
             },
           ],
           // `RotaryEvent.delta` -- the engine's own field, written by
@@ -2533,6 +2688,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             {
               emit: "static_cast<double>(({receiver}).delta)",
               returnType: "double",
+              doesNotPublishReceiver: true,
               receiverTypes: [
                 "gea::framework::events::PointerEvent",
                 "RotaryEvent",
@@ -2543,12 +2699,12 @@ export function createGeaHostShims(): HostShimDefinitions {
           // the host's wheel bridge (macOS `geaDispatchWheel`) before dispatch
           // and converted to CSS px with clientX/clientY. `phase` /
           // `momentumPhase` are the gea trackpad-phase extension.
-          deltaX: [{ emit: "(({receiver}).deltaX)", returnType: "double", receiverTypes: EVENT_RECEIVER_TYPES }],
-          deltaY: [{ emit: "(({receiver}).deltaY)", returnType: "double", receiverTypes: EVENT_RECEIVER_TYPES }],
-          deltaZ: [{ emit: "(({receiver}).deltaZ)", returnType: "double", receiverTypes: EVENT_RECEIVER_TYPES }],
-          deltaMode: [{ emit: "static_cast<double>(({receiver}).deltaMode)", returnType: "double", receiverTypes: EVENT_RECEIVER_TYPES }],
-          phase: [{ emit: "(({receiver}).wheelPhase)", returnType: "std::string", receiverTypes: EVENT_RECEIVER_TYPES }],
-          momentumPhase: [{ emit: "(({receiver}).momentumPhase)", returnType: "std::string", receiverTypes: EVENT_RECEIVER_TYPES }],
+          deltaX: [{ emit: "(({receiver}).deltaX)", returnType: "double", receiverTypes: EVENT_RECEIVER_TYPES, doesNotPublishReceiver: true }],
+          deltaY: [{ emit: "(({receiver}).deltaY)", returnType: "double", receiverTypes: EVENT_RECEIVER_TYPES, doesNotPublishReceiver: true }],
+          deltaZ: [{ emit: "(({receiver}).deltaZ)", returnType: "double", receiverTypes: EVENT_RECEIVER_TYPES, doesNotPublishReceiver: true }],
+          deltaMode: [{ emit: "static_cast<double>(({receiver}).deltaMode)", returnType: "double", receiverTypes: EVENT_RECEIVER_TYPES, doesNotPublishReceiver: true }],
+          phase: [{ emit: "(({receiver}).wheelPhase)", returnType: "std::string", receiverTypes: EVENT_RECEIVER_TYPES, doesNotPublishReceiver: true }],
+          momentumPhase: [{ emit: "(({receiver}).momentumPhase)", returnType: "std::string", receiverTypes: EVENT_RECEIVER_TYPES, doesNotPublishReceiver: true }],
           // `<virtual-list>`'s scroll geometry, read off the engine's own
           // accessors rather than through the dynamic element-property table.
           // `scrollTop`/`scrollLeft` are the standard layout scroll offsets every
@@ -2570,6 +2726,7 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "static_cast<double>(gea::embedded::ui::Tree::instance().scrollTop(({receiver}).id()))",
               returnType: "double",
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
             },
           ],
           scrollLeft: [
@@ -2577,6 +2734,7 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "static_cast<double>(gea::embedded::ui::Tree::instance().scrollLeft(({receiver}).id()))",
               returnType: "double",
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
             },
           ],
           classList: [
@@ -2722,6 +2880,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             {
               emit: "({receiver}).parentHandle()",
               returnType: "gea::embedded::ui::NodeHandle",
+              resultDeclaration: "Node",
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
             },
           ],
@@ -2742,6 +2901,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             {
               emit: "gea::host::documentValue",
               returnType: "gea::host::DocumentFacade",
+              resultDeclaration: "Document",
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
             },
           ],
@@ -2764,6 +2924,15 @@ export function createGeaHostShims(): HostShimDefinitions {
             {
               emit: "({receiver}).firstChildHandle()",
               returnType: "gea::embedded::ui::NodeHandle",
+              resultDeclaration: "Node",
+              receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
+            },
+          ],
+          lastChild: [
+            {
+              emit: "({receiver}).lastChildHandle()",
+              returnType: "gea::embedded::ui::NodeHandle",
+              resultDeclaration: "Node",
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
             },
           ],
@@ -2775,6 +2944,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             {
               emit: "gea_ir::domNextSibling({receiver})",
               returnType: "gea::embedded::ui::NodeHandle",
+              resultDeclaration: "Node",
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
             },
           ],
@@ -2782,6 +2952,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             {
               emit: "({receiver}).previousSiblingHandle()",
               returnType: "gea::embedded::ui::NodeHandle",
+              resultDeclaration: "Node",
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
             },
           ],
@@ -2904,6 +3075,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             {
               emit: "([&]() -> gea::Optional<std::string> { const auto* value = ({receiver}).characterData(); return value ? gea::Optional<std::string>(*value) : gea::Optional<std::string>{}; }())",
               returnType: "gea::Optional<std::string>",
+              optionalResultAbsence: "null",
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
             },
           ],
@@ -2911,6 +3083,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             {
               emit: "([&]() -> gea::Optional<std::string> { const auto* value = ({receiver}).characterData(); return value ? gea::Optional<std::string>(*value) : gea::Optional<std::string>{}; }())",
               returnType: "gea::Optional<std::string>",
+              optionalResultAbsence: "undefined",
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
             },
             {
@@ -3095,6 +3268,7 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "gea::embedded::ui::Tree::instance().setScrollTop(({receiver}).id(), static_cast<int>({value}))",
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
               returnType: "void",
+              preservesOwnDescriptor: true,
             },
           ],
           scrollLeft: [
@@ -3102,6 +3276,7 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "gea::embedded::ui::Tree::instance().setScrollLeft(({receiver}).id(), static_cast<int>({value}))",
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
               returnType: "void",
+              preservesOwnDescriptor: true,
             },
           ],
           // Generated JSX template factories initialize retained DOM nodes through
@@ -3118,6 +3293,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           textContent: [
             {
               emit: "gea_ir::domSetTextContent({receiver}, {value})",
+              storeArgument: "nullable-dom-string",
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
               returnType: "void",
             },
@@ -3125,6 +3301,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           nodeValue: [
             {
               emit: "({receiver}).setCharacterData({value})",
+              storeArgument: "nullable-dom-string",
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
               returnType: "void",
             },
@@ -4495,47 +4672,30 @@ export function createGeaHostShims(): HostShimDefinitions {
           // `document` identifier. The receiver carrier and operation role are
           // authenticated by host-runtime-v1 before this physical symbol is used.
           addEventListener: [
-            { receiverTypes: ["gea::host::DocumentFacade"], emit: "gea::embedded::ui::Document::instance().addEventListener({args})", returnType: "void" },
-            // The same member on a NODE, which is a different receiver carrier and
-            // therefore a different physical symbol -- `el.addEventListener('touchstart',
-            // handler)` written imperatively on a `Component<GeaCanvasElement>`'s `this.el`,
-            // the mirror of the `onClick={...}` a template states declaratively.
-            //
-            // Registration is the engine's own `NodeHandle::addEventListener`
-            // (`packages/engine/ui/node.h`), reached through the compiler runtime's
-            // adapter rather than named directly, because two facts about a node
-            // listener are not in the call the program wrote:
-            //
-            //   - the engine dispatches a pointer event to the node the hit test
-            //     named and does NOT walk ancestors, so a listener that must fire for
-            //     a descendant hit is registered on `body()` behind a
-            //     `Tree::containsNode` guard, with `currentTarget`/`eventPhase` set
-            //     for the handler's duration -- exactly what `cpp-mounted-lowering.ts`
-            //     emits for a mounted element listener (its `mount_*` output puts
-            //     every click listener on the body, none on a node);
-            //   - `addEventListener` takes `const char *` and a
-            //     `gea::framework::events::EventListener`, and the handler the
-            //     program passes is a compiler-side callable carrier.
-            //
-            // Both are properties of the compiler's own carriers, so the adapter is
-            // where they belong; this table states WHICH adapter, which is the
-            // question a shim table exists to answer. `void`, not the boxed
-            // `gea_cpp_value` the `Document` row above returns: nothing about a node
-            // listener registration is dynamic, and the declaration says `void`.
+            { receiverTypes: ["gea::host::DocumentFacade"], emit: "gea::embedded::ui::Document::instance().addEventListener({args})", returnType: "void", perNativeReceiver: true },
+            // Explicit DOM registration is allocation-owned and preserves the
+            // callback identity and capture options used by removeEventListener.
+            // JSX attribute handlers keep their legacy delegation adapter.
             {
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
-              emit: "gea::jsx::detail::addNodeListener({receiver}, {arg0}, {arg1})",
+              emit: "gea::runtime::host::addDomEventListener({receiver}, {args})",
               returnType: "void",
+              perNativeReceiver: true,
             },
           ],
-          // Options are ordinary configuration properties; callback and event carriers stay typed.
           removeEventListener: [
             { receiverTypes: ["gea::host::DocumentFacade"], emit: "gea::embedded::ui::Document::instance().removeEventListener({args})", returnType: "void" },
+            {
+              receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
+              emit: "gea::runtime::host::removeDomEventListener({receiver}, {args})",
+              returnType: "void",
+            },
           ],
           appendChild: [
             {
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
               emit: "gea_ir::domAppendChild({receiver}, {arg0})",
+              checkedNativeArguments: { 0: "gea::embedded::ui::NodeHandle" },
             },
           ],
           // The actual native facade preserves allocation identity, validates the
@@ -4544,6 +4704,9 @@ export function createGeaHostShims(): HostShimDefinitions {
             {
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
               emit: "({receiver}).insertBefore({arg0}, {arg1})",
+              checkedNativeArguments: { 0: "gea::embedded::ui::NodeHandle", 1: "gea::embedded::ui::NodeHandle" },
+              nullableNativeArguments: [1],
+              nativeArgumentBrandChecks: [0],
               returnType: "gea::embedded::ui::NodeHandle",
             },
           ],
@@ -4553,6 +4716,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             {
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
               emit: "({receiver}).removeChild({arg0})",
+              checkedNativeArguments: { 0: "gea::embedded::ui::NodeHandle" },
               returnType: "gea::embedded::ui::NodeHandle",
             },
           ],
@@ -4575,6 +4739,8 @@ export function createGeaHostShims(): HostShimDefinitions {
             {
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
               emit: "gea::runtime::host::domRemoveAttribute({receiver}, {arg0})",
+              receiverPresenceTest: DOM_ELEMENT_METHOD_PRESENT,
+              stringArguments: [0],
               returnType: "void",
             },
           ],
@@ -4596,6 +4762,8 @@ export function createGeaHostShims(): HostShimDefinitions {
             {
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
               emit: "gea::runtime::host::domSetAttribute({receiver}, {arg0}, {arg1})",
+              receiverPresenceTest: DOM_ELEMENT_METHOD_PRESENT,
+              stringArguments: [0, 1],
               returnType: "void",
             },
           ],

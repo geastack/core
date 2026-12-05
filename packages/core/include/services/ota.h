@@ -30,3 +30,10 @@ public:
 };
 
 }  // namespace gea::framework::services
+
+// Adds routes to the device's HTTP server (a system shell's remote app
+// install). The hook gets the platform's server handle (an esp_http_server
+// httpd_handle_t on ESP32) when the server starts, or at once if it already
+// has. Call at boot; false when no more fit. A build without the HTTP server
+// does not define it: a caller that may run there declares it weak.
+extern "C" bool gea_http_server_add_routes(void (*hook)(void *httpServer));

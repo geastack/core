@@ -40,8 +40,7 @@ const manifestSources = execFileSync(
       GEA_CORE: join(coreRoot, 'packages', 'core'),
       GEA_HOST_DIR: join(coreRoot, 'packages', 'host'),
       GEA_ENGINE_DIR: join(coreRoot, 'packages', 'engine'),
-      GEA_ELEMENTS_DIR: join(coreRoot, 'packages', 'elements'),
-      GEA_GEAOS_PACKAGE_DIR: join(coreRoot, 'packages', 'geaos')
+      GEA_ELEMENTS_DIR: join(coreRoot, 'packages', 'elements')
     }
   }
 )

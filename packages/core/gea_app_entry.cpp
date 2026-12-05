@@ -13,6 +13,7 @@
 #include "host/backends.h"
 #include "host/gpio.h"
 #include "host/menu.h"
+#include "host/system.h"
 #include "host/worker.h"
 #include "ui/canvas_element.h"
 #include "ui/node_features.h"
@@ -443,7 +444,5 @@ void Application::frame(int timestampMs)
 #endif
 #endif
 }
-
-void Application::toggleSettings() {}
 
 }  // namespace gea::framework::app

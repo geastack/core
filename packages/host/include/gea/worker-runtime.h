@@ -29,6 +29,16 @@ template <typename... Arms, typename T>
 void assign(gea::TaggedUnion<Arms...> &slot, const T &value) {
   slot = gea::TaggedUnion<Arms...>::template ofArm<armIndex<T, Arms...>()>(value);
 }
+template <typename Payload, typename T>
+void assign(gea::Optional<Payload> &slot, const T &value) {
+  if constexpr (std::is_same_v<T, std::nullptr_t>) {
+    slot = gea::Optional<Payload>{};
+  } else {
+    Payload payload{};
+    assign(payload, value);
+    slot = gea::Optional<Payload>(std::move(payload));
+  }
+}
 
 inline void installRealmRuntime() {
   static const bool installed = [] {
@@ -121,14 +131,15 @@ native::MessageData cloneData(const Data &data, BufferTransferList<Buffer> &list
   native::MessageData result;
   visit(data, [&](const auto &value) {
     using T = std::decay_t<decltype(value)>;
-    if constexpr (std::is_convertible_v<T, std::string>) result = std::string(value);
+    if constexpr (std::is_same_v<T, std::nullptr_t>) result = nullptr;
+    else if constexpr (std::is_convertible_v<T, std::string>) result = std::string(value);
     else if constexpr (std::is_same_v<T, gea::Ref<gea::ArrayBuffer>>) {
       if (!value || value->detached()) throw std::runtime_error("DataCloneError: detached ArrayBuffer");
       const bool transfer = std::any_of(list.buffers.begin(), list.buffers.end(),
           [&](const auto &candidate) { return candidate.operator->() == value.operator->(); });
       if (transfer) result = value->detachBytes();
       else result = native::MessageData::Bytes(value->begin(), value->end());
-    } else static_assert(std::is_same_v<T, void>, "Only string and ArrayBuffer messages are implemented");
+    } else static_assert(std::is_same_v<T, void>, "Only null, string and ArrayBuffer messages are implemented");
   });
   for (const auto &buffer : list.buffers) if (!buffer->detached()) buffer->detachBytes();
   return result;
@@ -150,6 +161,8 @@ void deliver(const gea::CallableObject<R(E)> &handler, native::MessageEvent &mes
   auto &fields = EventFactory<E>::fields(event);
   if (std::holds_alternative<std::string>(message.data.value)) {
     assign(fields.data, std::get<std::string>(message.data.value));
+  } else if (std::holds_alternative<std::nullptr_t>(message.data.value)) {
+    assign(fields.data, nullptr);
   } else {
     assign(fields.data, gea::makeRef<gea::ArrayBuffer>(
         std::move(std::get<native::MessageData::Bytes>(message.data.value))));

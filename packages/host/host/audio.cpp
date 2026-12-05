@@ -31,6 +31,7 @@ namespace gea::platform::audio {
 __attribute__((weak)) std::uint64_t AudioSystem::playPcmStream(std::function<std::size_t(std::int16_t*, std::size_t)>) { return 0; }
 __attribute__((weak)) void AudioSystem::stopPcmStream(std::uint64_t) {}
 __attribute__((weak)) bool AudioSystem::pcmStreamSettled(std::uint64_t) { return false; }
+__attribute__((weak)) bool AudioSystem::hasOutput() { return false; }
 __attribute__((weak)) double AudioSystem::processingLatency() { return 0; }
 __attribute__((weak)) double AudioSystem::outputLatency() { return 0; }
 // Backends without a seekable file player: play from the start, report no

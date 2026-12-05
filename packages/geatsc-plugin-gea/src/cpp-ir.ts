@@ -1689,6 +1689,13 @@ const imageData565InteropSource: string[] = [
   "",
 ];
 
+const domTextContentSetterSource = [
+  "inline void domSetTextContent(gea::embedded::ui::NodeHandle node, const std::string &value) {",
+  "  node.setDomTextContent(value.c_str());",
+  "}",
+  "",
+];
+
 export function directCanvasInteropSource(
   usesCanvas: boolean,
   options: CanvasInteropOptions = {},
@@ -1717,6 +1724,7 @@ export function directCanvasInteropSource(
           "  return child;",
           "}",
           "",
+          ...domTextContentSetterSource,
         ]),
     "inline gea::embedded::ui::CanvasRenderingContext2D getCanvasContext(gea::embedded::ui::NodeHandle node, const std::string &kind) {",
     '  if (kind != "2d") return gea::embedded::ui::CanvasRenderingContext2D();',
@@ -2286,10 +2294,7 @@ function canvasInteropSource(usesCanvas: boolean, directCanvas: boolean): string
     "  gea::runtime::host::domSetInnerHtml(node, value);",
     "}",
     "",
-    "inline void domSetTextContent(gea::embedded::ui::NodeHandle node, const std::string &value) {",
-    "  if (node) node.setText(value.c_str());",
-    "}",
-    "",
+    ...domTextContentSetterSource,
     "// Same accessors for a value-bridged node. The binding matches DOM interface",
     "// names too, so a node typed `Element`/`Node` but stored as gea_cpp_value (a",
     "// value-bridged handle) routes here; recover the tree id and forward.",

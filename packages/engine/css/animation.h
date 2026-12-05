@@ -4,7 +4,7 @@
 // gea::css — animation descriptors: a keyframe track on one node property, with
 // CSS-animation timing (duration/delay/iterations/direction/fill) and an easing
 // timing function. Maps a UI Property to how its value interpolates. Header-only
-// (inline). Part of the gea CSS animation engine. See docs/geaos-grand-vision.md (M1).
+// (inline). Part of the gea CSS animation engine.
 
 #include <cmath>
 #include <algorithm>

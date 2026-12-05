@@ -275,6 +275,14 @@ public:
 	// event after each frame. Goes false on a static hold so there's no busy-render.
 	static bool gestureActiveWithin(int nowMs, int windowMs);
 	static void resetGestureState();
+	// Sees every primary touch before the app does, in logical coordinates:
+	// returning true takes the event from the app, and *changed says whether
+	// that may have changed what is on screen. One filter; null removes it.
+	using InputFilter = bool (*)(const Event &event, int x, int y, bool *changed);
+	static void setInputFilter(InputFilter filter);
+	// Takes the primary touch in progress from the app: its target gets a
+	// pointercancel and a scroll or press it started is dropped.
+	static void cancelPrimary();
 };
 
 }  // namespace gea::framework::events

@@ -57,7 +57,6 @@ public:
 	// decodes and text rasters -- so another program can mount in its place.
 	static void unmount();
 	static void frame(int timestampMs);
-	static void toggleSettings();
 };
 
 void applicationFramePerfStatsReset();

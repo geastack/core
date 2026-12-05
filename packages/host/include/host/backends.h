@@ -358,6 +358,7 @@ public:
   static std::string scanServicesAt(double index);
   static std::vector<std::uint8_t> scanManufacturerDataAt(double index);
   static void clearScan();
+  static void select(const std::string &slot);
   static void connect(const std::string &id, const std::string &services);
   static std::string link();
   static std::string linkError();
@@ -479,9 +480,7 @@ public:
   // Reads and clears the one-shot back-button-pressed flag. Polled by the
   // launcher's rAF loop; when true and Settings is visible, the launcher
   // closes Settings. Set from the platform's launcher-button task (BOOT
-  // short press on ESP32) and from an application's `_settings_toggle()`
-  // entry stub (fired by `Application::toggleSettings()` for `SettingsToggle`
-  // events posted via `gea::geaos::queueSettingsToggle()`).
+  // short press on ESP32).
   static bool consumeBackButton();
 };
 

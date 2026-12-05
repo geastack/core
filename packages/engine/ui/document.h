@@ -72,6 +72,7 @@ public:
 	// (e.g. the <input> VirtualKeyboard focus hook) still see it. Returns the
 	// TYPED handle — boxing happens only if the caller stores it dynamically.
 	NodeHandle createElement(const char *tag) const;
+	NodeHandle createIFrame() const;
 	NodeHandle createElement(const std::string &tag) const { return createElement(tag.c_str()); }
 	NodeHandle createElementNS(const std::string &namespaceUri, const std::string &qualifiedName) const;
 	NodeHandle getElementById(const char *id) const;
@@ -118,7 +119,8 @@ public:
  void addEventListener(const std::string &type,
                        const gea::CallableObject<Result(Argument)> &handler,
                        bool capture = false, bool once = false) const {
-  if (documentEventListenersRetiring()) return;
+  // EventTarget accepts a name even if this host has no source of that event.
+  if (documentEventListenersRetiring() || !documentEventTypeIsSupported(type.c_str())) return;
   static_assert(std::is_constructible_v<std::decay_t<Argument>,
                 const gea::framework::events::PointerEvent &>,
                 "native document listener needs an installed event carrier");
@@ -132,7 +134,7 @@ public:
  void addEventListener(const std::string &type,
                        const gea::CallableObject<Result()> &handler,
                        bool capture = false, bool once = false) const {
-  if (documentEventListenersRetiring()) return;
+  if (documentEventListenersRetiring() || !documentEventTypeIsSupported(type.c_str())) return;
   const auto held = handler;
   if (!addDocumentEventListener(type.c_str(), handler.functionObjectIdentity().get(),
       gea::framework::events::explicitEventCallback([](auto& held, gea::framework::events::PointerEvent &) { held.call(); }, held), capture, once)) std::abort();

@@ -17,7 +17,7 @@
 // attributes, and starts the corresponding gea::css animations (which the runtime
 // already ticks every frame). Header-only so it links into runtime/launch-surface
 // TUs without a build source-list change. Reusable by any app (watch face,
-// settings, the showcase). See docs/geaos-grand-vision.md (§8c, M3).
+// settings, the showcase).
 
 #include <cstdint>
 #include <cstdlib>

@@ -6,9 +6,9 @@
 // packages (core/host/engine/elements) ONLY this file changes and every target
 // follows. See docs/package-architecture-plan.md.
 //
-// A single app compiles none of GeaOS. GeaOS is its own build: a GeaOS build
-// adds geaosCxxSources() and geaosIncludeFlags() to these and defines
-// GEA_GEAOS=1; nothing here asks for GEA_GEAOS_PACKAGE_DIR otherwise.
+// A system shell that runs more than one app (a launcher with installed apps)
+// is not part of this set. It brings its own sources into the app that uses it
+// and plugs into host/system.h, which every build compiles.
 //
 // This is Node rather than shell because CMake has to read it on Windows too,
 // where there is no bash: `execute_process(COMMAND bash -c ...)` failed
@@ -95,7 +95,7 @@ export function cxxSources(env = process.env) {
     ...cpp(join(host, 'host'), [
       'timers', 'worker', 'input', 'device', 'display', 'fetch', 'media', 'rtc', 'websocket', 'http', 'wifi',
       'ble', 'audio', 'audio_worklet', 'audio_buffer_runtime', 'video', 'mjpeg', 'image', 'touch', 'imu', 'memory', 'camera', 'geolocation',
-      'tile_loader', 'crypto', 'opus', 'files', 'menu', 'menu_bar', 'background',
+      'tile_loader', 'crypto', 'opus', 'files', 'menu', 'menu_bar', 'background', 'apps', 'system',
       // The no-GPIO backend; empty on ESP32, which builds host/gpio.cpp.
       'gpio_unavailable'
     ]),
@@ -107,21 +107,6 @@ export function cxxSources(env = process.env) {
     ]),
     // @geastack/core — single-app shell: frame loop + perf + event dispatch
     ...cpp(core, ['app_frame_perf', 'runtime', 'events', 'program'])
-  ]
-}
-
-// GeaOS builds only: the app model plus the host's `apps` API, which launches
-// through it. Compile these with GEA_GEAOS=1 next to cxxSources().
-export function geaosIncludeFlags(env = process.env) {
-  return [`-I${read(env, 'GEA_GEAOS_PACKAGE_DIR')}`]
-}
-
-export function geaosCxxSources(env = process.env) {
-  const geaos = read(env, 'GEA_GEAOS_PACKAGE_DIR')
-  const { host } = packageDirs(env)
-  return [
-    ...['geaos_json', 'geaos_manifest', 'geaos_package', 'geaos_fs_posix', 'geaos_registry', 'geaos_install', 'geaos_monitor', 'geaos_launcher', 'geaos_settings', 'geaos_trust', 'geaos_crypto', 'geaos_system', 'geaos_process'].map((name) => join(geaos, `${name}.cpp`)),
-    join(host, 'host/apps.cpp')
   ]
 }
 
@@ -144,9 +129,7 @@ const queries = {
   'include-flags': includeFlags,
   'c-sources': cSources,
   'cxx-sources': cxxSources,
-  'objcxx-sources': objcxxSources,
-  'geaos-include-flags': geaosIncludeFlags,
-  'geaos-cxx-sources': geaosCxxSources
+  'objcxx-sources': objcxxSources
 }
 
 const invokedDirectly = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)

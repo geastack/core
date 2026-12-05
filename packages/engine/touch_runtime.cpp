@@ -104,6 +104,8 @@ public:
 		for (Secondary &s : secondary_) {const auto next=s.ticket+1;s=Secondary{};s.ticket=next;}
 	}
 
+	void setInputFilter(TouchRuntime::InputFilter filter) { inputFilter_ = filter; }
+
 	// Returns true if this event may have changed on-screen state (a real
 	// down/move/up that ran handlers), so the runtime can render immediately
 	// instead of waiting for the next timer frame. A redundant move (finger held
@@ -129,6 +131,10 @@ public:
 		if (event.touchPhase == TouchPhase::Move && event.pointerId == 0) {
 			gea::platform::touch::Touchscreen::consumeLatestMove(&tx, &ty);
 			TouchRuntime::transformTouchToLogical(&tx, &ty);
+		}
+		if (event.pointerId == 0 && inputFilter_) {
+			bool changed = false;
+			if (inputFilter_(event, tx, ty, &changed)) return changed;
 		}
 		// Immediate-mode apps (Display.ctx games) mount no UI tree: hitTestNode
 		// returns -1 and there is no root to bind document listeners onto, so the
@@ -269,6 +275,37 @@ public:
 		}
 		if (changed) lastActivityMs_ = gea::framework::services::FrameScheduler::nowMs();
 		return changed;
+	}
+
+	// The primary touch is taken from the app: its target gets a pointercancel
+	// (as when its node leaves), a scroll or press in progress is dropped, and
+	// an immediate-mode app's document listeners see the cancel too.
+	void cancelPrimary()
+	{
+		const gea::embedded::ui::NodeHandle owner = primaryOwner_;
+		const bool emit = wasActive_ && owner.valid() && !primaryEnding_;
+		const int x = lastX_, y = lastY_;
+		++primaryTicket_;
+		primaryOwner_ = {};
+		activeTargetId_ = -1;
+		wasActive_ = false;
+		activeDefaultPrevented_ = false;
+		primaryEnding_ = false;
+		gea::embedded::ui::cancelPrimaryPointerInput();
+		if (emit) dispatchPointer(PointerEventType::PointerCancel, owner.id(), x, y, false, 1, true);
+		if (gea::embedded::ui::Tree::instance().mountedRoot() < 0) {
+			PointerEvent pe{};
+			pe.type = PointerEventType::PointerCancel;
+			pe.button = -1;
+			pe.targetId = -1;
+			pe.pointerId = 1;
+			pe.x = pe.clientX = pe.pageX = pe.screenX = x;
+			pe.y = pe.clientY = pe.pageY = pe.screenY = y;
+			pe.primary = true;
+			pe.changedTouchesLength = 1;
+			pe.changedTouches[0] = makeTouchPoint(-1, x, y, 1);
+			gea::embedded::ui::dispatchDocumentPointer(pe);
+		}
 	}
 
 	// A raw allocation index is never a gesture lease. Destructive removal
@@ -515,6 +552,8 @@ private:
   };
   static constexpr int kMaxSecondaryPointers = 9;
   Secondary secondary_[kMaxSecondaryPointers]{};
+
+  TouchRuntime::InputFilter inputFilter_ = nullptr;
 };
 
 }  // namespace
@@ -609,6 +648,16 @@ void TouchRuntime::resetGestureState()
 bool TouchRuntime::dispatchEvent(const Event &event)
 {
 	return TouchEventDispatcher::instance().dispatch(event);
+}
+
+void TouchRuntime::setInputFilter(InputFilter filter)
+{
+	TouchEventDispatcher::instance().setInputFilter(filter);
+}
+
+void TouchRuntime::cancelPrimary()
+{
+	TouchEventDispatcher::instance().cancelPrimary();
 }
 
 bool TouchRuntime::gestureActiveWithin(int nowMs, int windowMs)

@@ -24,4 +24,4 @@ jobs:
       - run: npm install -g npm@latest
       - run: node .github/scripts/publish.mjs
         env:
-          RELEASE_PACKAGES: '[{"dir":"packages/geatsc-plugin-gea"},{"dir":"packages/host"},{"dir":"packages/engine"},{"dir":"packages/elements"},{"dir":"packages/chips"},{"dir":"packages/geaos"},{"dir":"packages/core"}]'
+          RELEASE_PACKAGES: '[{"dir":"packages/geatsc-plugin-gea"},{"dir":"packages/host"},{"dir":"packages/engine"},{"dir":"packages/elements"},{"dir":"packages/chips"},{"dir":"packages/core"}]'
