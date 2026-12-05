@@ -3,7 +3,7 @@
 //
 // gea::css — value interpolation for animated CSS properties. Pure math, no UI
 // coupling (the Property→kind mapping lives in the animation layer). Header-only
-// (inline). Part of the gea CSS animation engine. See docs/geaos-grand-vision.md (M1).
+// (inline). Part of the gea CSS animation engine.
 
 #include <cmath>
 #include <cstdint>

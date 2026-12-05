@@ -4,7 +4,6 @@
 // gea::css — CSS-style timing functions (easing). Header-only (inline) so the
 // engine links into any TU that uses it without a build-system source-list
 // change. Part of the gea CSS transitions/keyframes/animation engine.
-// See docs/geaos-grand-vision.md (M1).
 //
 // Maps linear progress t∈[0,1] to eased progress, matching the CSS
 // <easing-function> grammar: the cubic-bezier() presets (linear/ease/ease-in/
