@@ -329,6 +329,7 @@ int Tree::cloneNode(int sourceId, bool deep)
 	if (const NodeRareData *srcRd = rareDataFor(sourceId)) {
 		NodeRareData &cloneRd = ensureRareData(id);
 		cloneRd.hasExplicitNamespace = srcRd->hasExplicitNamespace;
+		cloneRd.htmlIFrameIdentity = srcRd->htmlIFrameIdentity;
 		cloneRd.namespaceUri = srcRd->namespaceUri;
 		cloneRd.namespacePrefix = srcRd->namespacePrefix;
 		cloneRd.attributes = srcRd->attributes;

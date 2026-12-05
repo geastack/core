@@ -1,4 +1,5 @@
 import { Component } from './compiler'
+import { registerSystemLayer } from './system-layer'
 
 /**
  * Whatever the `document` in scope hands back for an id, minus the miss.
@@ -46,4 +47,19 @@ export function mount<RootComponent extends Component>(component: new () => Root
   // inside this assertion really is circular, because narrowing makes `root`'s
   // type here depend on the assertion being resolved first.
   ;(instance as unknown as { render(root: MountRoot, depth: number): void }).render(root, 1)
+}
+
+/**
+ * Mounts `component` as the system layer: UI drawn above every app this
+ * firmware runs (a status bar, a control center). The firmware mounts it again
+ * over each app once the app has mounted, as the last child of the root. Only
+ * the firmware's own program calls this; elsewhere it does nothing.
+ */
+export function mountSystem<LayerComponent extends Component>(component: new () => LayerComponent): void {
+  registerSystemLayer(() => {
+    const root = document.getElementById('app')
+    if (!root) return
+    const instance = new component()
+    ;(instance as unknown as { render(root: MountRoot, depth: number): void }).render(root, 1)
+  })
 }

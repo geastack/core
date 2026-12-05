@@ -41,7 +41,7 @@ Gea UI/device code directly.
 - component exports;
 - runtime type declarations, reactive headers, and app lifecycle/frame-loop sources;
 - app manifest and asset tooling;
-- the `gea-embedded`/`geaos` compatibility binary.
+- the `gea-embedded` compatibility binary.
 
 Avoid breaking imports from examples unless the examples repo is updated in the
 same change.

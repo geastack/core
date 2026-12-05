@@ -358,6 +358,7 @@ public:
   static std::string scanServicesAt(double index);
   static std::vector<std::uint8_t> scanManufacturerDataAt(double index);
   static void clearScan();
+  static void select(const std::string &slot);
   static void connect(const std::string &id, const std::string &services);
   static std::string link();
   static std::string linkError();
@@ -481,7 +482,7 @@ public:
   // closes Settings. Set from the platform's launcher-button task (BOOT
   // short press on ESP32) and from an application's `_settings_toggle()`
   // entry stub (fired by `Application::toggleSettings()` for `SettingsToggle`
-  // events posted via `gea::geaos::queueSettingsToggle()`).
+  // events a system shell posts, host/system.h).
   static bool consumeBackButton();
 };
 

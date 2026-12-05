@@ -104,10 +104,11 @@ extern "C" bool gea_embedded_asset_lookup(const char *path,
     GEA_PROGRAM_HOOK;
 
 // The running program's bundled assets: a loaded program's own registry
-// (program.h), else the one linked into the firmware.
+// (program.h), then the one linked into the firmware -- UI the firmware draws
+// over a program (its system layer) names the firmware's own assets.
 bool programAssetLookup(const char *path, const unsigned char **data, unsigned long *length) {
   if (const auto *loaded = gea::framework::program::loaded())
-    return loaded->assetLookup && loaded->assetLookup(path, data, length);
+    if (loaded->assetLookup && loaded->assetLookup(path, data, length)) return true;
   return gea_embedded_asset_lookup && gea_embedded_asset_lookup(path, data, length);
 }
 

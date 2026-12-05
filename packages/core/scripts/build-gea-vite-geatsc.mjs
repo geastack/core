@@ -11,6 +11,7 @@ import { normalizeEmbeddedJsxOptions, shouldIgnoreCompatStagingDirectory } from 
 import { dotEnvDefines, inlineProcessEnv } from './dotenv-defines.mjs'
 import { collectWorkerModuleSources, writeWorkerRegistry, validateWorkletRegistrations } from './gea-worker-modules.mjs'
 import { resolveCompilerRuntimeEntry } from './gea-native-style-plugin.mjs'
+import { isReactApp } from './gea-react-vite-plugin.mjs'
 import {
   MODULE_HINT_SCOPE,
   applyBundledTypeHints,
@@ -4366,12 +4367,16 @@ function compactStaticCssTapeCalls(calls) {
 
 let staticCssRegistrationCalls = []
 function cssRegistrationCode(viteOutDir) {
+  return cssRegistrationCodeForFiles(findCssFiles(viteOutDir))
+}
+
+function cssRegistrationCodeForFiles(files) {
   const calls = []
   staticCssLengthExpressionCounter = 0
   staticCssLengthExpressionCache = new Map()
   staticCssSelectorPlanCache = new Set()
   staticCssMediaConditionPlanCache = new Set()
-  for (const file of findCssFiles(viteOutDir)) {
+  for (const file of files) {
     const css = stripCssComments(fs.readFileSync(file, 'utf8'))
     const withoutKeyframes = extractKeyframeBlocks(css)
     emitCssKeyframes(withoutKeyframes.keyframes, calls)
@@ -4464,7 +4469,9 @@ const effectiveFontAtlasBits = fontAtlasBitsOverride
   ?? (cppBoard && BOARD_FONT_ATLAS_BITS[cppBoard] !== undefined ? String(BOARD_FONT_ATLAS_BITS[cppBoard]) : undefined)
 const geaEmbeddedCompat = hasFlag('--gea-embedded-compat') || usesGeaEmbeddedCompat(appDir)
 const appleNative = !hasFlag('--no-apple-native') && (hasFlag('--apple-native') || usesAppleNative(appDir))
-const moduleGraphCompile = !moduleGraphCompileDisabled && (moduleGraphCompileRequested || geaEmbeddedCompat || appleNative)
+const applePlatform = readOption('--apple-platform') ?? ''
+const reactApp = !geaEmbeddedCompat && !appleNative && isReactApp(appDir)
+const moduleGraphCompile = !moduleGraphCompileDisabled && (moduleGraphCompileRequested || geaEmbeddedCompat || appleNative || reactApp)
 const moduleGraphEnabled = moduleGraphOnly || moduleGraphCompile || !!moduleGraphOutOption
 const moduleGraphOutDir = moduleGraphOutOption
   ? path.resolve(moduleGraphOutOption)
@@ -4476,7 +4483,7 @@ let viteConfig = geaEmbeddedCompat
   : path.resolve(readOption('--vite-config') ?? appViteConfig(appDir))
 const appleNativePluginSpecifier = path.resolve(readOption('--geatsc-apple-native-plugin') ?? tryResolve('@geastack/geatsc-plugin-apple-native'))
 
-if (!geaEmbeddedCompat && !fs.existsSync(viteConfig)) fail(`missing Vite config: ${viteConfig}`)
+if (!geaEmbeddedCompat && !reactApp && !fs.existsSync(viteConfig)) fail(`missing Vite config: ${viteConfig}`)
 if (!fs.existsSync(viteBin)) fail(`missing Vite CLI: ${viteBin}`)
 if (!fs.existsSync(geatscBin)) fail(`missing geatsc CLI: ${geatscBin}`)
 if (appleNative && !fs.existsSync(appleNativePluginSpecifier)) fail(`missing Apple native geatsc plugin: ${appleNativePluginSpecifier}`)
@@ -4533,6 +4540,12 @@ if (geaEmbeddedCompat) {
   stagedEntryFile = path.join(compatSrcDir, compatEntry)
   fontSourceDir = compatSrcDir
   writeCompatViteConfig({ configPath: viteConfig, compatSrcDir, appDir, stagedAppDir: path.join(compatSrcDir, path.relative(stagingRoot, appDir)), entry: compatEntry, viteOutDir, geaIrPath, appleNative, moduleGraphOutDir, envDefines })
+} else if (reactApp) {
+  const baseConfigPath = fs.existsSync(viteConfig) ? viteConfig : null
+  viteConfig = path.join(outDir, 'gea-react.vite.config.mjs')
+  const plugin = pathToFileURL(path.join(coreRoot, 'scripts/gea-react-vite-plugin.mjs')).href
+  writeFileIfChanged(viteConfig, `import { reactViteConfig } from ${JSON.stringify(plugin)}\n` +
+    `export default reactViteConfig(${JSON.stringify({ appDir, entry, baseConfigPath })})\n`)
 } else if (appleNative) {
   const baseViteConfig = viteConfig
   viteConfig = path.join(outDir, 'gea-apple-native.vite.config.mjs')
@@ -4563,9 +4576,15 @@ if (moduleGraphOnly) {
   process.exit(0)
 }
 
+if (reactApp && !fs.existsSync(geaIrPath)) {
+  writeFileIfChanged(geaIrPath, JSON.stringify({
+    schema: 'gea-ir', version: 1, entry, modules: [], components: [], stores: [], hostCapabilities: [],
+  }) + '\n')
+}
+
 const viteBundle = findFirstJsFile(viteOutDir)
 if (!viteBundle) fail(`Vite produced no JS bundle in ${viteOutDir}`)
-const cssPrelude = geaEmbeddedCompat ? cssRegistrationCode(viteOutDir) : ''
+const cssPrelude = geaEmbeddedCompat || appleNative || applePlatform || reactApp ? cssRegistrationCode(viteOutDir) : ''
 const cssPreludePath = path.join(outDir, 'gea-style-registration.cppfrag')
 fs.writeFileSync(path.join(outDir, 'gea-style-registration.calls.json'), JSON.stringify(staticCssRegistrationCalls, null, 1) + '\n')
 if (cssPrelude || cppPreludeSymbol) {
@@ -4650,7 +4669,6 @@ if (moduleGraphCompile && moduleGraphOutDir) {
   restoreModuleGraphElAnnotations(moduleGraphOutDir, typeHints.propertyHints)
 }
 
-const applePlatform = readOption('--apple-platform') ?? ''
 const appleNativeMetadataPath = appleNative ? await writeAppleNativeMetadata(outDir, appDir, applePlatform) : ''
 const geatscArgs = [
   geatscBin,
@@ -4679,7 +4697,16 @@ if (!moduleGraphCompile) {
 // it the compiler reads modules under the project nearest its input, which for
 // an app whose sources live outside its package can be another package's
 // (resolving a type-only import to a different copy of a library).
-const projectOption = readOption('--project')
+let projectOption = readOption('--project')
+if (reactApp && (projectOption || fs.existsSync(path.join(appDir, 'tsconfig.json')))) {
+  const baseProject = path.resolve(projectOption ?? path.join(appDir, 'tsconfig.json'))
+  if (!fs.existsSync(baseProject)) fail(`--project names a missing TypeScript project: ${baseProject}`)
+  projectOption = path.join(outDir, 'gea-react.tsconfig.json')
+  writeFileIfChanged(projectOption, JSON.stringify({
+    extends: baseProject,
+    compilerOptions: { jsx: 'react', jsxFactory: 'createElement' },
+  }, null, 2) + '\n')
+}
 if (projectOption) {
   if (!fs.existsSync(projectOption)) fail(`--project names a missing TypeScript project: ${projectOption}`)
   geatscArgs.push('--project', path.resolve(projectOption))
@@ -4773,6 +4800,37 @@ if (nativeModules.size) {
   fs.writeFileSync(listPath, [nativeEntry, ...sources.slice(1), ...nativeSources].join('\n') + '\n')
 }
 
+
+// The system layer's stylesheet (`mountSystem` in @geastack/core): the files the
+// app's manifest lists in `gea.systemStyles`, compiled like the app's own CSS
+// into `gea_system_register_styles()`. Every program switch replaces the
+// stylesheet with the next program's, and the firmware registers these again
+// before it mounts the layer over that program (host/system.h). The function
+// goes into the entry unit, which is always linked: the firmware reaches it
+// only through a weak reference, and that does not pull an archive member in.
+// The same files are imported by the app's own code too, so their fonts are
+// baked and their CSS features compiled in.
+const systemStyles = (() => {
+  let manifest
+  try { manifest = JSON.parse(fs.readFileSync(path.join(appDir, 'package.json'), 'utf8')) } catch { return [] }
+  const listed = manifest?.gea?.systemStyles
+  if (listed === undefined) return []
+  if (!Array.isArray(listed) || listed.some((file) => typeof file !== 'string')) fail('gea.systemStyles must be a list of CSS file paths')
+  return listed.map((file) => path.resolve(appDir, file))
+})()
+if (systemStyles.length > 0) {
+  for (const file of systemStyles) if (!fs.existsSync(file)) fail(`gea.systemStyles file does not exist: ${file}`)
+  const appCalls = staticCssRegistrationCalls
+  const body = cssRegistrationCodeForFiles(systemStyles)
+  staticCssRegistrationCalls = appCalls
+  const stylesPath = path.join(outDir, 'gea_system_styles.cpp')
+  writeFileIfChanged(stylesPath, `// The system layer's stylesheet (gea.systemStyles), generated by build-gea-vite-geatsc.mjs.\nextern "C" void gea_system_register_styles()\n{\n#if !defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) || !GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT\n${body}#endif\n}\n`)
+  const listPath = path.join(outDir, 'geatsc-sources.txt')
+  const sources = fs.readFileSync(listPath, 'utf8').split(/\r?\n/).filter(Boolean)
+  const systemEntry = path.join(outDir, 'gea_system_entry.cpp')
+  writeFileIfChanged(systemEntry, `#include ${JSON.stringify(sources[0])}\n#include ${JSON.stringify(stylesPath)}\n`)
+  fs.writeFileSync(listPath, [systemEntry, ...sources.slice(1)].join('\n') + '\n')
+}
 
 process.stdout.write(`gea-vite-bundle=${bundlePath}\n`)
 if (moduleGraphOutDir) process.stdout.write(`module-graph=${path.join(moduleGraphOutDir, 'gea-module-graph.json')}\n`)

@@ -5615,6 +5615,28 @@ int gLastScrollUiFrame = -1000;
 			int keyLen = 0;
 			int stable = 0;
 			bool valid = false;
+			// Every baked pixel is fully opaque (a background gradient): blit the
+			// rows without the alpha plane, a plain copy instead of a per-pixel
+			// alpha scan across the whole screen on every frame.
+			bool opaque = false;
+
+			template <typename SpanFn>
+			void noteOpacity(int fx0, int fy0, int fx1, int fy1, int scrW, SpanFn span)
+			{
+				opaque = true;
+				for (int y = fy0; y <= fy1 && opaque; ++y)
+				{
+					int rowX0 = fx0, rowX1 = fx1;
+					span(y, &rowX0, &rowX1);
+					const std::uint8_t *row = alpha + static_cast<long long>(y) * scrW;
+					for (int x = rowX0; x <= rowX1; ++x)
+						if (row[x] != 255)
+						{
+							opaque = false;
+							break;
+						}
+				}
+			}
 
 			StaticGradientCache()
 			{
@@ -5636,6 +5658,7 @@ int gLastScrollUiFrame = -1000;
 				keyLen = 0;
 				stable = 0;
 				valid = false;
+				opaque = false;
 			}
 
 			template <typename SpanFn>
@@ -5652,7 +5675,7 @@ int gLastScrollUiFrame = -1000;
 						continue;
 					int spanW = rowX1 - rowX0 + 1;
 					const long long off = static_cast<long long>(y) * scrW + rowX0;
-					gea::platform::display::Display::blitImage(color + off, alpha + off, spanW, 1, rowX0, y);
+					gea::platform::display::Display::blitImage(color + off, opaque ? nullptr : alpha + off, spanW, 1, rowX0, y);
 				}
 				return true;
 			}
@@ -5700,6 +5723,7 @@ int gLastScrollUiFrame = -1000;
 						pixel(x, y, &color[off], &alpha[off]);
 					}
 				}
+				noteOpacity(fx0, fy0, fx1, fy1, scrW, span);
 				std::memcpy(key, keyNow, static_cast<std::size_t>(kl) * sizeof(GradientKeyWord));
 				kw = scrW;
 				kh = scrH;
@@ -5749,6 +5773,7 @@ int gLastScrollUiFrame = -1000;
 					const long long off = static_cast<long long>(y) * scrW + rowX0;
 					rowFn(y, rowX0, rowX1, &color[off], &alpha[off]);
 				}
+				noteOpacity(fx0, fy0, fx1, fy1, scrW, span);
 				std::memcpy(key, keyNow, static_cast<std::size_t>(kl) * sizeof(GradientKeyWord));
 				kw = scrW;
 				kh = scrH;
@@ -9150,9 +9175,10 @@ int gLastScrollUiFrame = -1000;
 				// dithered floor) over the region, then replay only the dynamic subtree (the
 				// cube) on top. Static nodes are skipped — they're already in the blit.
 				const bool useBackdrop = gBackdropCacheValid && !gBackdropBaking && blitStaticBackdrop(x0, y0, x1, y1);
-				if (!useBackdrop)
-					restoreRetainedBackgroundInRegion(x0, y0, x1, y1);
 				const int cullStart = occlusionCullStartIndex(x0, y0, x1, y1, nodes, tree.nodeCount());
+				// An opaque cover paints over the background as well.
+				if (!useBackdrop && cullStart == 0)
+					restoreRetainedBackgroundInRegion(x0, y0, x1, y1);
 				for (int oi = cullStart; oi < state.drawNodeOrderCount; oi++)
 				{
 					int node_id = state.drawNodeOrder[oi];
@@ -9262,9 +9288,94 @@ int gLastScrollUiFrame = -1000;
 										static_cast<long long>(refreshPerfNowUs() - bakeStartUs));
 			}
 
+			// The topmost solid fill, at full effective alpha and unclipped, lying
+			// inside [x0, y0]-[x1, y1] with a margin on some side and covering at
+			// least three quarters of it, when nothing already covers the whole
+			// region: its rectangle in c*. False otherwise.
+			static bool opaqueFillInsideRegion(int x0, int y0, int x1, int y1, int &cx0, int &cy0, int &cx1, int &cy1)
+			{
+				Tree &tree = Tree::instance();
+				Node *nodes = tree.nodes();
+				const int nodeCount = tree.nodeCount();
+				const long area = static_cast<long>(x1 - x0 + 1) * (y1 - y0 + 1);
+				if (area < 64L * 64L)
+					return false;
+				for (int oi = state.drawNodeOrderCount - 1; oi > 0; --oi)
+				{
+					const int node_id = state.drawNodeOrder[oi];
+					if (node_id < 0 || node_id >= nodeCount || !state.hasNodeScratchFor(node_id))
+						continue;
+					const int start = state.nodeDrawStart[node_id];
+					const int end = state.nodeDrawEnd[node_id];
+					if (start < 0 || end <= start || end > state.commandCount)
+						continue;
+					const DisplayCommand &c = state.commands[start];
+					if (c.type != DisplayCommandType::FillRect || c.textClipOwner >= 0)
+						continue;
+					const int fx0 = c.fill.x > c.bx ? c.fill.x : c.bx;
+					const int fy0 = c.fill.y > c.by ? c.fill.y : c.by;
+					const int fx1 = std::min(c.fill.x + c.fill.w, c.bx + c.bw) - 1;
+					const int fy1 = std::min(c.fill.y + c.fill.h, c.by + c.bh) - 1;
+					if (fx0 < x0 || fy0 < y0 || fx1 > x1 || fy1 > y1 || fx0 > fx1 || fy0 > fy1)
+						continue;
+					if (fx0 == x0 && fy0 == y0 && fx1 == x1 && fy1 == y1)
+						return false; // covers it all: the walk skips by itself
+					if (static_cast<long>(fx1 - fx0 + 1) * (fy1 - fy0 + 1) * 4 < area * 3)
+						continue;
+					const Node &n = nodes[node_id];
+					if (n.computedStyle().display == 1 || n.computedStyle().blink_interval_ms > 0)
+						continue;
+					if (effectiveAlphaForNode(node_id, nodes, nodeCount) != 255)
+						continue;
+					bool clipped = false;
+					for (int cursor = node_id; cursor >= 0 && cursor < nodeCount; cursor = nodes[cursor].parent)
+					{
+						if (!nodeRecordsOverflowClip(cursor, nodes, nodeCount))
+							continue;
+						const Node &clip = nodes[cursor];
+						if (clip.layout.x > fx0 || clip.layout.y > fy0 || clip.layout.x + clip.layout.width - 1 < fx1 ||
+						    clip.layout.y + clip.layout.height - 1 < fy1)
+						{
+							clipped = true;
+							break;
+						}
+					}
+					if (clipped)
+						continue;
+					cx0 = fx0;
+					cy0 = fy0;
+					cx1 = fx1;
+					cy1 = fy1;
+					return true;
+				}
+				return false;
+			}
+
 			static void GEA_RENDER_HOT_SRAM replayDirectDirtyRegion(int x0, int y0, int x1, int y1, int origin = -1, bool allowSplit = true)
 			{
 				GEA_REFRESH_PERF(refreshPerfStatsMutable().treeReplayDirectRegionCalls++);
+				// An opaque fill that covers most of the region but not all of it (the
+				// region is the fill's own bounds padded a little, as a growing launch
+				// screen makes every frame): the walk below cannot skip what it covers,
+				// and replays everything under it. Replayed as the covered core, where it
+				// does, and the strips around it.
+				if (allowSplit)
+				{
+					int cx0, cy0, cx1, cy1;
+					if (opaqueFillInsideRegion(x0, y0, x1, y1, cx0, cy0, cx1, cy1))
+					{
+						replayDirectDirtyRegion(cx0, cy0, cx1, cy1, origin, /*allowSplit=*/true);
+						if (cy0 > y0)
+							replayDirectDirtyRegion(x0, y0, x1, cy0 - 1, origin, /*allowSplit=*/false);
+						if (cy1 < y1)
+							replayDirectDirtyRegion(x0, cy1 + 1, x1, y1, origin, /*allowSplit=*/false);
+						if (cx0 > x0)
+							replayDirectDirtyRegion(x0, cy0, cx0 - 1, cy1, origin, /*allowSplit=*/false);
+						if (cx1 < x1)
+							replayDirectDirtyRegion(cx1 + 1, cy0, x1, cy1, origin, /*allowSplit=*/false);
+						return;
+					}
+				}
 				// Coarse 2-core split (ONE dispatch/frame). The worker core replays the bottom
 				// row-band into its own band-canvas (private clip + dirty over the SAME
 				// framebuffer — all DisplayBackend draw methods route through replayCanvas() so
@@ -9583,9 +9694,10 @@ int gLastScrollUiFrame = -1000;
 				// sync would paint ONLY the (skip-static, cube-only) display list and leave the
 				// surroundings stale, so per-region blits later show a seam against them.
 				const bool useBackdrop = gBackdropCacheValid && !gBackdropBaking && blitStaticBackdrop(x0, y0, x1, y1);
-				if (!useBackdrop)
-					restoreRetainedBackgroundInRegion(x0, y0, x1, y1);
 				const int cullStart = occlusionCullStartIndex(x0, y0, x1, y1, nodes, tree.nodeCount());
+				// An opaque cover paints over the background as well.
+				if (!useBackdrop && cullStart == 0)
+					restoreRetainedBackgroundInRegion(x0, y0, x1, y1);
 				for (int oi = cullStart; oi < state.drawNodeOrderCount; oi++)
 				{
 					int node_id = state.drawNodeOrder[oi];

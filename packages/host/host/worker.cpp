@@ -386,7 +386,10 @@ void Context::start(std::function<void()> entry) {
 }
 
 std::size_t MessageData::byteSize() const {
-  return std::visit([](const auto &value) { return value.size(); }, value);
+  return std::visit([](const auto &value) -> std::size_t {
+    if constexpr (std::is_same_v<std::decay_t<decltype(value)>, std::nullptr_t>) return 0;
+    else return value.size();
+  }, value);
 }
 struct MessagePort::Endpoint {
   std::mutex mutex;

@@ -110,6 +110,7 @@ double CentralBackend::scanRssiAt(double /*index*/) { return 0.0; }
 std::string CentralBackend::scanServicesAt(double /*index*/) { return {}; }
 std::vector<std::uint8_t> CentralBackend::scanManufacturerDataAt(double /*index*/) { return {}; }
 void CentralBackend::clearScan() {}
+void CentralBackend::select(const std::string & /*slot*/) {}
 void CentralBackend::connect(const std::string & /*id*/, const std::string & /*services*/) {}
 std::string CentralBackend::link() { return "idle"; }
 std::string CentralBackend::linkError() { return {}; }

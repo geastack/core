@@ -345,6 +345,7 @@ public:
   void connect(const std::string &id, const std::string &services) const {
     gea::framework::bluetooth::CentralBackend::connect(id, services);
   }
+  void select(const std::string &slot) const { gea::framework::bluetooth::CentralBackend::select(slot); }
   std::string link() const { return gea::framework::bluetooth::CentralBackend::link(); }
   std::string linkError() const { return gea::framework::bluetooth::CentralBackend::linkError(); }
   void subscribe(const std::string &service, const std::string &characteristic) const {
@@ -494,7 +495,7 @@ public:
       "macos";
 #elif defined(_WIN32)
       "windows";
-#elif defined(__linux__) && !defined(ESP_PLATFORM) && !defined(GEA_GEAOS)
+#elif defined(__linux__) && !defined(ESP_PLATFORM)
       "linux";
 #else
       "embedded";

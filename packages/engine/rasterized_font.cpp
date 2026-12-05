@@ -178,19 +178,25 @@ int kerningPairAdjustment16(const RasterizedFontData *data, int codepoint, int n
 	return 0;
 }
 
+// A loaded program (program.h) brings its own font registry. A family it does
+// not carry is looked up in the firmware's, under ids moved up by
+// kFirmwareFamilyBase so the two registries' ids never meet: UI the firmware
+// draws over a program (a system overlay) names the firmware's own fonts.
+// Without a program the firmware's registry answers directly.
+constexpr int kFirmwareFamilyBase = 0x2000;
+
+bool firmwareFamily(int familyId) { return program::loaded() && familyId >= kFirmwareFamilyBase; }
+
 void ensureGeneratedFontsLinked()
 {
 	if (const auto *loaded = program::loaded()) {
 		if (loaded->fontsEnsureLinked) loaded->fontsEnsureLinked();
-		return;
 	}
 #ifdef GEA_EMBEDDED_HAS_GENERATED_FONTS
 	generated::ensureLinked();
 #endif
 }
 
-// A loaded program (program.h) brings its own font registry; otherwise the
-// firmware's generated one answers.
 const RasterizedFontData *programLookupFont(int fontId)
 {
 	if (const auto *loaded = program::loaded()) return loaded->lookupFont ? loaded->lookupFont(fontId) : nullptr;
@@ -199,22 +205,51 @@ const RasterizedFontData *programLookupFont(int fontId)
 
 const RasterizedFontData *programLookupFontForFamily(int familyId, int sizePx)
 {
-	if (const auto *loaded = program::loaded())
-		return loaded->lookupFontForFamily ? loaded->lookupFontForFamily(familyId, sizePx) : nullptr;
+	if (firmwareFamily(familyId)) return generated::lookupFontForFamily(familyId - kFirmwareFamilyBase, sizePx);
+	if (const auto *loaded = program::loaded()) {
+		const RasterizedFontData *own =
+			loaded->lookupFontForFamily ? loaded->lookupFontForFamily(familyId, sizePx) : nullptr;
+		if (own && own->sizePx == sizePx) return own;
+		// The program bakes only the sizes its own CSS uses. When the firmware
+		// carries the same family at a closer size (UI the firmware draws over
+		// the program), that one is the better answer.
+		const char *name = loaded->lookupFontFamilyName ? loaded->lookupFontFamilyName(familyId) : nullptr;
+		const int firmware = name ? generated::lookupFontFamily(name) : -1;
+		const RasterizedFontData *fallback = firmware >= 0 ? generated::lookupFontForFamily(firmware, sizePx) : nullptr;
+		if (!own) return fallback;
+		if (!fallback) return own;
+		const int ownGap = own->sizePx > sizePx ? own->sizePx - sizePx : sizePx - own->sizePx;
+		const int fallbackGap = fallback->sizePx > sizePx ? fallback->sizePx - sizePx : sizePx - fallback->sizePx;
+		return fallbackGap < ownGap ? fallback : own;
+	}
 	return generated::lookupFontForFamily(familyId, sizePx);
 }
 
 int programLookupFontFamily(const char *family)
 {
-	if (const auto *loaded = program::loaded()) return loaded->lookupFontFamily ? loaded->lookupFontFamily(family) : -1;
+	if (const auto *loaded = program::loaded()) {
+		const int own = loaded->lookupFontFamily ? loaded->lookupFontFamily(family) : -1;
+		if (own >= 0) return own;
+		const int firmware = generated::lookupFontFamily(family);
+		return firmware >= 0 ? firmware + kFirmwareFamilyBase : -1;
+	}
 	return generated::lookupFontFamily(family);
 }
 
 const char *programLookupFontFamilyName(int familyId)
 {
+	if (firmwareFamily(familyId)) return generated::lookupFontFamilyName(familyId - kFirmwareFamilyBase);
 	if (const auto *loaded = program::loaded())
 		return loaded->lookupFontFamilyName ? loaded->lookupFontFamilyName(familyId) : nullptr;
 	return generated::lookupFontFamilyName(familyId);
+}
+
+[[maybe_unused]] const std::uint8_t *programLookupRuntimeTtfFontForFamily(int familyId, unsigned long *length)
+{
+	if (firmwareFamily(familyId)) return generated::lookupRuntimeTtfFontForFamily(familyId - kFirmwareFamilyBase, length);
+	if (const auto *loaded = program::loaded())
+		return loaded->lookupRuntimeTtfFontForFamily ? loaded->lookupRuntimeTtfFontForFamily(familyId, length) : nullptr;
+	return generated::lookupRuntimeTtfFontForFamily(familyId, length);
 }
 
 #if GEA_EMBEDDED_TTF_RUNTIME_FONTS
@@ -382,11 +417,7 @@ bool buildRuntimeFontSlot(RuntimeRasterizedFontSlot &slot, int familyId, int siz
 
 	unsigned long fontLength = 0;
 	const std::uint8_t *fontBytes = runtimeFontProvider ? runtimeFontProvider->fontBytes(familyId, &fontLength) : nullptr;
-	if (!fontBytes) {
-		const auto *loaded = program::loaded();
-		fontBytes = loaded ? (loaded->lookupRuntimeTtfFontForFamily ? loaded->lookupRuntimeTtfFontForFamily(familyId, &fontLength) : nullptr)
-		                   : generated::lookupRuntimeTtfFontForFamily(familyId, &fontLength);
-	}
+	if (!fontBytes) fontBytes = programLookupRuntimeTtfFontForFamily(familyId, &fontLength);
 	runtimeTtfTrace("slot.lookup family=%d bytes=%p len=%lu", familyId, static_cast<const void *>(fontBytes), fontLength);
 	if (!fontBytes || fontLength == 0) return false;
 

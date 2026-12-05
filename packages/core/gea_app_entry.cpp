@@ -13,6 +13,7 @@
 #include "host/backends.h"
 #include "host/gpio.h"
 #include "host/menu.h"
+#include "host/system.h"
 #include "host/worker.h"
 #include "ui/canvas_element.h"
 #include "ui/node_features.h"
@@ -193,13 +194,19 @@ void Application::init(int width, int height, double devicePixelRatio)
 {
 	FrameCycleCollectionDeferral deferCycleCollection;
 	prepareMount(width, height, devicePixelRatio);
+	// The system layer (host/system.h) is mounted over every program, after
+	// it: the previous layer's callbacks went with the tree prepareMount
+	// cleared, and this program asks for its own status bar.
+	gea::host::system::layer::reset();
 	if (const auto *loaded = program::loaded()) loaded->topLevel();
 	else __gea_top_level();
+	gea::host::system::layer::mount();
 	finishMount(true);
 }
 
 void Application::unmount()
 {
+	gea::host::system::layer::reset();
 #if defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) && GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
 	gea::host::resetAnimationFrameCallbacks();
 	gea::host::resetScheduledTimers();

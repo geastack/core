@@ -35,22 +35,37 @@ void original(){
  auto button=document.createButton();root.appendChild(button);
  auto owner=gea::makeRef<Owner>();
  gea::CallableObject<void()> callback{+[](void* p){++static_cast<Capture*>(p)->owner->calls;},gea::packEnvironment(Capture{owner})};
+ gea::CallableObject<void(PointerEvent)> withEvent{
+  +[](void* p,PointerEvent event){assert(std::string(event.typeName())=="keyup");++static_cast<Capture*>(p)->owner->calls;},
+  gea::packEnvironment(Capture{owner})};
  owner->callback=explicitEventCallback([](auto& held,auto&){held.call();},callback);
+ // React's initial delegation registers this name on ownerDocument even
+ // when the native host has no selectionchange event source.
+ document.addEventListener("selectionchange",withEvent,false);
+ document.addEventListener("selectionchange",callback,false);
+ PointerEvent selection;selection.subscriberTypeName="selectionchange";
+ assert(!dispatchDocumentEvent(selection,false));
+ document.removeEventListener("selectionchange",withEvent,false);
+ document.removeEventListener("selectionchange",callback,false);
  gea::jsx::detail::addNodeListener(button,"keydown",callback);
  document.addEventListener(std::string("keyup"),callback);
+ document.addEventListener("keyup",withEvent,false);
  gea::host::window.addEventListener("blur",callback);
  PointerEvent key;key.type=PointerEventType::KeyDown;key.targetId=button.id();
  dispatchRootKeyEvent(key);
  key.type=PointerEventType::KeyUp;dispatchRootKeyEvent(key);
  dispatchWindowLifecycleEvent(PointerEventType::WindowBlur);
- assert(owner->calls==3);
+ assert(owner->calls==4);
  document.removeEventListener("keyup",callback);
+ document.removeEventListener("keyup",withEvent,false);
+ dispatchRootKeyEvent(key);
+ assert(owner->calls==4);
  gea::host::window.removeEventListener("blur",callback);
  const int id=button.id();button.remove();gea::jsx::detail::releaseNodeSubscriptions(id);
- callback={};owner={};gea::collectCycles();
+ callback={};withEvent={};owner={};gea::collectCycles();
  assert(Owner::live==0);
  tree.clear();
- std::puts("PASS actual node/document/window compiled callable bridges and retirement");
+ std::puts("PASS native callable bridges, unsupported Document selectionchange, and supported listener removal");
 }
 
 struct RegisteredCapture {

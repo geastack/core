@@ -256,6 +256,7 @@ std::vector<std::uint8_t> CentralBackend::scanManufacturerDataAt(double index) {
   return bluetooth().central().scanManufacturerDataAt(HidValue::from(index));
 }
 void CentralBackend::clearScan() { bluetooth().central().clearScan(); }
+void CentralBackend::select(const std::string &slot) { bluetooth().central().select(slot.c_str()); }
 void CentralBackend::connect(const std::string &id, const std::string &services) {
   bluetooth().central().connect(id.c_str(), services.c_str());
 }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
+import path from 'node:path'
 import vm from 'node:vm'
 import test from 'node:test'
 
@@ -14,6 +15,32 @@ const constants = parsed.statements.filter(node => ts.isVariableStatement(node) 
 const context = vm.createContext({ useStaticCssRules: true })
 vm.runInContext(functions + '\n' + constants, context)
 const emit = (name, value, media = null) => context.emitCssRuleRegistrations('class', 'probe', name, value, media).join('\n')
+
+test('Apple targets register their Vite CSS for both Gea and Apple-native apps', () => {
+  const prelude = parsed.statements.find(node => ts.isVariableStatement(node)
+    && node.declarationList.declarations.some(decl => decl.name.getText(parsed) === 'cssPrelude'))
+  assert.ok(prelude)
+  const styleFile = { name: 'app.css', isDirectory: () => false, isFile: () => true }
+  context.viteOutDir = '/vite'
+  context.fs = {
+    existsSync: () => true,
+    readdirSync: () => [styleFile],
+    readFileSync: () => '.native-label { color: #ff0000 }',
+  }
+  context.path = path.posix
+  context.useStaticCssTape = false
+  const buildPrelude = (geaEmbeddedCompat, appleNative, applePlatform = '') => {
+    Object.assign(context, { geaEmbeddedCompat, appleNative, applePlatform })
+    return vm.runInContext(`(() => { ${prelude.getText(parsed)}; return cssPrelude })()`, context)
+  }
+  const desktop = buildPrelude(false, false, 'macos')
+  assert.ok(desktop.includes('beginRuleRegistrationBatch()'))
+  assert.ok(desktop.includes('"native-label"'))
+  assert.equal(buildPrelude(true, false), desktop)
+  assert.equal(buildPrelude(false, true, 'macos'), desktop)
+  assert.equal(buildPrelude(false, false, 'ios'), desktop)
+  assert.equal(buildPrelude(false, false), '')
+})
 
 test('static color registrations distinguish longhand and shorthand', () => {
   assert.match(emit('background-color', '#ff0000'), /StaticStyleColorProperty::BackgroundColor,/)

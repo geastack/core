@@ -207,6 +207,7 @@ NodeHandle Document::createElement(const char *tag) const
 {
 	std::string lowered = tag ? tag : "";
 	std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char ch) { return std::tolower(ch); });
+	if (lowered == "iframe") return createIFrame();
 	NodeHandle node;
 	if (lowered == "button") node = createButton();
 	else if (lowered == "canvas") node = createCanvas();
@@ -216,6 +217,15 @@ NodeHandle Document::createElement(const char *tag) const
 	else if (lowered == "virtual-list") node = createVirtualList();
 	else node = createView();
 	if (!lowered.empty()) node.setTagName(lowered.c_str());
+	return node;
+}
+
+NodeHandle Document::createIFrame() const
+{
+	NodeHandle node = createView();
+	if (!node.valid()) return node;
+	ensureRareData(node.id()).htmlIFrameIdentity = true;
+	node.setTagName("iframe");
 	return node;
 }
 

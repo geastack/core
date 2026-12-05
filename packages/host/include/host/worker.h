@@ -62,11 +62,12 @@ class ContextScope {
 
 struct MessageData {
   using Bytes = std::vector<std::uint8_t>;
-  std::variant<std::string, Bytes> value;
+  std::variant<std::string, Bytes, std::nullptr_t> value;
   MessageData() : value(std::string{}) {}
   MessageData(std::string text) : value(std::move(text)) {}
   MessageData(const char *text) : value(std::string(text)) {}
   MessageData(Bytes bytes) : value(std::move(bytes)) {}
+  MessageData(std::nullptr_t) : value(nullptr) {}
   std::size_t byteSize() const;
 };
 

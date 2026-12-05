@@ -120,6 +120,10 @@ extern "C" void __attribute__((weak)) gea_cycle_collection_defer_end() {
   gea::collectCyclesIfNeeded();
 }
 
+// No system shell: nothing runs between frames, no gesture yields early.
+extern "C" bool gea_runtime_between_frames(const gea::framework::RuntimeOptions &) { return false; }
+extern "C" bool gea_runtime_should_yield() { return false; }
+
 namespace gea::framework {
 bool Runtime::boot(const RuntimeOptions &) { return true; }
 namespace app {
@@ -189,15 +193,6 @@ bool consumeKeyEvent(HardwareKeyEvent &event) {
   return true;
 }
 } // namespace input
-struct SettingsSurface {
-  static SettingsSurface &instance() {
-    static SettingsSurface value;
-    return value;
-  }
-  bool active() { return false; }
-  void handleTap(int, int) {}
-  void toggle() {}
-};
 namespace services {
 std::deque<events::Event> queuedEvents;
 struct AppState {
@@ -337,6 +332,10 @@ struct AnimationEngine {
 };
 } // namespace gea::css
 namespace gea::host {
+// No system shell: no system layer, so a toggle does nothing.
+namespace system::layer {
+void toggle() {}
+} // namespace system::layer
 struct TestStorage {
   void flushPending() { ++storageFlushes; }
 };

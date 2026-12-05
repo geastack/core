@@ -8,8 +8,7 @@
 # `source` this file (simulator build-web.sh, core's own test) do not change.
 #
 # Caller must export GEA_CORE = the @geastack/core package dir, plus
-# GEA_HOST_DIR / GEA_ENGINE_DIR / GEA_ELEMENTS_DIR (and GEA_GEAOS_PACKAGE_DIR
-# for the geaos_* queries, which only a GeaOS build calls).
+# GEA_HOST_DIR / GEA_ENGINE_DIR / GEA_ELEMENTS_DIR.
 # gea_sources.mjs names any that are missing and exits non-zero.
 
 # The manifest sits next to this file, so locate it from BASH_SOURCE rather than
@@ -39,13 +38,4 @@ gea_fw_cxx_sources() {
 # Apple-only framework sources (ARC/Foundation); ordinary C++ targets do not call this.
 gea_fw_objcxx_sources() {
   __gea_sources_run objcxx-sources
-}
-
-# GeaOS builds only (with -DGEA_GEAOS=1); a single app never calls these.
-gea_geaos_include_flags() {
-  __gea_sources_run geaos-include-flags
-}
-
-gea_geaos_cxx_sources() {
-  __gea_sources_run geaos-cxx-sources
 }

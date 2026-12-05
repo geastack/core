@@ -87,6 +87,16 @@ int main() {
    assert((gea::host::element::ownNativeProperty<int, Policy>(alias, key) == 42));
    const auto present = gea::host::element::getOwnNativeProperty<int, Policy>(documentRef, key);
    assert(present.has_value() && *present == 42);
+   assert(gea::host::element::deleteOwnNativeProperty(documentRef, key));
+   assert((!gea::host::element::ownNativeProperty<int, Policy>(alias, key)));
+   assert(gea::host::element::deleteOwnNativeProperty(alias, key));
+   assert(gea::host::element::setOwnNativeProperty<Policy>(document, key, 42));
+   gea::PropertyDescriptor locked;
+   locked.hasConfigurable = true;
+   locked.configurable = false;
+   assert(gea::host::element::propertyTable(alias)->defineOwnProperty(key, locked));
+   assert(!gea::host::element::deleteOwnNativeProperty(alias, key));
+   assert((gea::host::element::ownNativeProperty<int, Policy>(alias, key) == 42));
    std::weak_ptr<void> propertyOwner = document.propertyStorage();
    assert(!propertyOwner.expired());
    gea::embedded::ui::Document::instance().clear();

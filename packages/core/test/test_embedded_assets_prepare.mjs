@@ -19,7 +19,7 @@ const core = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const packages = path.dirname(core)
 const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'gea-assets-prepare-'))
 const cxx = process.env.CXX || 'clang++'
-const includes = ['core/include', 'core', 'host/include', 'host', 'engine', 'engine/ui', 'elements', 'elements/ui', 'geaos'].map(
+const includes = ['core/include', 'core', 'host/include', 'host', 'engine', 'engine/ui', 'elements', 'elements/ui'].map(
   (dir) => '-I' + path.join(packages, dir)
 )
 

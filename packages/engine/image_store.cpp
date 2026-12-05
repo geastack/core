@@ -902,6 +902,41 @@ int ImageStore::decodeStatic(ImageSlot &image, const std::uint8_t *data, int len
 		return 0;
 	}
 
+	// "GRGA": raw 8-bit RGBA with the same 8-byte header (magic, u16le width,
+	// u16le height), for images prepared once at their drawn size (Home's icons,
+	// sized and rounded when an app is installed). No codec, and no alpha plane
+	// when every pixel is opaque.
+	if (length >= 8 && data[0] == 'G' && data[1] == 'R' && data[2] == 'G' && data[3] == 'A') {
+		const int tw = data[4] | (data[5] << 8);
+		const int th = data[6] | (data[7] << 8);
+		const long long count = static_cast<long long>(tw) * th;
+		if (tw <= 0 || th <= 0 || length < 8 + count * 4) return -1;
+		const std::uint8_t *rgba = data + 8;
+		bool opaque = true;
+		for (long long i = 0; i < count && opaque; i++) opaque = rgba[i * 4 + 3] == 255;
+		auto *px = ImageMemory::allocate<pixel::native_t>(static_cast<std::size_t>(count));
+		std::uint8_t *alpha = opaque ? nullptr : ImageMemory::allocate<std::uint8_t>(static_cast<std::size_t>(count));
+		if (!px || (!opaque && !alpha)) {
+			ImageMemory::release(px);
+			ImageMemory::release(alpha);
+			return -1;
+		}
+		for (long long i = 0; i < count; i++) {
+			const std::uint8_t *p = rgba + i * 4;
+			px[i] = rgbaToNative(p[0], p[1], p[2], 255);
+			if (alpha) alpha[i] = p[3];
+		}
+		image.width = tw;
+		image.height = th;
+		image.frameCount = 1;
+		image.pixels = px;
+		image.ownsPixels = true;
+		image.alpha = alpha;
+		image.loopCount = 0;
+		image.playing = false;
+		return 0;
+	}
+
 #if defined(GEA_EMBEDDED_ESP_JPEG) && GEA_EMBEDDED_ESP_JPEG && GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565
 	if (detectFormat(data, length) == ImageFormat::Jpeg) {
 		if (decodeJpegEsp(image, data, length) == 0) return 0;

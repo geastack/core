@@ -15,6 +15,7 @@ namespace gea::embedded::ui {
 // Native target registry operations run on the platform UI owner thread.
 // Document listeners use the real off-tree document authority. Capture and callback
 // identity are separate from node listener IDs; no body-node proxy is installed.
+bool documentEventTypeIsSupported(const char *type);
 bool addDocumentEventListener(const char *type, const void *callbackIdentity,
                              gea::framework::events::EventListener listener,
                              bool capture = false, bool once = false);
@@ -103,6 +104,10 @@ struct NodeEventListenerEntry {
 	std::uint8_t type = 0;
 	std::string subscribedType;
 	std::shared_ptr<gea::framework::events::EventListener> listener;
+	// The callback owns the object this token names, as for Document/Window.
+	const void *identity = nullptr;
+	bool capture = false;
+	bool once = false;
 };
 
 struct NodeEventListeners {

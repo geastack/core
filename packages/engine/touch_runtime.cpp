@@ -102,6 +102,18 @@ public:
 		activeDefaultPrevented_ = false;
 		activeTargetId_ = -1;
 		for (Secondary &s : secondary_) {const auto next=s.ticket+1;s=Secondary{};s.ticket=next;}
+		edgeState_ = EdgeState::None;
+	}
+
+	void setTopEdgeHandler(TouchRuntime::EdgeHandler handler)
+	{
+		topEdgeHandler_ = handler;
+		if (!handler) edgeState_ = EdgeState::None;
+	}
+
+	void setTopEdgeEnabled(bool enabled)
+	{
+		topEdgeEnabled_ = enabled;
 	}
 
 	// Returns true if this event may have changed on-screen state (a real
@@ -129,6 +141,10 @@ public:
 		if (event.touchPhase == TouchPhase::Move && event.pointerId == 0) {
 			gea::platform::touch::Touchscreen::consumeLatestMove(&tx, &ty);
 			TouchRuntime::transformTouchToLogical(&tx, &ty);
+		}
+		if (event.pointerId == 0 && topEdgeHandler_) {
+			bool handled = false;
+			if (topEdge(event, tx, ty, &handled)) return handled;
 		}
 		// Immediate-mode apps (Display.ctx games) mount no UI tree: hitTestNode
 		// returns -1 and there is no root to bind document listeners onto, so the
@@ -269,6 +285,92 @@ public:
 		}
 		if (changed) lastActivityMs_ = gea::framework::services::FrameScheduler::nowMs();
 		return changed;
+	}
+
+	// The system's pull-down from the top edge. A primary touch that starts in
+	// the top band stays the app's until it travels down past the slop (and
+	// more down than sideways); then the app's touch is cancelled and the rest
+	// of the drag goes to the handler. Returns true once the handler owns the
+	// touch (the caller stops there); a tap or a sideways swipe near the top
+	// edge never leaves the app.
+	static constexpr int kTopEdgeBand = 20;
+	static constexpr int kTopEdgeSlop = 12;
+
+	bool topEdge(const Event &event, int tx, int ty, bool *handled)
+	{
+		const bool touching = event.touching || event.touchPhase == TouchPhase::Move;
+		if (edgeState_ == EdgeState::Claimed) {
+			*handled = true;
+			if (touching) {
+				if (tx == edgeLastX_ && ty == edgeLastY_) {
+					*handled = false;
+					return true;
+				}
+				edgeLastX_ = tx;
+				edgeLastY_ = ty;
+				topEdgeHandler_(TouchRuntime::kEdgeMove, tx, ty);
+				return true;
+			}
+			edgeState_ = EdgeState::None;
+			topEdgeHandler_(TouchRuntime::kEdgeEnd, edgeLastX_, edgeLastY_);
+			return true;
+		}
+		if (event.touchPhase == TouchPhase::Down && touching) {
+			edgeState_ = topEdgeEnabled_ && ty >= 0 && ty < kTopEdgeBand ? EdgeState::Candidate : EdgeState::None;
+			edgeStartX_ = tx;
+			edgeStartY_ = ty;
+			return false;
+		}
+		if (edgeState_ != EdgeState::Candidate) return false;
+		if (!touching) {
+			edgeState_ = EdgeState::None;
+			return false;
+		}
+		const int dx = tx > edgeStartX_ ? tx - edgeStartX_ : edgeStartX_ - tx;
+		const int dy = ty - edgeStartY_;
+		if (dy > kTopEdgeSlop && dy > dx) {
+			cancelPrimaryForSystem();
+			edgeState_ = EdgeState::Claimed;
+			edgeLastX_ = tx;
+			edgeLastY_ = ty;
+			topEdgeHandler_(TouchRuntime::kEdgeBegin, edgeStartX_, edgeStartY_);
+			topEdgeHandler_(TouchRuntime::kEdgeMove, tx, ty);
+			*handled = true;
+			return true;
+		}
+		if (dx > 16 || dy < -16) edgeState_ = EdgeState::None;
+		return false;
+	}
+
+	// The system took the primary touch: the app's target gets a pointercancel
+	// (as when its node leaves), a scroll or press in progress is dropped, and
+	// an immediate-mode app's document listeners see the cancel too.
+	void cancelPrimaryForSystem()
+	{
+		const gea::embedded::ui::NodeHandle owner = primaryOwner_;
+		const bool emit = wasActive_ && owner.valid() && !primaryEnding_;
+		const int x = lastX_, y = lastY_;
+		++primaryTicket_;
+		primaryOwner_ = {};
+		activeTargetId_ = -1;
+		wasActive_ = false;
+		activeDefaultPrevented_ = false;
+		primaryEnding_ = false;
+		gea::embedded::ui::cancelPrimaryPointerInput();
+		if (emit) dispatchPointer(PointerEventType::PointerCancel, owner.id(), x, y, false, 1, true);
+		if (gea::embedded::ui::Tree::instance().mountedRoot() < 0) {
+			PointerEvent pe{};
+			pe.type = PointerEventType::PointerCancel;
+			pe.button = -1;
+			pe.targetId = -1;
+			pe.pointerId = 1;
+			pe.x = pe.clientX = pe.pageX = pe.screenX = edgeStartX_;
+			pe.y = pe.clientY = pe.pageY = pe.screenY = edgeStartY_;
+			pe.primary = true;
+			pe.changedTouchesLength = 1;
+			pe.changedTouches[0] = makeTouchPoint(-1, edgeStartX_, edgeStartY_, 1);
+			gea::embedded::ui::dispatchDocumentPointer(pe);
+		}
 	}
 
 	// A raw allocation index is never a gesture lease. Destructive removal
@@ -515,6 +617,12 @@ private:
   };
   static constexpr int kMaxSecondaryPointers = 9;
   Secondary secondary_[kMaxSecondaryPointers]{};
+
+  enum class EdgeState : unsigned char { None, Candidate, Claimed };
+  TouchRuntime::EdgeHandler topEdgeHandler_ = nullptr;
+  bool topEdgeEnabled_ = true;
+  EdgeState edgeState_ = EdgeState::None;
+  int edgeStartX_ = 0, edgeStartY_ = 0, edgeLastX_ = 0, edgeLastY_ = 0;
 };
 
 }  // namespace
@@ -609,6 +717,16 @@ void TouchRuntime::resetGestureState()
 bool TouchRuntime::dispatchEvent(const Event &event)
 {
 	return TouchEventDispatcher::instance().dispatch(event);
+}
+
+void TouchRuntime::setTopEdgeHandler(EdgeHandler handler)
+{
+	TouchEventDispatcher::instance().setTopEdgeHandler(handler);
+}
+
+void TouchRuntime::setTopEdgeEnabled(bool enabled)
+{
+	TouchEventDispatcher::instance().setTopEdgeEnabled(enabled);
 }
 
 bool TouchRuntime::gestureActiveWithin(int nowMs, int windowMs)

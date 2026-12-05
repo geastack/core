@@ -151,8 +151,17 @@ export interface GeaDocumentSelection {
   /** @gea-host-read-ordinary-or-null */
   readonly focusNode: Node | null
   readonly focusOffset: number
+  /** The native selection holds zero or one live range. */
+  readonly rangeCount: number
+  /** Browser Range mutation operations are not available on the native selection facade. */
+  readonly extend?: undefined
+  readonly addRange?: undefined
   selectAllChildren(node: Node): void
   removeAllRanges(): void
+}
+
+export interface GeaHTMLIFrameElementInterface {
+  [Symbol.hasInstance](value: unknown): boolean
 }
 
 export interface GeaWindow {
@@ -160,9 +169,12 @@ export interface GeaWindow {
   getSelection(this: GeaWindow): GeaDocumentSelection
   /** The native window does not provide the browser ErrorEvent constructor. */
   readonly ErrorEvent?: undefined
+  readonly HTMLIFrameElement: GeaHTMLIFrameElementInterface
   readonly attachEvent?: undefined
   readonly detachEvent?: undefined
+  readonly window: GeaWindow
   readonly document: Document
+  /** @gea-host-inert-read */
   readonly event: Event | undefined
   /** The native host has no window-level legacy clipboard data. */
   readonly clipboardData?: never
@@ -200,7 +212,8 @@ declare global {
   function matchMedia(query: string): GeaMediaQueryMatch
   /** Read the layout properties exposed by the native CSS engine.
    * @gea-host-no-property-writes
-   * @gea-host-borrow-native-argument 0 */
+   * @gea-host-borrow-native-argument 0
+   * @gea-host-ordinary-argument-no-publication 0 */
   function getComputedStyle(element: Element, pseudoElement?: string | null): NativeComputedStyle
   interface ErrorConstructor {
     /** Optional own property used by libraries that save and restore a stack formatter. */
@@ -276,11 +289,15 @@ declare global {
   // call has no ambient type at all). The native id is a plain numeric handle
   // (`double setTimeout(TimerCallback, double)`), so both the id and the delay
   // are `number`. The native scheduler supplies no positional timer arguments.
-  /** @gea-host-no-property-writes */
+  /**
+   * @gea-host-no-property-writes
+   * @gea-host-deferred-callback
+   */
   function setTimeout(callback: () => void, delayMs?: number): number
   /**
    * A single required callback slot receives undefined when no timer arguments are supplied.
    * @gea-host-no-property-writes
+   * @gea-host-deferred-callback
    */
   function setTimeout(callback: (value: undefined) => void, delayMs?: number): number
   /** @gea-host-inert */
@@ -486,6 +503,9 @@ export interface DataAttributes {
 
 export interface Event {
   readonly defaultPrevented: boolean
+  readonly eventPhase: number
+  readonly bubbles: boolean
+  readonly cancelable: boolean
   readonly type: string
   readonly target: EventTarget
   readonly currentTarget: EventTarget
@@ -498,9 +518,18 @@ export interface EventTarget {
   addEventListener<K extends keyof GeaEventMap>(
     type: K,
     listener: (event: GeaEventMap[K]) => void,
+    options?: boolean | WindowEventListenerOptions,
   ): void
   /** @gea-host-no-property-writes */
-  addEventListener(type: string, listener: (event: Event) => void): void
+  addEventListener(type: string, listener: (event: Event) => void, options?: boolean | WindowEventListenerOptions): void
+  /** @gea-host-no-property-writes */
+  removeEventListener<K extends keyof GeaEventMap>(
+    type: K,
+    listener: (event: GeaEventMap[K]) => void,
+    options?: boolean | WindowEventListenerOptions,
+  ): void
+  /** @gea-host-no-property-writes */
+  removeEventListener(type: string, listener: (event: Event) => void, options?: boolean | WindowEventListenerOptions): void
 }
 
 /** Live child collection; iterable and bracket protocols are not published yet. */
@@ -516,6 +545,24 @@ export interface Node extends EventTarget {
   readonly nodeType: 1 | 3 | 8 | 11
   /** @gea-host-inert-read */
   readonly nodeName: string
+  /**
+   * @gea-host-inert-read
+   * @gea-host-fixed-result-property
+   */
+  scrollLeft: number
+  /**
+   * @gea-host-inert-read
+   * @gea-host-fixed-result-property
+   */
+  scrollTop: number
+  /** HTML editing state reflected from the attribute; absent on non-HTML nodes. */
+  readonly contentEditable?: string
+  /**
+   * Character data for text/comments, or the concatenated descendant text for elements and fragments.
+   * @gea-host-inert-read
+   * @gea-host-fixed-result-property
+   */
+  textContent: string
   /**
    * @gea-host-inert-read
    * @gea-host-fixed-result-property
@@ -546,6 +593,12 @@ export interface Node extends EventTarget {
    * @gea-host-inert-read
    */
   readonly firstChild: Node | null
+  /**
+   * The current last child, including text and comments. Empty nodes return null.
+   * @gea-host-read-ordinary-or-null
+   * @gea-host-inert-read
+   */
+  readonly lastChild: Node | null
   /**
    * @gea-host-read-ordinary-or-null
    * @gea-host-inert-read
@@ -623,8 +676,6 @@ export interface Element extends Node {
   querySelectorAll(selector: string): readonly Element[]
   className: string
   readonly children: readonly Element[]
-  scrollLeft?: number
-  scrollTop?: number
   readonly classList: DOMTokenList
   setAttribute(name: string, value: string | number | boolean): void
   // Always a string: the engine answers `""` for an absent attribute, an
@@ -652,8 +703,10 @@ export interface Element extends Node {
 
 /** Minimal native text input backed by a live NodeHandle allocation.
  * Value uses the native value attribute; HTML dirty-value/defaultValue semantics
- * and checked/type/selection APIs are not declared by this carrier. */
+ * and checked/selection APIs are not declared by this carrier. */
 export interface InputElement extends Element {
+  /** Reflects the HTML input type keyword, defaulting to text. */
+  readonly type: string
   disabled: boolean
 }
 
@@ -663,7 +716,6 @@ export interface ButtonElement extends Element {
 }
 
 export interface VirtualListElement extends Element {
-  scrollTop: number
   /**
    * Measured row height in CSS px — the rendered layout height of the first
    * slot child (driven entirely by the slot template's CSS). Read this to
@@ -680,13 +732,19 @@ export interface Document {
   /** @gea-host-inert-read */
   readonly nodeName: '#document'
   /** @gea-host-inert-read */
+  readonly textContent: null
+  /** @gea-host-inert-read */
   readonly ownerDocument: null
+  /** Browser Range construction is not available on the native document. */
+  readonly createRange?: undefined
   /** The application document belongs to the singleton native window. */
   readonly defaultView: GeaWindow
   /** Native input events are delivered through addEventListener. */
   readonly oninput: null
   /** Legacy browser compatibility mode. The native document has no such mode. */
   readonly documentMode?: number
+  /** The native document does not provide browser view transitions. */
+  readonly startViewTransition?: undefined
   addEventListener<K extends keyof GeaEventMap>(type: K, listener: (event: GeaEventMap[K]) => void, options?: boolean | WindowEventListenerOptions): void
   removeEventListener<K extends keyof GeaEventMap>(type: K, listener: (event: GeaEventMap[K]) => void, options?: boolean | WindowEventListenerOptions): void
   /** @gea-host-read-ordinary-result */
@@ -1491,7 +1549,11 @@ export interface BluetoothCentral {
   scanManufacturerDataAt(index: number): Uint8Array
   clearScan(): void
   /**
-   * Connect to a scanned peripheral (one link at a time) and discover the given
+   * Pick the link slot the link calls act on (connect, link, linkError, subscribe, subscribed, write, read, requestRead, disconnect). Each slot holds its own peripheral, so an app can stay connected to several at once; apps that never call it use the one default slot "".
+   */
+  select(slot: string): void
+  /**
+   * Connect to a scanned peripheral (one link per slot, see select()) and discover the given
    * comma-separated services with all their characteristics; link() turns
    * "ready" once they are known.
    */
@@ -2999,6 +3061,55 @@ export interface NativeProgressProps extends NativeViewProps {
 }
 
 export declare function mount(component: new () => Component): void
+/**
+ * Mounts `component` as the system layer: UI drawn above every app this
+ * firmware runs (a status bar, a control center). The firmware mounts it again
+ * over each app once the app has mounted. Only the firmware's own program
+ * calls this; its styles are the files listed in `gea.systemStyles`.
+ */
+export declare function mountSystem(component: new () => Component): void
+
+/** The status bar, as the running app wants it. Each app starts with it shown. */
+export interface StatusBarController {
+  /** Whether this app asked to hide the status bar. */
+  hidden(): boolean
+  /** Hides or shows the status bar while this app runs. */
+  setHidden(hidden: boolean): void
+  /** Whether this app asked for a transparent status bar. */
+  transparent(): boolean
+  /** Opts in to a transparent status bar over this app's content (black otherwise). Each app starts black. */
+  setTransparent(transparent: boolean): void
+}
+export declare const StatusBar: StatusBarController
+
+/** What the system layer listens to. Registered again each time it mounts. */
+export interface SystemLayerController {
+  /** The system asks the layer to open or close its panel (a long press of the system button). */
+  onToggle(callback: () => void): void
+  /** The running app hid or showed the status bar. */
+  onStatusBarChange(callback: () => void): void
+  /** A drag down from the top edge, taken from the app: called on its begin, each move and its end. */
+  onEdgeDrag(callback: () => void): void
+  /** The current edge drag's phase (EdgePhase), read inside onEdgeDrag. */
+  edgePhase(): number
+  edgeX(): number
+  edgeY(): number
+}
+export declare const SystemLayer: SystemLayerController
+
+/** The phases of a system edge drag. */
+export declare const EdgePhase: { readonly Begin: 0; readonly Move: 1; readonly End: 2 }
+
+/**
+ * The system's own gestures: the pull-down from the top edge that opens the
+ * control center. An app that needs that edge for itself turns them off; each
+ * app starts with them on.
+ */
+export interface SystemGesturesController {
+  enabled(): boolean
+  setEnabled(enabled: boolean): void
+}
+export declare const SystemGestures: SystemGesturesController
 
 /**
  * Pack 8-bit channels into the canonical canvas colour number (0xRRGGBBAA, red in

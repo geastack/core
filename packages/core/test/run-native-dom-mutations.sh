@@ -16,7 +16,7 @@ printf '%s\n' "${GEA_NATIVE_OBJECTS[@]}" > "$BUILD_DIR/native-dom-mutations-test
 printf '%s\n' "${GEA_NATIVE_CXXFLAGS[@]}" > "$BUILD_DIR/native-dom-mutations-test.cxx-flags.txt"
 printf '%s\n' "${GEA_NATIVE_LINK_FLAGS[@]}" > "$BUILD_DIR/native-dom-mutations-test.link-flags.txt"
 if [[ $# == 0 ]]; then
-  for mode in namespace-creation named-style-write document-position replace-retained foreign-reference remove-detach focus-detach focus-retained focus-refocus focus-reentrant focus-throw move-focus reference-aba replace-atomic fragment-reference fragment-repeat fragment-direct-first; do
+  for mode in iframe-identity text-content editing-reflection selection-state namespace-creation named-style-write document-position replace-retained foreign-reference remove-detach focus-detach focus-retained focus-refocus focus-reentrant focus-throw move-focus reference-aba replace-atomic fragment-reference fragment-repeat fragment-direct-first; do
     "$BUILD_DIR/native-dom-mutations-test" "$mode"
   done
   : "${GEA_JSDOM_PACKAGE:?Set GEA_JSDOM_PACKAGE to the installed jsdom package directory}"

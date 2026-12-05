@@ -167,6 +167,7 @@ declare const navigator: {
       scanServicesAt(index: number): string
       scanManufacturerDataAt(index: number): Uint8Array
       clearScan(): void
+      select(slot: string): void
       connect(id: string, services: string): void
       link(): string
       linkError(): string
@@ -792,6 +793,9 @@ export const BLE: typeof navigator.bluetooth = {
     },
     connect(id: string, services: string): void {
       navigator.bluetooth.central.connect(id, services)
+    },
+    select(slot: string): void {
+      navigator.bluetooth.central.select(slot)
     },
     link(): string {
       return navigator.bluetooth.central.link()

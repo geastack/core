@@ -3934,6 +3934,7 @@ function isVoidTag(tag: string): boolean {
 
 function uiCreateNodeExpression(node: TemplateElement): string | null {
   const normalized = node.tag.toLowerCase()
+  if (normalized === 'iframe') return 'gea::embedded::ui::Document::instance().createIFrame()'
   if (normalized === 'canvas') return 'gea::embedded::ui::Document::instance().createCanvas()'
   if (normalized === 'camera') return 'gea::embedded::ui::Document::instance().createCamera()'
   if (normalized === 'audio') return 'gea::embedded::ui::Document::instance().createAudio()'

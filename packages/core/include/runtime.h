@@ -92,6 +92,24 @@ public:
 	// runtime holds exactly one app reserve, in addition to the one
 	// GEA_EMBEDDED_DISPLAY_INTERNAL_RESERVE_BYTES asks for.
 	static void holdDisplayReserve(void *reserve);
+
+	// What a system shell's program switch does to the runtime, on the
+	// runtime's task between frames (from gea_runtime_between_frames). Full
+	// runtime only. unmountApp tears the running app's tree down; mountApp
+	// mounts whatever program is now registered; registerFirmwarePrelude puts
+	// the firmware's own stylesheet back; presentFrame draws at once instead of
+	// on the next timer tick.
+	static void unmountApp();
+	static void registerFirmwarePrelude();
+	static void mountApp(const RuntimeOptions &options);
+	static void presentFrame(const RuntimeOptions &options);
 };
 
 }  // namespace gea::framework
+
+// Link-time hooks with empty weak defaults in runtime.cpp; a system shell that
+// switches programs defines them. between_frames runs once per loop turn
+// before the next event is taken (true: it did work, take another turn).
+// should_yield ends a run of back-to-back gesture frames early so it can.
+extern "C" bool gea_runtime_between_frames(const gea::framework::RuntimeOptions &options);
+extern "C" bool gea_runtime_should_yield();

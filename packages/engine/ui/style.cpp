@@ -814,6 +814,20 @@ void markClassRecomputeStyleDiff(int node, const ComputedStyle &beforeStyle, int
 		return;
 	}
 
+	// Gaining or losing a background or border decides whether an inline <span> is a box or a transparent run
+	// in its paragraph's line boxes, so that change is geometry, not paint -- even though the colour alone is.
+	const bool boxPaintFlipped =
+	    (beforeStyle.has_bg || hasAnyBorder(beforeStyle)) != (target.computedStyle().has_bg || hasAnyBorder(target.computedStyle()));
+	if (boxPaintFlipped) {
+		target.render.dirty = 1;
+#if GEA_CSS_SCROLLING
+		target.render.non_scroll_dirty = 1;
+#endif
+		target.render.layout_dirty = 1;
+		Tree::instance().markDisplayListDirty();
+		return;
+	}
+
 	if (beforeImageId == target.image_id && styleEqualExceptTextPaint(beforeStyle, target.computedStyle())) {
 		if (target.type == NodeType::Text || borderUsesCurrentColor(target.computedStyle()) || borderUsesCurrentColor(beforeStyle)) {
 			target.render.dirty = 1;  // paint-only: text color; geometry untouched

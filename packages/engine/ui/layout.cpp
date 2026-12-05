@@ -2440,7 +2440,11 @@ public:
 
 		const int childCount = collectFormattingChildren(scratch.children(), kMaxChildren);
 		if (childCount == 0 && !isDisplayGrid(node_.computedStyle())) {
-			autosizeEmptyNode();
+			// Inline button captions are stored on the control, without a Text child.
+			if (isNativeButtonNodeType(node_.type) && !node_.text.empty())
+				TextRenderer::layout(id_, availWidth_);
+			else
+				autosizeEmptyNode();
 			positionAbsoluteChildren();
 			applyRelativeOffsets();
 			applyVirtualListContentHeight();

@@ -16,7 +16,6 @@ simulators, and physical targets.
 | `packages/host` | `@geastack/host`: the C++ host contract and the portable host service implementations. |
 | `packages/engine` | `@geastack/engine`: intrinsic JSX primitives and the rendering, layout, style, font, canvas, image and input engine sources. |
 | `packages/elements` | `@geastack/elements`: non-intrinsic JSX elements (`VirtualList`, `CameraView`) with their native backends. |
-| `packages/geaos` | `@geastack/geaos`: installed-application runtime sources (app manager, installed-app registry) for targets that host more than one app. |
 | `packages/daily` | `@geastack/daily`: work-in-progress native Daily WebRTC transport. Private, not published. |
 | `packages/chips` | `@geastack/chips`: target-independent drivers plus the catalog consumed by the CLI and target adapters. |
 | `LICENSES` | The GPL-3.0-only text `packages/chips` is licensed under; everything else in this repo is Apache-2.0 (`LICENSE`). |
@@ -102,7 +101,7 @@ A sibling `compiler` checkout is used as is, so build it first
 
 | Package | License |
 | --- | --- |
-| `@geastack/core`, `engine`, `host`, `elements`, `geaos`, `geatsc-plugin-gea`, `daily` | Apache-2.0 |
+| `@geastack/core`, `engine`, `host`, `elements`, `geatsc-plugin-gea`, `daily` | Apache-2.0 |
 | `@geastack/chips` (board drivers, embedded only) | GPL-3.0-only |
 
 The framework, the compiler and the desktop, mobile and web targets are
