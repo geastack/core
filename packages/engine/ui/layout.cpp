@@ -1869,6 +1869,41 @@ private:
 	// Applies exactly where CSS applies it: no explicit min on that axis (an explicit
 	// one already floors clampSize), and overflow visible on the main axis — a
 	// scroll/hidden box really does have a zero automatic minimum.
+	// How many boxes a min-content measurement may visit before it gives up and
+	// the caller keeps the laid-out box: a flex item can hold a whole page.
+	static constexpr int kMinContentBudget = 256;
+
+	// A box's min-content width, border box: the longest word of its text, the
+	// widest of its stacked children, the sum of a row's. An explicit width or a
+	// replaced box keeps its laid width. -1 once the budget runs out or a grid
+	// (whose tracks this does not resolve) is met.
+	int minContentBorderWidth(const Node &box, int &budget) const
+	{
+		if (--budget < 0) return -1;
+		if (box.type == NodeType::Text) return TextRenderer::minContentWidth(box);
+		const ComputedStyle &style = box.computedStyle();
+		if (box.type != NodeType::View || hasExplicitWidth(box)) return box.layout.width;
+		if (isDisplayGrid(style)) return -1;
+		const Node *nodes = Tree::instance().nodes();
+		const bool row = usesRowLayout(style);
+		const int gap = row ? resolvedGap(box, false, 0, 0) : 0;
+		int content = 0;
+		int items = 0;
+		for (int c = box.first_child; c >= 0; c = nodes[c].next_sibling) {
+			const Node &child = nodes[c];
+			if (isLayoutExcluded(child) || isOutOfFlowPosition(child.computedStyle().position) ||
+			    suppressAnonymousWhitespace(nodes, static_cast<int>(&box - nodes), c)) continue;
+			const int width = minContentBorderWidth(child, budget);
+			if (width < 0) return -1;
+			const int outer = width + child.computedStyle().margin[1] + child.computedStyle().margin[3];
+			content = row ? content + outer + (items > 0 ? gap : 0) : std::max(content, outer);
+			++items;
+		}
+		int width = content + boxInsets(style, true);
+		if (style.min_width != kUnset) width = std::max(width, contentSizeToBorderSize(style, style.min_width, true));
+		return width;
+	}
+
 	int automaticMinimumMainSize(const Node &childNode) const
 	{
 		const int explicitMin = isRow_ ? childNode.computedStyle().min_width : childNode.computedStyle().min_height;
@@ -1890,11 +1925,35 @@ private:
 			// that line box. Min-content alone is too small for a run that wraps --
 			// "AV AV" offered 22px measures its widest line, 18px, while CSS keeps
 			// the item at the 22px it shrank to from its max-content basis.
-			const int end = isRow_
-				? (grand.type == NodeType::Text
-				       ? boxInset(childNode.computedStyle(), 3) + std::min<int>(TextRenderer::maxContentWidth(grand), grand.layout.width)
-				       : grand.layout.x + grand.layout.width + grand.computedStyle().margin[1])
-				: grand.layout.y + grand.layout.height + grand.computedStyle().margin[2];
+			// An element stacked in a column (or block) item is as wide as the
+			// space that item was offered while it was measured -- the whole row,
+			// for a zero-basis `flex: 1` body beside a bullet -- so its laid box
+			// floored the item at the row and pushed it past the row's end by the
+			// bullet's width. Its contribution is its min-content width (CSS
+			// Flexbox 4.5), capped at that box; elements side by side in a row item
+			// keep their laid ends.
+			const bool stacked = !usesRowLayout(childNode.computedStyle()) && !isDisplayGrid(childNode.computedStyle());
+			int end;
+			if (!isRow_) {
+				end = grand.layout.y + grand.layout.height + grand.computedStyle().margin[2];
+			} else if (grand.type == NodeType::Text && stacked && (hasFlexBasis(childNode) || zeroBasisGrowItem(childNode))) {
+				// Text stacked in an item with an authored or zeroed basis wrapped
+				// against that same offered width; its widest line is no floor
+				// either. Its longest word is. An auto-basis item measured its text
+				// at fit-content, so it keeps the fit-content floor below ("AV AV"
+				// in a 22px row stays 22px wide).
+				end = boxInset(childNode.computedStyle(), 3) + std::min<int>(TextRenderer::minContentWidth(grand), grand.layout.width);
+			} else if (grand.type == NodeType::Text) {
+				end = boxInset(childNode.computedStyle(), 3) + std::min<int>(TextRenderer::maxContentWidth(grand), grand.layout.width);
+			} else if (stacked) {
+				int budget = kMinContentBudget;
+				const int minContent = minContentBorderWidth(grand, budget);
+				end = minContent < 0 ? grand.layout.x + grand.layout.width + grand.computedStyle().margin[1]
+				                     : boxInset(childNode.computedStyle(), 3) + grand.computedStyle().margin[3] +
+				                           std::min<int>(minContent, grand.layout.width) + grand.computedStyle().margin[1];
+			} else {
+				end = grand.layout.x + grand.layout.width + grand.computedStyle().margin[1];
+			}
 			if (end > extent) extent = end;
 		}
 		if (extent > 0) extent += isRow_ ? boxInset(childNode.computedStyle(), 1) : boxInset(childNode.computedStyle(), 2);
@@ -1966,8 +2025,11 @@ private:
 		}
 		if (delta < 0) {
 			// Floor the shrink at the automatic minimum size, and never let that floor
-			// GROW an item that was already smaller than its content.
-			const int autoMin = automaticMinimumMainSize(childNode);
+			// GROW an item that was already smaller than its content. A row's text
+			// item has no children to measure: its floor is its min-content width
+			// (the whole line when it may not wrap). Floored at nothing, a nowrap
+			// name in a clipped row shrank below its text and drew cut mid-letter.
+			const int autoMin = rowText ? textAutomaticMinimum(childNode) : automaticMinimumMainSize(childNode);
 			const int minAllowed = autoMin < before ? autoMin : before;
 			if (after < minAllowed) after = minAllowed;
 		}
@@ -4787,6 +4849,21 @@ bool LayoutEngine::layoutNodeScoped(int scope, int treeRoot)
 			}
 		}
 		if ((widthChanged && !parentOwnsWidth) || (heightChanged && !parentOwnsHeight)) {
+			// Undo the attempt: a scope laid as its own root has no parent pass to
+			// stretch or place it, so the size it produced is not the one an
+			// in-flow pass gives it. Left in place (and memoized under the same
+			// available box), the retry at an ancestor or the caller's full pass
+			// takes it as already laid and keeps it: a stretched block shrank to
+			// its content and stayed that way. Its descendants were laid for that
+			// box too (a centered card placed in the shrunk block), so their
+			// results go as well.
+			a.layout.width = static_cast<std::int16_t>(prevW);
+			a.layout.height = static_cast<std::int16_t>(prevH);
+			invalidateMemo(scope);
+			forEachDescendant([&](int i) {
+				invalidateMemo(i);
+				return true;
+			});
 			GEA_REFRESH_PERF(refreshPerfStatsMutable().treeScopedRejectReason = 4);
 			GEA_REFRESH_PERF(refreshPerfStatsMutable().treeScopedRejectNode = scope);
 			return false;
