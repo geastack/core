@@ -145,7 +145,7 @@ bool isSlotRepositionCandidate(const TreeState &state, int node, int scrollNode)
 template <int side>
 int resolvedSlotOffset(const Node &slot, int basis)
 {
-	int offset = GEA_CSS_POSITION_PX(slot.computedStyle(), side) != kUnset ? GEA_CSS_POSITION_PX(slot.computedStyle(), side) : 0;
+	int offset = positionPxOffset<side>(slot);
 	const int percent = GEA_CSS_POSITION_PERCENT(slot.computedStyle(), side);
 	if (percent != kUnset) {
 		const int numerator = basis * percent;
@@ -281,10 +281,41 @@ void remeasureDirtyTextInPlace(TreeState &state, int id, bool siblingsCoveredByR
 		if (siblingsCoveredByReplay) shiftSiblingsForRemeasuredText(state, id, oldWidth, oldHeight);
 		return;
 	}
-	if (!TextRenderer::remeasureContentBox(id)) return;
-	const int oldRight = n.layout.x + oldWidth + n.computedStyle().margin[1];
-	const int parentRight = p.layout.x + p.layout.width - p.computedStyle().padding[1];
-	if (oldRight == parentRight) {
+	// Row flow (a flex row, or a block's inline line). A growing item's width is
+	// the row's free space, not its string's: re-wrap within the laid-out box.
+	const ComputedStyle &ps = p.computedStyle();
+	const ComputedStyle &ns = n.computedStyle();
+	if (ns.flex > 0) {
+		if (!TextRenderer::remeasureContentBox(id, true)) return;
+		if (siblingsCoveredByReplay) shiftSiblingsForRemeasuredText(state, id, oldWidth, oldHeight);
+		return;
+	}
+	// Anything else gets only the width the line leaves it once its in-flow
+	// siblings are placed, as flex-shrink / line wrapping would give it. Measured
+	// unbounded, a rebound preview in a block hugged its whole string on one
+	// line (820 px in a 326 px card) and, its old box having filled the line,
+	// read as right-flush below and was thrown 452 px off the left edge.
+	const int contentLeft = p.layout.x + boxInset(ps, 3);
+	const int contentRight = p.layout.x + p.layout.width - boxInset(ps, 1);
+	int maxContentWidth = -1;
+	if (ns.flex_shrink > 0) {
+		const int gap = usesRowLayout(ps) ? (ps.column_gap != kUnset ? ps.column_gap : ps.gap) : 0;
+		int avail = contentRight - contentLeft - ns.margin[1] - ns.margin[3];
+		for (int c = p.first_child; c >= 0; c = state.nodes[c].next_sibling) {
+			if (c == id) continue;
+			const Node &sib = state.nodes[c];
+			if (sib.computedStyle().display == kDisplayNone || isOutOfFlowPosition(sib.computedStyle().position)) continue;
+			avail -= sib.layout.width + sib.computedStyle().margin[1] + sib.computedStyle().margin[3] + gap;
+		}
+		maxContentWidth = std::max(0, avail - boxInsets(ns, true));
+	}
+	if (!TextRenderer::remeasureContentBox(id, false, maxContentWidth)) return;
+	// Right-flush (a space-between row's trailing column, e.g. HUD value rails):
+	// the box touched the line's right edge because free space pushed it there.
+	// A box that starts at the line's left edge and fills it is left-anchored.
+	const int oldRight = n.layout.x + oldWidth + ns.margin[1];
+	const int oldLeft = n.layout.x - ns.margin[3];
+	if (oldRight == contentRight && oldLeft != contentLeft) {
 		n.layout.x += oldWidth - n.layout.width;
 		return;
 	}

@@ -425,5 +425,29 @@ struct TreeState {
 };
 
 TreeState &treeState();
+// The lazily created state behind treeState(); null until the first call.
+// Hot readers that only need it once nodes exist read it directly and skip
+// the out-of-line call.
+extern TreeState *g_treeState;
+
+// The pixel part of a position offset (0 when unset). A <virtual-list> slot's
+// top/bottom are stored wrapped (see encodePositionPx); unwrap them next to the
+// list's visible window, where every live slot sits.
+template <int side>
+inline int positionPxOffset(const Node &node)
+{
+	const int stored = GEA_CSS_POSITION_PX(node.computedStyle(), side);
+	if (stored == kUnset) return 0;
+	if constexpr (side == 0 || side == 2) {
+		if (node.parent >= 0) {
+			const Node &list = g_treeState->nodes[node.parent];
+			if (__builtin_expect(list.type == NodeType::VirtualList, 0)) {
+				const int windowMid = list.layout.scroll_y + list.layout.height / 2;
+				return decodePositionPxNear(stored, side == 0 ? windowMid : list.layout.height - windowMid);
+			}
+		}
+	}
+	return stored;
+}
 
 }  // namespace gea::embedded::ui

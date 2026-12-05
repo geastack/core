@@ -34,6 +34,45 @@ using style_color_t = gea::framework::graphics::pixel::native_t;
 #endif
 inline constexpr int kMaxNodes = GEA_EMBEDDED_MAX_NODES;
 inline constexpr int kUnset = -32768;
+// Pixel position offsets (top/right/bottom/left) are int16 on every node, but a
+// <virtual-list> places its recycled rows at index * rowHeight, which passes
+// 32767 px within a few hundred rows. Setters store an out-of-range offset
+// modulo 65535 into [-32767, 32767] (kUnset is never produced from a real
+// offset; kUnset itself passes through as "not set"), and readers of a
+// list's slots unwrap it to the value nearest the list's visible window: slots
+// always sit within a few screens of it, far inside +/-32767.
+inline constexpr int kPositionPxPeriod = 65535;
+// The wrap and the unwrap are rare (only a <virtual-list> scrolled past 32767
+// px produces one) and need 64-bit division, a library call on Xtensa: keep
+// them out of line so the common in-range store and read stay a compare.
+inline int16_t encodePositionPxWrapped(int value)
+{
+	int wrapped = static_cast<int>((static_cast<long long>(value) + 32767) % kPositionPxPeriod);
+	if (wrapped < 0) wrapped += kPositionPxPeriod;
+	return static_cast<int16_t>(wrapped - 32767);
+}
+inline int16_t encodePositionPx(int value)
+{
+	if (__builtin_expect(value >= kUnset && value <= 32767, 1)) return static_cast<int16_t>(value);  // kUnset passes through
+	return encodePositionPxWrapped(value);
+}
+inline int decodePositionPxFar(int stored, long long distance)
+{
+	long long periods = distance / kPositionPxPeriod;
+	if (distance < 0 && distance % kPositionPxPeriod != 0) periods -= 1;
+	return static_cast<int>(stored + periods * kPositionPxPeriod);
+}
+// The value congruent to `stored` (mod 65535) nearest `reference`. Live slots
+// sit within a screen or two of the window, so the answer is almost always
+// within one period of `stored`; only a longer jump takes the division.
+inline int decodePositionPxNear(int stored, int reference)
+{
+	const long long distance = static_cast<long long>(reference) - stored + 32767;
+	if (distance >= 0 && distance < kPositionPxPeriod) return stored;
+	if (distance >= kPositionPxPeriod && distance < 2LL * kPositionPxPeriod) return stored + kPositionPxPeriod;
+	if (distance < 0 && distance >= -static_cast<long long>(kPositionPxPeriod)) return stored - kPositionPxPeriod;
+	return decodePositionPxFar(stored, distance);
+}
 // Internal value carrier for CSS z-index:auto; numeric stack levels stay int16.
 inline constexpr int kZIndexAuto = INT32_MIN;
 // Origins keep percentage permille values unchanged; absolute pixel lengths
@@ -729,6 +768,10 @@ struct ComputedStyle {
 	static constexpr int16_t margin[4] = {};
 #endif
 
+	// Pixel offsets stay int16 (they are on every node). A <virtual-list> row's
+	// top passes 32767 px deep in a long list, so setters store offsets with
+	// encodePositionPx and readers of a list's slots unwrap them next to the
+	// list's scroll position (decodePositionPxNear).
 #if GEA_CSS_POSITION_PX_ALL
 	int16_t pos_offsets[4];
 #else

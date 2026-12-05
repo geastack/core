@@ -2043,6 +2043,17 @@ namespace gea::embedded::ui
 			const int dx = base.x - node.layout.scroll_x - child.layout.x;
 			const int dy = base.y - node.layout.scroll_y - child.layout.y;
 			if (dx || dy) shiftDescendants(state, id, dx, dy);
+			// The scroll is applied: nothing else in this refresh may apply it
+			// again. Left dirty, the mounted root's scroll-only pass (which scans
+			// every node, a window's too) found it as a pending scroll and shifted
+			// the content by the same delta once more -- the page sat a whole
+			// scroll too far until the next relayout snapped it back.
+			Node &scrolled = state.nodes[id];
+			scrolled.layout.previous_scroll_x = scrolled.layout.scroll_x;
+			scrolled.layout.previous_scroll_y = scrolled.layout.scroll_y;
+			scrolled.render.scroll_dirty = 0;
+			scrolled.render.dirty = 0;
+			scrolled.render.layout_dirty = 0;
 			return true;
 		}
 #endif

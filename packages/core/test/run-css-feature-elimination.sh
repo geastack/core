@@ -97,7 +97,9 @@ for feature in IMAGE INPUT; do
 done
 echo 'PASS: native image/input payloads prune independently of CSS and each other'
 
-bash "$ROOT/packages/core/test/run-position-storage.sh"
+# run-position-storage.sh is its own entry in run-tests.sh. Calling it here too
+# ran it twice in parallel suites, both writing and executing the same
+# .build/position-storage-* binaries ("Text file busy").
 
 # No-float builds still use the mixed inline/block formatting path.
 for floats in 1 0; do
