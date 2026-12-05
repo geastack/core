@@ -1136,9 +1136,14 @@ void ImageStore::materializeDeferred(int id) const
 {
 	auto *self = const_cast<ImageStore *>(this);
 	ImageSlot *image = self->slot(id);
-	if (!image || !image->deferredData) return;
+	// sourceData without pixels: another thread is decoding it right now (it
+	// holds the lock until the pixels are in). The renderer draws a frame on
+	// both cores, so the second core to reach a fresh image used to return
+	// here and draw it blank; a frame carried forward by a scroll or a slide
+	// then kept the hole.
+	if (!image || (!image->deferredData && (image->pixels || !image->sourceData))) return;
 	ImageStoreLock lock(self->slotMutex_);
-	if (!image->deferredData) return;  // raced with another materializer
+	if (!image->deferredData) return;  // decoded by the thread we waited for
 	const std::uint8_t *data = image->deferredData;
 	const int length = image->deferredLength;
 	const bool opaque = image->deferredOpaque;
@@ -1148,7 +1153,17 @@ void ImageStore::materializeDeferred(int id) const
 	image->sourceData = data;
 	image->sourceLength = length;
 	image->sourceOpaque = opaque;
-	self->decodeStatic(*image, data, length, opaque);
+	if (self->decodeStatic(*image, data, length, opaque) == 0) return;
+	// Out of memory, most likely: keep the bytes so a later draw tries again,
+	// instead of leaving the image blank until the program ends.
+	image->pixels = nullptr;
+	image->alpha = nullptr;
+	image->ownsPixels = false;
+	image->sourceData = nullptr;
+	image->sourceLength = 0;
+	image->deferredData = data;
+	image->deferredLength = length;
+	image->deferredOpaque = opaque;
 }
 
 #ifndef GEA_IMAGE_IDLE_DECODE_RELEASE_BYTES
