@@ -19,7 +19,6 @@
 #include "services/storage_service.h"
 
 #include "host/storage.h"
-#include "host/system.h"
 #include "wifi.h"
 
 #if __has_include("wifi_config.h")
@@ -311,11 +310,8 @@ void dispatch_event(const events::Event &event, const RuntimeOptions &options)
 		break;
 
 	case events::EventType::SettingsToggle:
-		// The system layer's panel (host/system.h); a firmware without one
-		// registered no toggle and nothing happens.
-		services::AppState::lock();
-		gea::host::system::layer::toggle();
-		services::AppState::unlock();
+		// Only wakes the loop: a system shell that queued it acts on it in
+		// its between-frames hook (runtime.h).
 		break;
 	}
 }

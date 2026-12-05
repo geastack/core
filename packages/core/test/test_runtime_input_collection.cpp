@@ -332,10 +332,6 @@ struct AnimationEngine {
 };
 } // namespace gea::css
 namespace gea::host {
-// No system shell: no system layer, so a toggle does nothing.
-namespace system::layer {
-void toggle() {}
-} // namespace system::layer
 struct TestStorage {
   void flushPending() { ++storageFlushes; }
 };

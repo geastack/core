@@ -8,8 +8,7 @@ export * from './runtime/images'
 export * from './runtime/color'
 export * from './runtime/gpio'
 export * from './runtime/menu'
-export { mount, mountSystem } from './runtime/primitives'
-export { EdgePhase, StatusBar, SystemGestures, SystemLayer } from './runtime/system-layer'
+export { mount } from './runtime/primitives'
 // The embedded/geatsc pipeline aliases '@geastack/core' to runtime.ts, so an
 // app's `import type { GeaCanvasElement, GeaEmbeddedImage } from
 // '@geastack/core'` resolves HERE, not through the package's index.d.ts.

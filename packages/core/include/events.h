@@ -275,18 +275,14 @@ public:
 	// event after each frame. Goes false on a static hold so there's no busy-render.
 	static bool gestureActiveWithin(int nowMs, int windowMs);
 	static void resetGestureState();
-	// The system's pull-down from the top edge (host/system.h installs it): a
-	// primary touch that starts in the top 20 px and travels down past a small
-	// slop is taken from the app (its target gets pointercancel) and handed to
-	// the handler as Begin (start point), Move..., End (last point). Taps and
-	// sideways swipes near the edge stay the app's. setTopEdgeEnabled(false)
-	// lets an app keep the edge for itself.
-	static constexpr int kEdgeBegin = 0;
-	static constexpr int kEdgeMove = 1;
-	static constexpr int kEdgeEnd = 2;
-	using EdgeHandler = void (*)(int phase, int x, int y);
-	static void setTopEdgeHandler(EdgeHandler handler);
-	static void setTopEdgeEnabled(bool enabled);
+	// Sees every primary touch before the app does, in logical coordinates:
+	// returning true takes the event from the app, and *changed says whether
+	// that may have changed what is on screen. One filter; null removes it.
+	using InputFilter = bool (*)(const Event &event, int x, int y, bool *changed);
+	static void setInputFilter(InputFilter filter);
+	// Takes the primary touch in progress from the app: its target gets a
+	// pointercancel and a scroll or press it started is dropped.
+	static void cancelPrimary();
 };
 
 }  // namespace gea::framework::events

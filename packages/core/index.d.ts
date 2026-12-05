@@ -3061,55 +3061,6 @@ export interface NativeProgressProps extends NativeViewProps {
 }
 
 export declare function mount(component: new () => Component): void
-/**
- * Mounts `component` as the system layer: UI drawn above every app this
- * firmware runs (a status bar, a control center). The firmware mounts it again
- * over each app once the app has mounted. Only the firmware's own program
- * calls this; its styles are the files listed in `gea.systemStyles`.
- */
-export declare function mountSystem(component: new () => Component): void
-
-/** The status bar, as the running app wants it. Each app starts with it shown. */
-export interface StatusBarController {
-  /** Whether this app asked to hide the status bar. */
-  hidden(): boolean
-  /** Hides or shows the status bar while this app runs. */
-  setHidden(hidden: boolean): void
-  /** Whether this app asked for a transparent status bar. */
-  transparent(): boolean
-  /** Opts in to a transparent status bar over this app's content (black otherwise). Each app starts black. */
-  setTransparent(transparent: boolean): void
-}
-export declare const StatusBar: StatusBarController
-
-/** What the system layer listens to. Registered again each time it mounts. */
-export interface SystemLayerController {
-  /** The system asks the layer to open or close its panel (a long press of the system button). */
-  onToggle(callback: () => void): void
-  /** The running app hid or showed the status bar. */
-  onStatusBarChange(callback: () => void): void
-  /** A drag down from the top edge, taken from the app: called on its begin, each move and its end. */
-  onEdgeDrag(callback: () => void): void
-  /** The current edge drag's phase (EdgePhase), read inside onEdgeDrag. */
-  edgePhase(): number
-  edgeX(): number
-  edgeY(): number
-}
-export declare const SystemLayer: SystemLayerController
-
-/** The phases of a system edge drag. */
-export declare const EdgePhase: { readonly Begin: 0; readonly Move: 1; readonly End: 2 }
-
-/**
- * The system's own gestures: the pull-down from the top edge that opens the
- * control center. An app that needs that edge for itself turns them off; each
- * app starts with them on.
- */
-export interface SystemGesturesController {
-  enabled(): boolean
-  setEnabled(enabled: boolean): void
-}
-export declare const SystemGestures: SystemGesturesController
 
 /**
  * Pack 8-bit channels into the canonical canvas colour number (0xRRGGBBAA, red in

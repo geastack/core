@@ -652,8 +652,6 @@ export function createGeaHostShims(): HostShimDefinitions {
           __gea_Gpio: "gea::host::Gpio",
           // `Menu`/`MenuItem` are TS classes (core runtime/menu.ts) over `__gea_Menu`.
           __gea_Menu: "gea::host::Menu",
-          // The system layer and status bar (core runtime/system-layer.ts, host/system.h).
-          __gea_SystemLayer: "gea::host::SystemLayer",
           __gea_Buttons: "gea::host::Buttons",
           __gea_EspNow: "gea::host::EspNow",
           __gea_Magnetometer: "gea::host::Magnetometer",
@@ -1577,23 +1575,6 @@ export function createGeaHostShims(): HostShimDefinitions {
             setSubmenu: "gea::host::Menu.setSubmenu",
             release: "gea::host::Menu.release",
           },
-          // setMount/onToggle/onStatusBarChange/onEdgeDrag store their callbacks; the
-          // runtime runs them between frames (host/system.h).
-          __gea_SystemLayer: {
-            setMount: "gea::host::SystemLayer.setMount",
-            onToggle: "gea::host::SystemLayer.onToggle",
-            onStatusBarChange: "gea::host::SystemLayer.onStatusBarChange",
-            statusBarHidden: "gea::host::SystemLayer.statusBarHidden",
-            setStatusBarHidden: "gea::host::SystemLayer.setStatusBarHidden",
-            statusBarTransparent: "gea::host::SystemLayer.statusBarTransparent",
-            setStatusBarTransparent: "gea::host::SystemLayer.setStatusBarTransparent",
-            onEdgeDrag: "gea::host::SystemLayer.onEdgeDrag",
-            edgePhase: "gea::host::SystemLayer.edgePhase",
-            edgeX: "gea::host::SystemLayer.edgeX",
-            edgeY: "gea::host::SystemLayer.edgeY",
-            edgeGestureEnabled: "gea::host::SystemLayer.edgeGestureEnabled",
-            setEdgeGestureEnabled: "gea::host::SystemLayer.setEdgeGestureEnabled",
-          },
           Buttons: {
             count: "gea::host::Buttons.count",
             code: "gea::host::Buttons.code",
@@ -1910,7 +1891,6 @@ export function createGeaHostShims(): HostShimDefinitions {
           __gea_Gpio: ["configureOutput", "configureInput", "write", "read", "open", "get", "set", "close"],
           // item() stores its callback; it runs later, from Application::frame.
           __gea_Menu: ["create", "item", "separator", "append", "clear", "setLabel", "setEnabled", "setChecked", "setVisible", "setSymbol", "setSubmenu", "release"],
-          __gea_SystemLayer: ["setMount", "onToggle", "onStatusBarChange", "statusBarHidden", "setStatusBarHidden", "statusBarTransparent", "setStatusBarTransparent", "onEdgeDrag", "edgePhase", "edgeX", "edgeY", "edgeGestureEnabled", "setEdgeGestureEnabled"],
           Buttons: ["count", "code", "key", "pin", "pressed"],
           __gea_Buttons: ["count", "code", "key", "pin", "pressed"],
           __gea_EspNow: ["open", "isOpen", "canSend", "setMaxTxPower", "getMaxTxPower", "close"],
