@@ -30,6 +30,37 @@ gea_require_apple_root() {
   exit 0
 }
 
+# The companion app is in geastack/companion, above core in the stack like
+# apple. GEA_COMPANION_APP_DIR names its app directory; a companion checkout
+# next to core is the default. The tests generate its C++ themselves, the way
+# the app pipelines do, so they need its dependencies installed and nothing
+# from a target build.
+gea_require_companion_app() {
+  GEA_COMPANION_APP_DIR="${GEA_COMPANION_APP_DIR:-$ROOT/../companion/examples/gea-companion}"
+  if [ ! -f "$GEA_COMPANION_APP_DIR/index.tsx" ]; then
+    echo "SKIP: set GEA_COMPANION_APP_DIR to the gea-companion app directory, or clone geastack/companion next to core" >&2
+    exit 0
+  fi
+  if [ ! -d "$GEA_COMPANION_APP_DIR/node_modules" ]; then
+    echo "SKIP: the companion app's dependencies are not installed; run 'npm install' in $GEA_COMPANION_APP_DIR" >&2
+    exit 0
+  fi
+}
+
+# Generate the companion's C++ into $1 as the macOS target compiles it.
+gea_generate_companion_sources() {
+  local out_dir="$1"
+  mkdir -p "$out_dir"
+  node "$ROOT/packages/core/scripts/build-gea-vite-geatsc.mjs" \
+    --app-dir "$GEA_COMPANION_APP_DIR" \
+    --entry index.tsx \
+    --out-dir "$out_dir" \
+    --gea-embedded-compat \
+    --gea-ir-backend \
+    --allow-any \
+    --apple-platform macos
+}
+
 # Tests that link Apple frameworks build only on macOS.
 gea_require_macos() {
   [ "$(uname -s)" = Darwin ] && return 0

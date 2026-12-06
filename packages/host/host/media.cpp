@@ -581,6 +581,31 @@ void destroy_stream(NativeMediaStreamHandle handle) {
   if (trackHandle && capture) platform_detach_track(trackHandle);
 }
 
+// A program switch ends every stream, track and recorder: they belong to the
+// program going out, and nothing else would stop its capture or free their PCM
+// buffers (a ring buffer is up to 64 KB) until the next reboot. Handles are
+// never reused, so a stale handle the program's teardown still holds finds
+// nothing and does nothing.
+void release_all() {
+  std::vector<NativeMediaTrackHandle> detach;
+  {
+    std::lock_guard<std::mutex> lock(mediaMutex());
+    for (auto &entry : recorderTable()) {
+      if (entry.second.state == "recording") finalizeRecorderFile(entry.second);
+      closeRecorderFile(entry.second);
+    }
+    for (const auto &entry : trackTable()) {
+      const auto &track = entry.second;
+      if (track.capture && track.enabled && track.readyState != "ended") detach.push_back(entry.first);
+    }
+    recorderTable().clear();
+    trackTable().clear();
+    streamTable().clear();
+  }
+  // Outside the media lock: the capture task injects PCM under that lock.
+  for (auto handle : detach) platform_detach_track(handle);
+}
+
 void track_inject_pcm(NativeMediaTrackHandle handle, const std::int16_t *samples, std::size_t count) {
   if (!samples || !count) return;
   std::lock_guard<std::mutex> lock(mediaMutex());
@@ -1013,3 +1038,8 @@ void MediaStream::removeTrack(MediaStreamTrack track) const {
 }
 
 }  // namespace gea::host
+
+// Called by the program host when a program is switched out (weak there, so a
+// host without media links without it).
+extern "C" void gea_host_media_release_program() { gea::host::media::release_all(); }
+

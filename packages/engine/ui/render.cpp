@@ -9225,7 +9225,7 @@ int gLastScrollUiFrame = -1000;
 				gea::framework::graphics::pixel::native_t *bg = gea_backdrop_cache(&cap);
 				if (!bg || cap < width * height)
 					return;
-				const std::int64_t bakeStartUs = refreshPerfNowUs();
+				[[maybe_unused]] const std::int64_t bakeStartUs = refreshPerfNowUs();
 				Tree &tree = Tree::instance();
 				Node *nodes = tree.nodes();
 
@@ -9284,8 +9284,10 @@ int gLastScrollUiFrame = -1000;
 				gBackdropBaking = false;
 				gBackdropCacheValid = true;
 				gBackdropFullSyncPending = true;
+#if GEA_EMBEDDED_PERF
 				std::printf("[bdrop] bake %dx%d took %lldus\n", width, height,
 										static_cast<long long>(refreshPerfNowUs() - bakeStartUs));
+#endif
 			}
 
 			// The topmost solid fill, at full effective alpha and unclipped, lying

@@ -4672,24 +4672,42 @@ export function createGeaHostShims(): HostShimDefinitions {
           // `document` identifier. The receiver carrier and operation role are
           // authenticated by host-runtime-v1 before this physical symbol is used.
           addEventListener: [
-            { receiverTypes: ["gea::host::DocumentFacade"], emit: "gea::embedded::ui::Document::instance().addEventListener({args})", returnType: "void", perNativeReceiver: true },
-            // Explicit DOM registration is allocation-owned and preserves the
-            // callback identity and capture options used by removeEventListener.
-            // JSX attribute handlers keep their legacy delegation adapter.
+            { receiverTypes: ["gea::host::DocumentFacade"], emit: "gea::embedded::ui::Document::instance().addEventListener({args})", returnType: "void" },
+            // The same member on a NODE, which is a different receiver carrier and
+            // therefore a different physical symbol -- `el.addEventListener('touchstart',
+            // handler)` written imperatively on a `Component<GeaCanvasElement>`'s `this.el`,
+            // the mirror of the `onClick={...}` a template states declaratively.
+            //
+            // Registration is the engine's own `NodeHandle::addEventListener`
+            // (`packages/engine/ui/node.h`), reached through the compiler runtime's
+            // adapter rather than named directly, because two facts about a node
+            // listener are not in the call the program wrote:
+            //
+            //   - the engine dispatches a pointer event to the node the hit test
+            //     named and does NOT walk ancestors, so a listener that must fire for
+            //     a descendant hit is registered on `body()` behind a
+            //     `Tree::containsNode` guard, with `currentTarget`/`eventPhase` set
+            //     for the handler's duration -- exactly what `cpp-mounted-lowering.ts`
+            //     emits for a mounted element listener (its `mount_*` output puts
+            //     every click listener on the body, none on a node);
+            //   - `addEventListener` takes `const char *` and a
+            //     `gea::framework::events::EventListener`, and the handler the
+            //     program passes is a compiler-side callable carrier.
+            //
+            // Both are properties of the compiler's own carriers, so the adapter is
+            // where they belong; this table states WHICH adapter, which is the
+            // question a shim table exists to answer. `void`, not the boxed
+            // `gea_cpp_value` the `Document` row above returns: nothing about a node
+            // listener registration is dynamic, and the declaration says `void`.
             {
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
-              emit: "gea::runtime::host::addDomEventListener({receiver}, {args})",
+              emit: "gea::jsx::detail::addNodeListener({receiver}, {arg0}, {arg1})",
               returnType: "void",
-              perNativeReceiver: true,
             },
           ],
+          // Options are ordinary configuration properties; callback and event carriers stay typed.
           removeEventListener: [
             { receiverTypes: ["gea::host::DocumentFacade"], emit: "gea::embedded::ui::Document::instance().removeEventListener({args})", returnType: "void" },
-            {
-              receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
-              emit: "gea::runtime::host::removeDomEventListener({receiver}, {args})",
-              returnType: "void",
-            },
           ],
           appendChild: [
             {
