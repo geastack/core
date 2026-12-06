@@ -5,7 +5,8 @@
       "label": "CO5300 AMOLED display controller",
       "category": "display",
       "interfaces": [
-        "qspi"
+        "qspi",
+        "mipi-dsi"
       ],
       "sources": [
         "displays/co5300/co5300.cpp"
@@ -20,7 +21,21 @@
           ],
           "bindingSources": [
             "chip_bindings/displays/co5300.cpp"
-          ]
+          ],
+          "interfaces": {
+            "mipi-dsi": {
+              "mcus": [
+                "esp32p4"
+              ],
+              "sources": [],
+              "bindingSources": [
+                "chip_bindings/displays/rgb_panel.cpp"
+              ],
+              "requires": [
+                "esp_driver_ledc"
+              ]
+            }
+          }
         }
       },
       "configuration": [
@@ -166,7 +181,8 @@
         "esp32-idf": {
           "mcus": [
             "esp32s3",
-            "esp32p4"
+            "esp32p4",
+            "esp32s31"
           ],
           "bindingSources": [
             "chip_bindings/imu/qmi8658.cpp"
@@ -352,6 +368,58 @@
       "adapters": {},
       "configuration": []
     },
+    "cst9217": {
+      "label": "CST9217 capacitive touch controller",
+      "category": "touch",
+      "interfaces": [
+        "i2c"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32p4"
+          ],
+          "bindingSources": [
+            "chip_bindings/touch/cst9217.cpp",
+            "chip_bindings/touch/cst9217_touchscreen.cpp"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "pins.reset",
+          "label": "Touch reset pin",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "pins.interrupt",
+          "label": "Touch interrupt pin",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "swapXy",
+          "label": "Swap the touch X and Y axes",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "path": "mirrorX",
+          "label": "Mirror the touch X axis",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "path": "mirrorY",
+          "label": "Mirror the touch Y axis",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    },
     "eta6098": {
       "label": "ETA6098 power-management controller",
       "category": "power",
@@ -407,7 +475,8 @@
         "esp32-idf": {
           "mcus": [
             "esp32s3",
-            "esp32p4"
+            "esp32p4",
+            "esp32s31"
           ],
           "bindingSources": [
             "chip_bindings/displays/rgb_panel.cpp"
@@ -640,7 +709,8 @@
         "esp32-idf": {
           "mcus": [
             "esp32s3",
-            "esp32p4"
+            "esp32p4",
+            "esp32s31"
           ],
           "bindingSources": [
             "chip_bindings/touch/gt911.cpp"

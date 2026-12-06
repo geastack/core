@@ -2861,9 +2861,11 @@ namespace gea::embedded::ui
 		{
 			// Dropping a live backdrop cache forces a re-bake + full-viewport sync later —
 			// the expensive event behind animation-wrap fps dips. Log why it failed.
+#if GEA_EMBEDDED_PERF
 			std::printf("[bdrop] drop directReplay=%d — settle reasons:\n", direct_replay);
 			if (direct_replay != 0)
 				staticBackdropFrameSettle(/*debugPrint=*/true);
+#endif
 			DisplayList::instance().invalidateStaticBackdrop();
 		}
 		// Set when this frame took the transform-only reproject fast path — lets the
