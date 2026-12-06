@@ -2,15 +2,15 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-APPLE_ROOT="${GEA_APPLE_ROOT:-}"
 source "$ROOT/packages/core/test/native-test-common.sh"
-gea_require_apple_root
 gea_require_macos
-BUILD_DIR="$APPLE_ROOT/targets/macos/generated/gea-companion"
+gea_require_companion_app
 OUTPUT_DIR="$ROOT/packages/core/test/.build/gea-companion-native-controls"
+BUILD_DIR="$OUTPUT_DIR/generated"
 CXX_BIN="${CXX:-clang++}"
 
 mkdir -p "$OUTPUT_DIR"
+gea_generate_companion_sources "$BUILD_DIR"
 
 gea_build_native_test \
   "$BUILD_DIR" \
