@@ -16,6 +16,35 @@ const context = vm.createContext({ useStaticCssRules: true })
 vm.runInContext(functions + '\n' + constants, context)
 const emit = (name, value, media = null) => context.emitCssRuleRegistrations('class', 'probe', name, value, media).join('\n')
 
+// Names a statement reads but does not declare. Scopes are not modelled: a
+// name declared anywhere in the statement counts as declared throughout, which
+// is exact for the single-declaration statements these tests lift out.
+const freeIdentifiers = node => {
+  const declared = new Set()
+  const read = new Set()
+  const visit = child => {
+    if (ts.isIdentifier(child)) {
+      const parent = child.parent
+      const isName = parent && parent.name === child
+      if (isName && (ts.isVariableDeclaration(parent) || ts.isParameter(parent) || ts.isBindingElement(parent)
+        || ts.isFunctionDeclaration(parent) || ts.isFunctionExpression(parent) || ts.isClassDeclaration(parent))) {
+        declared.add(child.text)
+      } else if (!(isName && (ts.isPropertyAccessExpression(parent) || ts.isPropertyAssignment(parent)
+        || ts.isMethodDeclaration(parent) || ts.isPropertyDeclaration(parent)))) {
+        read.add(child.text)
+      }
+    }
+    ts.forEachChild(child, visit)
+  }
+  visit(node)
+  return [...read].filter(name => !declared.has(name)).sort()
+}
+
+// The free names the sandbox does not already provide (functions, static
+// constants, globals and whatever the test has stubbed in).
+const unresolvedIn = (node, sandbox) => freeIdentifiers(node)
+  .filter(name => !vm.runInContext(`typeof ${name} !== 'undefined'`, sandbox))
+
 test('Apple targets register their Vite CSS for both Gea and Apple-native apps', () => {
   const prelude = parsed.statements.find(node => ts.isVariableStatement(node)
     && node.declarationList.declarations.some(decl => decl.name.getText(parsed) === 'cssPrelude'))
@@ -29,17 +58,22 @@ test('Apple targets register their Vite CSS for both Gea and Apple-native apps',
   }
   context.path = path.posix
   context.useStaticCssTape = false
-  const buildPrelude = (geaEmbeddedCompat, appleNative, applePlatform = '') => {
-    Object.assign(context, { geaEmbeddedCompat, appleNative, applePlatform })
+  // Every build flag the prelude reads must be one this test sets: a flag
+  // added to the build script fails here by name instead of as a ReferenceError.
+  const flagDefaults = { appleNative: false, applePlatform: '', geaEmbeddedCompat: false }
+  assert.deepEqual(unresolvedIn(prelude, context), Object.keys(flagDefaults).sort(),
+    'the cssPrelude statement reads build flags this test does not set')
+  const buildPrelude = (flags = {}) => {
+    Object.assign(context, flagDefaults, flags)
     return vm.runInContext(`(() => { ${prelude.getText(parsed)}; return cssPrelude })()`, context)
   }
-  const desktop = buildPrelude(false, false, 'macos')
+  const desktop = buildPrelude({ applePlatform: 'macos' })
   assert.ok(desktop.includes('beginRuleRegistrationBatch()'))
   assert.ok(desktop.includes('"native-label"'))
-  assert.equal(buildPrelude(true, false), desktop)
-  assert.equal(buildPrelude(false, true, 'macos'), desktop)
-  assert.equal(buildPrelude(false, false, 'ios'), desktop)
-  assert.equal(buildPrelude(false, false), '')
+  assert.equal(buildPrelude({ geaEmbeddedCompat: true }), desktop)
+  assert.equal(buildPrelude({ appleNative: true, applePlatform: 'macos' }), desktop)
+  assert.equal(buildPrelude({ applePlatform: 'ios' }), desktop)
+  assert.equal(buildPrelude(), '')
 })
 
 test('static color registrations distinguish longhand and shorthand', () => {
