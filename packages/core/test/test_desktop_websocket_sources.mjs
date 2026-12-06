@@ -79,7 +79,41 @@ assert.ok(!oldCore.stdout.includes('UNREACHABLE'))
 
 assert.match(linuxBuild, /source "\$GEA_CORE\/gea_sources\.sh"/, 'Raspberry Pi uses the current package manifest path')
 assert.match(linuxBuild, /export GEA_CORE GEA_HOST_DIR GEA_ENGINE_DIR GEA_ELEMENTS_DIR\b/)
-assert.doesNotMatch(linuxBuild, /GEAOS/i, 'the target build knows no system shell')
+// GeaOS is opt-in (GEA_GEAOS=1): a single-app build never compiles, includes or
+// links the system shell. Run the script's own gate with the variable unset...
+const gateStart = linuxBuild.indexOf('\nGEAOS_BUILD=0\n')
+const gateEnd = linuxBuild.indexOf('\nfi\n', linuxBuild.indexOf('\nif [[ "${GEA_GEAOS:-0}" == 1 ]]; then\n', gateStart))
+assert.ok(gateStart >= 0 && gateEnd > gateStart, 'Raspberry Pi build declares its GeaOS opt-in gate')
+const { GEA_GEAOS: _unset, ...singleAppEnv } = env
+assert.deepEqual(execFileSync('bash', ['-c', linuxBuild.slice(gateStart, gateEnd + 4)
+  + 'printf "%s\\n" "$GEAOS_BUILD" "${#GEAOS_CXXFLAGS[@]}"'], { encoding: 'utf8', timeout: 15000, env: singleAppEnv })
+  .trim().split('\n'), ['0', '0'], 'without GEA_GEAOS=1 the build neither enables GeaOS nor defines GEA_GEAOS')
+// ...and require every other mention to sit behind that gate: a comment, the
+// off defaults, the (empty by default) flag expansion, or an `if` that the
+// gate opens. Nested `if`s inside a gated block stay gated.
+const gateOpeners = [/^if \[\[ "\$\{GEA_GEAOS:-0\}" == 1 \]\]; then$/, /^if \(\( GEAOS_BUILD \)\); then$/]
+const ungated = []
+let depth = 0
+let gatedDepth = 0
+linuxBuild.split('\n').forEach((raw, index) => {
+  const line = raw.trim()
+  if (/^if\b.*;\s*then$/.test(line)) {
+    depth += 1
+    if (!gatedDepth && gateOpeners.some(re => re.test(line))) gatedDepth = depth
+    return
+  }
+  if (line === 'fi') {
+    if (gatedDepth === depth) gatedDepth = 0
+    depth -= 1
+    return
+  }
+  if (gatedDepth || !/geaos/i.test(line) || line.startsWith('#')) return
+  if (line === 'GEAOS_BUILD=0' || line === 'GEAOS_CXXFLAGS=()') return
+  if (line.replace('${GEAOS_CXXFLAGS[@]+"${GEAOS_CXXFLAGS[@]}"}', '').search(/geaos/i) < 0) return
+  ungated.push(`${index + 1}: ${line}`)
+})
+assert.equal(depth, 0, 'Raspberry Pi build if/fi blocks balance')
+assert.deepEqual(ungated, [], 'GeaOS appears in the Raspberry Pi build only behind GEA_GEAOS=1')
 // Sailfish stages source files before calling the same opt-in manifest.
 const sailfish = readFileSync(resolve(linux, 'targets/sailfish-os/prepare.mjs'), 'utf8')
 assert.match(sailfish, /cxxSources\(\{\s*\.\.\.env,\s*GEA_DESKTOP_WEBSOCKET_CURL:\s*'1'\s*\}\)/)
