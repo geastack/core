@@ -60,7 +60,7 @@ test('Apple targets register their Vite CSS for both Gea and Apple-native apps',
   context.useStaticCssTape = false
   // Every build flag the prelude reads must be one this test sets: a flag
   // added to the build script fails here by name instead of as a ReferenceError.
-  const flagDefaults = { appleNative: false, applePlatform: '', geaEmbeddedCompat: false }
+  const flagDefaults = { appleNative: false, applePlatform: '', geaEmbeddedCompat: false, reactApp: false }
   assert.deepEqual(unresolvedIn(prelude, context), Object.keys(flagDefaults).sort(),
     'the cssPrelude statement reads build flags this test does not set')
   const buildPrelude = (flags = {}) => {
@@ -73,6 +73,7 @@ test('Apple targets register their Vite CSS for both Gea and Apple-native apps',
   assert.equal(buildPrelude({ geaEmbeddedCompat: true }), desktop)
   assert.equal(buildPrelude({ appleNative: true, applePlatform: 'macos' }), desktop)
   assert.equal(buildPrelude({ applePlatform: 'ios' }), desktop)
+  assert.equal(buildPrelude({ reactApp: true }), desktop)
   assert.equal(buildPrelude(), '')
 })
 
