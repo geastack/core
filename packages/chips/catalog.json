@@ -165,6 +165,32 @@
       },
       "configuration": []
     },
+    "bq27220": {
+      "label": "BQ27220 single-cell fuel gauge",
+      "category": "power",
+      "interfaces": [
+        "i2c"
+      ],
+      "sources": [
+        "power/bq27220/bq27220.cpp"
+      ],
+      "headers": [
+        "power/bq27220/bq27220.h"
+      ],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32s3",
+            "esp32p4",
+            "esp32s31"
+          ],
+          "bindingSources": [
+            "chip_bindings/power/bq27220.cpp"
+          ]
+        }
+      },
+      "configuration": []
+    },
     "qmi8658": {
       "label": "QMI8658 inertial measurement unit",
       "category": "imu",
