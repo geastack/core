@@ -45,6 +45,7 @@ NATIVE_TESTS=(
   run-scaled-image-cache.sh
   run-gea-retained-absolute-subtree.sh
   run-node-pool-exhausted.sh
+  run-render-out-of-memory.sh
   run-svg.sh
 )
 

@@ -202,7 +202,7 @@ public:
 	int *childrenForDepth(int depth)
 	{
 		if (depth < 0 || depth >= kScratchDepth) return nullptr;
-		if (!children_) children_ = static_cast<int *>(allocate(sizeof(int) * kScratchDepth * kMaxChildren));
+		if (!children_) children_ = static_cast<int *>(allocateOrReport(sizeof(int) * kScratchDepth * kMaxChildren, "children"));
 		if (!children_) return nullptr;
 		return children_ + depth * kMaxChildren;
 	}
@@ -210,7 +210,7 @@ public:
 	FlexLine *linesForDepth(int depth)
 	{
 		if (depth < 0 || depth >= kScratchDepth) return nullptr;
-		if (!lines_) lines_ = static_cast<FlexLine *>(allocate(sizeof(FlexLine) * kScratchDepth * kMaxFlexLines));
+		if (!lines_) lines_ = static_cast<FlexLine *>(allocateOrReport(sizeof(FlexLine) * kScratchDepth * kMaxFlexLines, "flex lines"));
 		if (!lines_) return nullptr;
 		return lines_ + depth * kMaxFlexLines;
 	}
@@ -229,6 +229,24 @@ private:
 	static void *allocate(size_t size)
 	{
 		return gea::framework::memory::Allocator::allocatePreferSpiram(size);
+	}
+
+	// Without the children or flex-line scratch a ScratchFrame is invalid and
+	// layout returns before placing any child, so nothing below the root is laid
+	// out or drawn, with no other sign (a part with no PSRAM and a fragmented
+	// heap). Reported once per process.
+	static void *allocateOrReport(size_t size, const char *what)
+	{
+		void *memory = allocate(size);
+		static bool reported = false;
+		if (!memory && !reported) {
+			reported = true;
+			std::printf("[layout] scratch: no memory for the %s (%u bytes): children are not laid out or drawn; "
+			            "lower GEA_EMBEDDED_MAX_CHILDREN for this target or free heap\n",
+			            what, static_cast<unsigned>(size));
+			std::fflush(stdout);
+		}
+		return memory;
 	}
 
 	int depth_ = 0;

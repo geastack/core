@@ -64,6 +64,9 @@ int gFlushCalls = 0;
 int gFlushRects = 0;
 int gFlushPixels = 0;
 int gImageLoads = 0;
+// Allocations above this many bytes fail (0 = no cap): stands in for a part
+// with no PSRAM, for tests of what the engine does when memory runs out.
+std::size_t gAllocationLimit = 0;
 std::vector<std::vector<NativePixel>> gTestImagePixels;
 std::unordered_map<std::string, std::string> gStorage;
 std::unordered_map<const void *, int> gAssetDataImageCache;
@@ -180,6 +183,11 @@ void dumpNode(int nodeId, int indent)
 
 namespace gea::embedded::test {
 
+void setNativeAllocationLimit(std::size_t bytes)
+{
+	gAllocationLimit = bytes;
+}
+
 void resetNativeHost()
 {
 	gDisplayWidth = gea::platform::display::kWidth;
@@ -198,6 +206,7 @@ void resetNativeHost()
 	gAssetPathImageCache.clear();
 	gStorageKvBlob.clear();
 	gImageLoads = 0;
+	gAllocationLimit = 0;
 	gLastLaunchedApp.clear();
 	gNowMs = 0;
 	gTouching = false;
@@ -818,11 +827,13 @@ namespace gea::framework::memory {
 void *Allocator::allocatePreferSpiram(std::size_t size, std::size_t alignment)
 {
 	if (size == 0) size = 1;
+	if (gAllocationLimit && size > gAllocationLimit) return nullptr;
 	return _aligned_malloc(size, alignment < alignof(std::max_align_t) ? alignof(std::max_align_t) : alignment);
 }
 
 void *Allocator::reallocatePreferSpiram(void *ptr, std::size_t size)
 {
+	if (gAllocationLimit && size > gAllocationLimit) return nullptr;
 	return _aligned_realloc(ptr, size, alignof(std::max_align_t));
 }
 
@@ -834,6 +845,7 @@ void Allocator::free(void *ptr) noexcept
 void *Allocator::allocatePreferSpiram(std::size_t size, std::size_t alignment)
 {
 	if (size == 0) size = 1;
+	if (gAllocationLimit && size > gAllocationLimit) return nullptr;
 	if (alignment <= alignof(std::max_align_t)) return std::malloc(size);
 	void *ptr = nullptr;
 	return posix_memalign(&ptr, alignment, size) == 0 ? ptr : nullptr;
@@ -841,6 +853,7 @@ void *Allocator::allocatePreferSpiram(std::size_t size, std::size_t alignment)
 
 void *Allocator::reallocatePreferSpiram(void *ptr, std::size_t size)
 {
+	if (gAllocationLimit && size > gAllocationLimit) return nullptr;
 	return std::realloc(ptr, size);
 }
 
