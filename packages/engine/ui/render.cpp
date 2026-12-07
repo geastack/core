@@ -877,7 +877,18 @@ int gLastScrollUiFrame = -1000;
 #endif
 				}
 				if (!recordChildrenScratch)
+				{
+					static bool reported = false;
+					if (!reported)
+					{
+						reported = true;
+						std::printf("[render] display list: no memory for the record scratch (%u bytes): nothing is drawn; "
+						            "lower GEA_EMBEDDED_MAX_CHILDREN for this target or free heap\n",
+						            static_cast<unsigned>(sizeof(int) * kScratchDepth * kMaxChildren));
+						std::fflush(stdout);
+					}
 					return nullptr;
+				}
 				return recordChildrenScratch + depth * kMaxChildren;
 			}
 
@@ -10728,7 +10739,21 @@ int gLastScrollUiFrame = -1000;
 			state.commandsExternal = false;
 		}
 		if (!state.commands)
+		{
+			// Callers drop the nullptr, so nothing is recorded and the screen stays
+			// blank with no other sign. Reported once per process.
+			static bool reported = false;
+			if (!reported)
+			{
+				reported = true;
+				std::printf("[render] display list: no memory for %d commands (%u bytes): nothing is drawn; "
+				            "provide gea_display_command_buffer for this target or free heap\n",
+				            DisplayListState::kInitialCommands,
+				            static_cast<unsigned>(sizeof(DisplayCommand) * DisplayListState::kInitialCommands));
+				std::fflush(stdout);
+			}
 			return nullptr;
+		}
 		// Grow on demand (double up to kMaxCommands) when the current buffer fills.
 		// Handles both cases: an external/fast board buffer that overflowed (copy into
 		// a new owned buffer) and an owned PSRAM buffer (realloc bigger). Retained
