@@ -278,6 +278,9 @@ inline pixel::native_t rgbaToNative(std::uint8_t r, std::uint8_t g, std::uint8_t
 #elif GEA_PIXEL_FORMAT_IS_GRAY2
 	(void)a;
 	return pixel::gray2FromRgb888(r, g, b);
+#elif GEA_PIXEL_FORMAT_IS_GRAY1
+	(void)a;
+	return pixel::gray1FromRgb888(r, g, b);
 #else
 	(void)a;
 	return pixel::fromRgb888(r, g, b);
