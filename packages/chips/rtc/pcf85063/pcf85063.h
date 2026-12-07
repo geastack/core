@@ -38,6 +38,9 @@ public:
 	bool setDate(const DateTime &time);
 	bool setDateTime(const DateTime &time);
 	bool readDateTime(DateTime &time);
+	// `valid` is false when the oscillator stopped (the OS flag in the seconds
+	// register): the chip lost power and the time it holds is meaningless.
+	bool readDateTime(DateTime &time, bool &valid);
 
 	bool enableAlarm();
 	bool disableAlarm();

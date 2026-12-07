@@ -107,6 +107,10 @@ bool TreeInspection::hasMountedText(const char *text)
 }
 
 bool Tree::displayListRebuildRequired() const { return treeState().displayListDirty; }
+// The display's draw canvas without readying it for drawing; null when the
+// display binding has no separate state view (tree_render.cpp defines it weak).
+extern "C" gea::framework::graphics::Canvas *gea_display_state_canvas();
+
 bool Tree::refreshRequired() const
 {
 	const auto &state = treeState();
@@ -139,10 +143,15 @@ bool Tree::refreshRequired() const
 		bool displayBackedCanvas = false;
 		for (int i = 0; i < state.nodeCount && !displayBackedCanvas; i++)
 			displayBackedCanvas = state.nodes[i].type == NodeType::Canvas && isDisplayBackedCanvas(i);
+		// Through the state-only view where the display has one: Display::canvas()
+		// readies a swapped-in back buffer, copying every stale region from the
+		// front before the replay can say which rects it repaints whole. Under a
+		// full-screen gea3d underlay on the S31 4.3C (three scanout buffers) that
+		// was a ~768 KB PSRAM copy, up to 12 ms, on every frame that moved.
 		if (!displayBackedCanvas) {
-			if (auto *canvas = gea::platform::display::Display::canvas()) {
-				if (canvas->dirty(nullptr, nullptr, nullptr, nullptr)) reason = 3;
-			}
+			auto *canvas = gea_display_state_canvas();
+			if (!canvas) canvas = gea::platform::display::Display::canvas();
+			if (canvas && canvas->dirty(nullptr, nullptr, nullptr, nullptr)) reason = 3;
 		}
 	}
 #endif

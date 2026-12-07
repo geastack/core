@@ -95,7 +95,10 @@ void checkPressAndRecolor() {
   tree.pointerDown(layout.x + 8, layout.y + 8);
   document.refreshMountedIfDirty();
   const auto pressed = tree.node(button.id()).computedStyle().bg_color;
-  assert(pressed != normal);
+  // GRAY2 and GRAY1 have 4 and 2 levels: the slightly darker pressed shade
+  // of #123456 lands on the same level there, which is right.
+  if (GEA_PIXEL_STORAGE_PACKED_BITS == 0 || GEA_PIXEL_STORAGE_PACKED_BITS == 4)
+    assert(pressed != normal);
   checkRect(layout.x, layout.y, 48, 32, pressed);
   tree.pointerUp();
   document.refreshMountedIfDirty();
@@ -111,11 +114,28 @@ int main() {
   namespace pixel = gea::framework::graphics::pixel;
   const auto base = pixel::nativeFromRrggbbaa(0x123456ff);
   const auto color = pixel::nativeFromRrggbbaa(0xc19bffff);
-  for (const int stride : {19, 24}) {
+  // Odd widths and strides put row ends inside a packed byte on every packed
+  // depth (2, 4 and 8 px/byte), so partial leading and trailing bytes are hit.
+  for (const int stride : {19, 24, 29}) {
     for (const bool scrolling : {false, true}) {
-      std::vector<pixel::native_t> pixels(stride * 11, base);
+#if GEA_PIXEL_STORAGE_PACKED
+      // Packed formats store the panel's own sub-byte rows: read them back
+      // through the same packing the canvas writes.
+      const int rowBytes = pixel::packed::rowBytes(stride);
+      std::vector<std::uint8_t> storage(static_cast<std::size_t>(rowBytes) * 11);
+      for (int row = 0; row < 11; ++row)
+        pixel::packed::fillSpan(storage.data() + row * rowBytes, 0, stride, base);
+      auto *bound = reinterpret_cast<pixel::native_t *>(storage.data());
+      const auto at = [&](int physical, int column) {
+        return static_cast<pixel::native_t>(pixel::packed::get(storage.data() + physical * rowBytes, column));
+      };
+#else
+      std::vector<pixel::native_t> storage(stride * 11, base);
+      auto *bound = storage.data();
+      const auto at = [&](int physical, int column) { return storage[physical * stride + column]; };
+#endif
       Canvas canvas;
-      canvas.bindPixels(pixels.data(), 19, 11, stride);
+      canvas.bindPixels(bound, 19, 11, stride);
       if (scrolling)
         canvas.setScrollRegion(2, 7, 3);
       canvas.pushClip(0, 2, 19, 4);
@@ -123,23 +143,25 @@ int main() {
       for (int row = 0; row < 11; ++row) {
         const int physical = canvas.rowToPhysical(row);
         for (int column = 0; column < stride; ++column) {
-          assert(pixels[physical * stride + column] ==
+          assert(at(physical, column) ==
                  (row >= 2 && row <= 5 && column < 19 ? color : base));
         }
       }
       canvas.popClip();
       canvas.clear(base);
-      assert(std::all_of(pixels.begin(), pixels.end(), [&](auto value) { return value == base; }));
+      for (int physical = 0; physical < 11; ++physical)
+        for (int column = 0; column < stride; ++column)
+          assert(at(physical, column) == base);
       canvas.setGlobalAlpha(127);
       canvas.fillRect(0, 0, 19, 11, color);
       const auto blended = pixel::blendNative(color, base, 127);
-      assert(pixels[canvas.rowToPhysical(5) * stride + 5] == blended);
+      assert(at(canvas.rowToPhysical(5), 5) == blended);
       if (stride > 19)
-        assert(pixels[5 * stride + 19] == base);
+        assert(at(5, 19) == base);
       canvas.fillRectOpaque(0, 0, 19, 11, color);
-      assert(pixels[canvas.rowToPhysical(5) * stride + 5] == color);
+      assert(at(canvas.rowToPhysical(5), 5) == color);
       if (stride > 19)
-        assert(pixels[5 * stride + 19] == base);
+        assert(at(5, 19) == base);
     }
   }
   resetNativeHost();

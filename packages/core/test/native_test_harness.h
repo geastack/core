@@ -12,6 +12,9 @@
 namespace gea::embedded::test {
 
 void resetNativeHost();
+// Make every allocation above `bytes` fail, as on a part with no PSRAM; 0
+// lifts the cap. resetNativeHost() lifts it too.
+void setNativeAllocationLimit(std::size_t bytes);
 void setNativeDisplaySize(int width, int height);
 void refresh();
 void pumpFrame(double timestampMs);

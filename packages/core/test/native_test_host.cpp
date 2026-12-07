@@ -64,6 +64,9 @@ int gFlushCalls = 0;
 int gFlushRects = 0;
 int gFlushPixels = 0;
 int gImageLoads = 0;
+// Allocations above this many bytes fail (0 = no cap): stands in for a part
+// with no PSRAM, for tests of what the engine does when memory runs out.
+std::size_t gAllocationLimit = 0;
 std::vector<std::vector<NativePixel>> gTestImagePixels;
 std::unordered_map<std::string, std::string> gStorage;
 std::unordered_map<const void *, int> gAssetDataImageCache;
@@ -75,6 +78,38 @@ int gNowMs = 0;
 bool gTouching = false;
 int gTouchX = 0;
 int gTouchY = 0;
+
+// The canvas stores packed formats (GRAY4/GRAY2/GRAY1) as the panel's own
+// sub-byte rows, so the framebuffer vectors hold rowBytes(width) bytes per row
+// there (they are sized one value per pixel, which is never smaller), and pixel
+// reads and flushes go through the same packing.
+gea::framework::graphics::pixel::native_t storedPixel(const std::vector<NativePixel> &pixels, int x, int y)
+{
+#if GEA_PIXEL_STORAGE_PACKED
+	using packed = gea::framework::graphics::pixel::packed;
+	const auto *row = reinterpret_cast<const std::uint8_t *>(pixels.data()) +
+	                  static_cast<std::size_t>(y) * static_cast<std::size_t>(packed::rowBytes(gDisplayWidth));
+	return static_cast<NativePixel>(packed::get(row, x));
+#else
+	return pixels[static_cast<std::size_t>(y * gDisplayWidth + x)];
+#endif
+}
+
+// Copy columns x0..x1 of row y from the canvas framebuffer to the panel.
+void presentRow(int y, int x0, int x1)
+{
+#if GEA_PIXEL_STORAGE_PACKED
+	using packed = gea::framework::graphics::pixel::packed;
+	const int rowBytes = packed::rowBytes(gDisplayWidth);
+	const auto *src = reinterpret_cast<const std::uint8_t *>(gDisplayPixels.data()) + static_cast<std::size_t>(y) * rowBytes;
+	auto *dst = reinterpret_cast<std::uint8_t *>(gPresentedPixels.data()) + static_cast<std::size_t>(y) * rowBytes;
+	for (int x = x0; x <= x1; ++x) packed::set(dst, x, packed::get(src, x));
+#else
+	std::copy_n(&gDisplayPixels[static_cast<std::size_t>(y * gDisplayWidth + x0)],
+	            x1 - x0 + 1,
+	            &gPresentedPixels[static_cast<std::size_t>(y * gDisplayWidth + x0)]);
+#endif
+}
 
 void resetDisplay()
 {
@@ -180,6 +215,11 @@ void dumpNode(int nodeId, int indent)
 
 namespace gea::embedded::test {
 
+void setNativeAllocationLimit(std::size_t bytes)
+{
+	gAllocationLimit = bytes;
+}
+
 void resetNativeHost()
 {
 	gDisplayWidth = gea::platform::display::kWidth;
@@ -198,6 +238,7 @@ void resetNativeHost()
 	gAssetPathImageCache.clear();
 	gStorageKvBlob.clear();
 	gImageLoads = 0;
+	gAllocationLimit = 0;
 	gLastLaunchedApp.clear();
 	gNowMs = 0;
 	gTouching = false;
@@ -432,23 +473,25 @@ int flushPixelCount()
 	return gFlushPixels;
 }
 
-int displayNonzeroPixelCount()
-{
-	return static_cast<int>(std::count_if(gDisplayPixels.begin(), gDisplayPixels.end(), [](NativePixel pixel) {
-		return pixel != 0;
-	}));
-}
-
 gea::framework::graphics::pixel::native_t displayPixelAt(int x, int y)
 {
 	if (x < 0 || y < 0 || x >= gDisplayWidth || y >= gDisplayHeight) return 0;
-	return gDisplayPixels[static_cast<std::size_t>(y * gDisplayWidth + x)];
+	return storedPixel(gDisplayPixels, x, y);
 }
 
 gea::framework::graphics::pixel::native_t presentedPixelAt(int x, int y)
 {
 	if (x < 0 || y < 0 || x >= gDisplayWidth || y >= gDisplayHeight) return 0;
-	return gPresentedPixels[static_cast<std::size_t>(y * gDisplayWidth + x)];
+	return storedPixel(gPresentedPixels, x, y);
+}
+
+int displayNonzeroPixelCount()
+{
+	int count = 0;
+	for (int y = 0; y < gDisplayHeight; ++y)
+		for (int x = 0; x < gDisplayWidth; ++x)
+			if (displayPixelAt(x, y) != 0) count++;
+	return count;
 }
 
 	}  // namespace gea::embedded::test
@@ -818,11 +861,13 @@ namespace gea::framework::memory {
 void *Allocator::allocatePreferSpiram(std::size_t size, std::size_t alignment)
 {
 	if (size == 0) size = 1;
+	if (gAllocationLimit && size > gAllocationLimit) return nullptr;
 	return _aligned_malloc(size, alignment < alignof(std::max_align_t) ? alignof(std::max_align_t) : alignment);
 }
 
 void *Allocator::reallocatePreferSpiram(void *ptr, std::size_t size)
 {
+	if (gAllocationLimit && size > gAllocationLimit) return nullptr;
 	return _aligned_realloc(ptr, size, alignof(std::max_align_t));
 }
 
@@ -834,6 +879,7 @@ void Allocator::free(void *ptr) noexcept
 void *Allocator::allocatePreferSpiram(std::size_t size, std::size_t alignment)
 {
 	if (size == 0) size = 1;
+	if (gAllocationLimit && size > gAllocationLimit) return nullptr;
 	if (alignment <= alignof(std::max_align_t)) return std::malloc(size);
 	void *ptr = nullptr;
 	return posix_memalign(&ptr, alignment, size) == 0 ? ptr : nullptr;
@@ -841,6 +887,7 @@ void *Allocator::allocatePreferSpiram(std::size_t size, std::size_t alignment)
 
 void *Allocator::reallocatePreferSpiram(void *ptr, std::size_t size)
 {
+	if (gAllocationLimit && size > gAllocationLimit) return nullptr;
 	return std::realloc(ptr, size);
 }
 
@@ -955,11 +1002,7 @@ void gea::platform::display::Display::flush()
 	int x1 = -1;
 	int y1 = -1;
 	if (gDisplayCanvas.dirty(&x0, &y0, &x1, &y1) && x0 <= x1 && y0 <= y1) {
-		for (int y = y0; y <= y1; ++y) {
-			std::copy_n(&gDisplayPixels[static_cast<std::size_t>(y * gDisplayWidth + x0)],
-			            x1 - x0 + 1,
-			            &gPresentedPixels[static_cast<std::size_t>(y * gDisplayWidth + x0)]);
-		}
+		for (int y = y0; y <= y1; ++y) presentRow(y, x0, x1);
 		gFlushRects++;
 		gFlushPixels += (x1 - x0 + 1) * (y1 - y0 + 1);
 		gDisplayCanvas.resetDirty();
@@ -1208,11 +1251,7 @@ void gea::platform::display::Display::flushRects(const gea::platform::display::D
 		if (x1 >= gDisplayWidth) x1 = gDisplayWidth - 1;
 		if (y1 >= gDisplayHeight) y1 = gDisplayHeight - 1;
 		if (x0 <= x1 && y0 <= y1) {
-			for (int y = y0; y <= y1; ++y) {
-				std::copy_n(&gDisplayPixels[static_cast<std::size_t>(y * gDisplayWidth + x0)],
-				            x1 - x0 + 1,
-				            &gPresentedPixels[static_cast<std::size_t>(y * gDisplayWidth + x0)]);
-			}
+			for (int y = y0; y <= y1; ++y) presentRow(y, x0, x1);
 			gFlushRects++;
 			gFlushPixels += (x1 - x0 + 1) * (y1 - y0 + 1);
 		}
