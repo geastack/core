@@ -473,7 +473,17 @@
       "headers": [
         "rtc/pcf85063/pcf85063.h"
       ],
-      "adapters": {},
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32s3",
+            "esp32p4"
+          ],
+          "bindingSources": [
+            "chip_bindings/rtc/pcf85063.cpp"
+          ]
+        }
+      },
       "configuration": []
     },
     "mtk_factory_imu": {
