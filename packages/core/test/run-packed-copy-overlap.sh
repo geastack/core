@@ -23,7 +23,7 @@ MINGW* | MSYS* | CYGWIN*)
 esac
 
 # Header-only: PackedPixels lives entirely in pixel.h, and the test instantiates
-# both depths (4bpp GRAY4, 2bpp GRAY2) directly, so no target format needs to be
+# every depth (4bpp GRAY4, 2bpp GRAY2, 1bpp GRAY1) directly, so no target format needs to be
 # selected and no engine sources are linked.
 "$CXX_BIN" -std=c++20 -O2 \
   -fsanitize=undefined \

@@ -196,8 +196,10 @@ int main()
 	reportedRepro();
 	sweepAliasing<4>(PackedPixels<4>::copyPacked, true, "PackedPixels<4>");
 	sweepAliasing<2>(PackedPixels<2>::copyPacked, true, "PackedPixels<2>");
+	sweepAliasing<1>(PackedPixels<1>::copyPacked, true, "PackedPixels<1>");
 	randomized<4>("PackedPixels<4>", 0xC0FFEEu);
 	randomized<2>("PackedPixels<2>", 0xBEEF01u);
+	randomized<1>("PackedPixels<1>", 0xB1u);
 
 	// NEGATIVE CONTROL: the old algorithm must still fail this sweep. If it
 	// passes, the sweep has stopped exercising the overlap case and every

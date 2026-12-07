@@ -46,6 +46,12 @@
 // of SRAM. Like GRAY4 the pixel VALUE type is a byte (0..3); only the
 // framebuffer STORAGE is packed.
 #define GEA_PIXEL_GRAY2    4
+// GRAY1: black and white, ONE bit per pixel (8 px/byte), MSB first: the RAM
+// format of 1-bit panels such as the UC8179 7.5" boards, so the framebuffer goes
+// to the controller as is. An 800x480 framebuffer is 48 KB against 96 KB at
+// 2bpp, on parts with no PSRAM. The pixel value is a byte holding 0 (black) or
+// 1 (white).
+#define GEA_PIXEL_GRAY1    5
 #ifndef GEA_EMBEDDED_PIXEL_FORMAT
 #define GEA_EMBEDDED_PIXEL_FORMAT GEA_PIXEL_RGB565
 #endif
@@ -53,10 +59,11 @@
 	(GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGBA8888 || GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_ARGB8888)
 #define GEA_PIXEL_FORMAT_IS_GRAY4 (GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_GRAY4)
 #define GEA_PIXEL_FORMAT_IS_GRAY2 (GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_GRAY2)
+#define GEA_PIXEL_FORMAT_IS_GRAY1 (GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_GRAY1)
 // "A grayscale-level format" — the pixel value is a small integer level in a
 // single byte rather than packed colour channels. Everything that treats GRAY4
 // as "not an RGB565 pack and not an 8888" applies verbatim to GRAY2.
-#define GEA_PIXEL_FORMAT_IS_GRAY (GEA_PIXEL_FORMAT_IS_GRAY4 || GEA_PIXEL_FORMAT_IS_GRAY2)
+#define GEA_PIXEL_FORMAT_IS_GRAY (GEA_PIXEL_FORMAT_IS_GRAY4 || GEA_PIXEL_FORMAT_IS_GRAY2 || GEA_PIXEL_FORMAT_IS_GRAY1)
 // The grayscale formats store the framebuffer in the panel's own sub-byte
 // packing, so it goes straight to the controller with no per-frame repack. The
 // Canvas span/pixel primitives handle the read-modify-write; the pixel VALUE
@@ -72,6 +79,8 @@
 #define GEA_PIXEL_STORAGE_PACKED_BITS 4
 #elif GEA_PIXEL_FORMAT_IS_GRAY2
 #define GEA_PIXEL_STORAGE_PACKED_BITS 2
+#elif GEA_PIXEL_FORMAT_IS_GRAY1
+#define GEA_PIXEL_STORAGE_PACKED_BITS 1
 #else
 #define GEA_PIXEL_STORAGE_PACKED_BITS 0
 #endif
@@ -293,6 +302,30 @@ inline std::uint8_t gray2Blend(std::uint8_t fg, std::uint8_t bg, int alpha)
 	// because 3*16 + 8 >> 4 == 3.
 	const int a = (alpha + 8) >> 4;  // 0..16
 	return static_cast<std::uint8_t>(((fg & 0x03) * a + (bg & 0x03) * (16 - a) + 8) >> 4);
+}
+
+// GRAY1 (black and white, 1 bit/pixel): 0 = black, 1 = white, split at mid luma.
+constexpr std::uint8_t gray1FromRgb888(int r, int g, int b)
+{
+	return static_cast<std::uint8_t>(grayLuma8(r, g, b) >= 128 ? 1 : 0);
+}
+constexpr std::uint8_t gray1FromRgb565(std::uint16_t pixel)
+{
+	const std::uint16_t rgb = fromRgb565(pixel);  // undo any panel byte-swap
+	const int r5 = (rgb >> 11) & 0x1F, g6 = (rgb >> 5) & 0x3F, b5 = rgb & 0x1F;
+	return gray1FromRgb888((r5 * 255 + 15) / 31, (g6 * 255 + 31) / 63, (b5 * 255 + 15) / 31);
+}
+constexpr int gray1Expand8(std::uint8_t v) { return (v & 0x01) ? 255 : 0; }
+constexpr std::uint16_t gray1ToRgb565(std::uint8_t v)
+{
+	const int y = gray1Expand8(v);
+	return packRgb565Components(quantize8To5(y), quantize8To6(y), quantize8To5(y));
+}
+inline std::uint8_t gray1Blend(std::uint8_t fg, std::uint8_t bg, int alpha)
+{
+	// gray2Blend's form at one bit: fg wins from half coverage up.
+	const int a = (alpha + 8) >> 4;  // 0..16
+	return static_cast<std::uint8_t>(((fg & 0x01) * a + (bg & 0x01) * (16 - a) + 8) >> 4);
 }
 
 namespace detail {
@@ -529,6 +562,8 @@ inline native_t toNative(std::uint16_t rgb565)
 	return gray4FromRgb565(rgb565);
 #elif GEA_PIXEL_FORMAT_IS_GRAY2
 	return gray2FromRgb565(rgb565);
+#elif GEA_PIXEL_FORMAT_IS_GRAY1
+	return gray1FromRgb565(rgb565);
 #else
 	return rgb565;
 #endif
@@ -560,6 +595,10 @@ constexpr native_t nativeFromRgba8888(std::uint32_t rgba)
 	                       static_cast<int>((rgba >> 16) & 0xFFu));
 #elif GEA_PIXEL_FORMAT_IS_GRAY2
 	return gray2FromRgb888(static_cast<int>(rgba & 0xFFu),
+	                       static_cast<int>((rgba >> 8) & 0xFFu),
+	                       static_cast<int>((rgba >> 16) & 0xFFu));
+#elif GEA_PIXEL_FORMAT_IS_GRAY1
+	return gray1FromRgb888(static_cast<int>(rgba & 0xFFu),
 	                       static_cast<int>((rgba >> 8) & 0xFFu),
 	                       static_cast<int>((rgba >> 16) & 0xFFu));
 #else
@@ -629,6 +668,10 @@ constexpr native_t nativeStyleValueFromRgba8888(std::uint32_t rgba)
 	return gray2FromRgb888(static_cast<int>(rgba & 0xFFu),
 	                       static_cast<int>((rgba >> 8) & 0xFFu),
 	                       static_cast<int>((rgba >> 16) & 0xFFu));
+#elif GEA_PIXEL_FORMAT_IS_GRAY1
+	return gray1FromRgb888(static_cast<int>(rgba & 0xFFu),
+	                       static_cast<int>((rgba >> 8) & 0xFFu),
+	                       static_cast<int>((rgba >> 16) & 0xFFu));
 #else
 	return rgb565FromRgb888(static_cast<int>(rgba & 0xFFu),
 	                       static_cast<int>((rgba >> 8) & 0xFFu),
@@ -677,6 +720,8 @@ inline native_t blendNative(native_t fg, native_t bg, int alpha)
 	return gray4Blend(fg, bg, alpha);
 #elif GEA_PIXEL_FORMAT_IS_GRAY2
 	return gray2Blend(fg, bg, alpha);
+#elif GEA_PIXEL_FORMAT_IS_GRAY1
+	return gray1Blend(fg, bg, alpha);
 #elif GEA_PIXEL_FAST_BLEND
 	return fromRgb565(blendFast565(toRgb565(fg), toRgb565(bg), alpha));
 #else
@@ -699,6 +744,9 @@ inline void unpackNative8(native_t pixel, int *r, int *g, int *b, int *a)
 	*r = y; *g = y; *b = y; *a = 255;
 #elif GEA_PIXEL_FORMAT_IS_GRAY2
 	const int y = gray2Expand8(pixel);
+	*r = y; *g = y; *b = y; *a = 255;
+#elif GEA_PIXEL_FORMAT_IS_GRAY1
+	const int y = gray1Expand8(pixel);
 	*r = y; *g = y; *b = y; *a = 255;
 #else
 	int r5 = 0, g6 = 0, b5 = 0;
@@ -724,6 +772,8 @@ inline native_t packNative8(int r, int g, int b, int a = 255)
 	return gray4FromRgb888(r & 0xFF, g & 0xFF, b & 0xFF);
 #elif GEA_PIXEL_FORMAT_IS_GRAY2
 	return gray2FromRgb888(r & 0xFF, g & 0xFF, b & 0xFF);
+#elif GEA_PIXEL_FORMAT_IS_GRAY1
+	return gray1FromRgb888(r & 0xFF, g & 0xFF, b & 0xFF);
 #else
 	return packRgb565Components(detail::kQuant5.v[r & 0xFF], detail::kQuant6.v[g & 0xFF], detail::kQuant5.v[b & 0xFF]);
 #endif
@@ -749,6 +799,8 @@ inline std::uint16_t fromNative(native_t pixel)
 	return gray4ToRgb565(pixel);
 #elif GEA_PIXEL_FORMAT_IS_GRAY2
 	return gray2ToRgb565(pixel);
+#elif GEA_PIXEL_FORMAT_IS_GRAY1
+	return gray1ToRgb565(pixel);
 #else
 	return pixel;
 #endif
@@ -895,7 +947,7 @@ inline void fillNative(native_t *dst, int count, native_t color)
 // same as the hand-written nibble version it replaces.
 template <int Bits>
 struct PackedPixels {
-	static_assert(Bits == 2 || Bits == 4, "packed pixel storage supports 2 or 4 bits per pixel");
+	static_assert(Bits == 1 || Bits == 2 || Bits == 4, "packed pixel storage supports 1, 2 or 4 bits per pixel");
 
 	static constexpr int kBits = Bits;
 	static constexpr int kPxPerByte = 8 / Bits;
@@ -917,7 +969,8 @@ struct PackedPixels {
 	static std::uint8_t blendValue(std::uint8_t fg, std::uint8_t bg, int alpha)
 	{
 		if constexpr (Bits == 4) return gray4Blend(fg, bg, alpha);
-		else return gray2Blend(fg, bg, alpha);
+		else if constexpr (Bits == 2) return gray2Blend(fg, bg, alpha);
+		else return gray1Blend(fg, bg, alpha);
 	}
 
 	static std::uint8_t get(const std::uint8_t *row, int x)
