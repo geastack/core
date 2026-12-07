@@ -877,18 +877,7 @@ int gLastScrollUiFrame = -1000;
 #endif
 				}
 				if (!recordChildrenScratch)
-				{
-					static bool reported = false;
-					if (!reported)
-					{
-						reported = true;
-						std::printf("[render] display list: no memory for the record scratch (%u bytes): nothing is drawn; "
-						            "lower GEA_EMBEDDED_MAX_CHILDREN for this target or free heap\n",
-						            static_cast<unsigned>(sizeof(int) * kScratchDepth * kMaxChildren));
-						std::fflush(stdout);
-					}
 					return nullptr;
-				}
 				return recordChildrenScratch + depth * kMaxChildren;
 			}
 

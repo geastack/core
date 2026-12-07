@@ -38,11 +38,12 @@ void rootScrollImageHoldTick();
 
 	class CameraSurfaceProvider;
 
-	// Max children collected per node in one recordNode level. The record scratch
-	// is kScratchDepth * kMaxChildren ints; at 256 that is a 16 KB per-record heap
+	// Max children collected per node in one layout level. The layout scratch
+	// is kScratchDepth * kMaxChildren ints; at 256 that is a 16 KB heap
 	// allocation, which FAILS on a PSRAM-less, heap-fragmented part (ESP32-C3
-	// Xteink X3, largest free block ~16 KB) — childrenForDepth() then returns
-	// nullptr and recordNode() never recurses past the root, so nothing renders.
+	// Xteink X3, largest free block ~16 KB) — LayoutScratch::childrenForDepth()
+	// then returns nullptr and layout places no child, so nothing below the root
+	// renders ("[layout] scratch: no memory" on stdout says so).
 	// Overridable so such boards can shrink it to a value whose scratch fits.
 #ifndef GEA_EMBEDDED_MAX_CHILDREN
 #define GEA_EMBEDDED_MAX_CHILDREN 256
