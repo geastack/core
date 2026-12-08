@@ -63,8 +63,13 @@ namespace {
 
 void drainProgramMicrotasks()
 {
+	// The firmware's own program keeps code running over a loaded one (GeaOS
+	// mounts Home's status bar over every app, and its timers write Home's
+	// stores). Each image queues microtasks in its own queue, so the
+	// firmware's is drained too: draining only the program's held the
+	// firmware's microtasks back for as long as an app ran.
 	if (const auto *loaded = program::loaded()) loaded->drainMicrotasks();
-	else generated::drainMicrotasks();
+	generated::drainMicrotasks();
 }
 
 // May be unused when all per-frame perf consumers are compiled out
