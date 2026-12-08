@@ -1050,6 +1050,160 @@
         }
       },
       "configuration": []
+    },
+    "st7102": {
+      "label": "ST7102 TFT LCD controller (MIPI-DSI video mode)",
+      "category": "display",
+      "interfaces": [
+        "mipi-dsi"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32p4"
+          ],
+          "bindingSources": [
+            "chip_bindings/displays/rgb_panel.cpp"
+          ],
+          "requires": [
+            "esp_driver_ledc"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "width",
+          "label": "Display width",
+          "type": "integer",
+          "min": 1,
+          "max": 4096
+        },
+        {
+          "path": "height",
+          "label": "Display height",
+          "type": "integer",
+          "min": 1,
+          "max": 4096
+        }
+      ]
+    },
+    "cst3530": {
+      "label": "CST3530 capacitive touch controller",
+      "category": "touch",
+      "interfaces": [
+        "i2c"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32p4"
+          ],
+          "bindingSources": [
+            "chip_bindings/touch/cst3530.cpp"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "pins.reset",
+          "label": "Touch reset pin (leave unset when an I/O expander drives it)",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "pins.interrupt",
+          "label": "Touch interrupt pin",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "swapXy",
+          "label": "Swap the touch X and Y axes",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "path": "mirrorX",
+          "label": "Mirror the touch X axis",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "path": "mirrorY",
+          "label": "Mirror the touch Y axis",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    },
+    "m5ioe1": {
+      "label": "M5Stack M5IOE1 I2C I/O expander (14 lines, 4 PWM channels)",
+      "category": "expander",
+      "interfaces": [
+        "i2c"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32p4"
+          ],
+          "bindingSources": [
+            "chip_bindings/expanders/m5ioe1.cpp"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "address",
+          "label": "7-bit I2C address",
+          "type": "integer",
+          "min": 8,
+          "max": 119,
+          "default": 111
+        },
+        {
+          "path": "initialDirections",
+          "label": "Input pin mask, P1-P14 (bit 0 = P1)",
+          "type": "integer",
+          "min": 0,
+          "max": 16383,
+          "default": 16383
+        },
+        {
+          "path": "initialOutputs",
+          "label": "P1-P14 levels latched at boot (bit mask)",
+          "type": "integer",
+          "min": 0,
+          "max": 16383,
+          "default": 0
+        }
+      ]
+    },
+    "m5pm1": {
+      "label": "M5Stack M5PM1 power-management controller",
+      "category": "power",
+      "interfaces": [
+        "i2c"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32p4"
+          ],
+          "bindingSources": [
+            "chip_bindings/power/m5pm1.cpp"
+          ]
+        }
+      },
+      "configuration": []
     }
   }
 }

@@ -122,13 +122,30 @@ public:
 	int scrollOffsetY() const { return scrollOffsetY_; }
 	int scrollRegionY() const { return regionY_; }
 	int scrollRegionH() const { return regionH_; }
+	// A panel that scans its rows bottom-up (GEA_EMBEDDED_DISPLAY_FLIP_ROWS)
+	// has the framebuffer canvas store them flipped: after the scroll region's
+	// mapping, logical row y lands at physical row height - 1 - y. Only a canvas
+	// bound to scanout memory turns this on, and bindPixels turns it off again.
+	void setFlipRows(bool flip) {
+#if GEA_EMBEDDED_DISPLAY_FLIP_ROWS
+		flipRows_ = flip;
+#else
+		(void)flip;
+#endif
+	}
+	bool flipRows() const { return flipRows_; }
 	int rowToPhysical(int y) const {
-		if (regionH_ <= 0) return y;
-		if (y < regionY_ || y >= regionY_ + regionH_) return y;
-		int rel = (y - regionY_) + scrollOffsetY_;
-		rel %= regionH_;
-		if (rel < 0) rel += regionH_;
-		return regionY_ + rel;
+		int phys = y;
+		if (regionH_ > 0 && y >= regionY_ && y < regionY_ + regionH_) {
+			int rel = (y - regionY_) + scrollOffsetY_;
+			rel %= regionH_;
+			if (rel < 0) rel += regionH_;
+			phys = regionY_ + rel;
+		}
+#if GEA_EMBEDDED_DISPLAY_FLIP_ROWS
+		if (flipRows_) phys = height_ - 1 - phys;
+#endif
+		return phys;
 	}
 #if GEA_PIXEL_STORAGE_PACKED
 	// Base of a physical row's packed bytes (sub-byte framebuffers only — GRAY4
@@ -323,6 +340,7 @@ private:
 	int regionY_ = 0;         // scroll region origin row (logical)
 	int regionH_ = 0;         // scroll region height; 0 = no region active
 	int scrollOffsetY_ = 0;   // current rotation within region; see rowToPhysical()
+	bool flipRows_ = false;    // rows stored bottom-up; see rowToPhysical()
 	pixel::native_t *pixels_ = nullptr;
 
 	int dirtyX0_ = 0;
