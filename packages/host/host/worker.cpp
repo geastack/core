@@ -33,6 +33,10 @@ std::atomic<std::uint64_t> timerIds{1};
 std::atomic<bool> mainCreated{false};
 std::atomic<bool> mainRetired{false};
 std::atomic<const char *> mainStage{"idle"};
+// Dedicated workers started and not yet finished, for retireProgramContexts.
+std::mutex liveMutex;
+std::condition_variable liveExited;
+std::vector<std::weak_ptr<Context>> liveWorkers;
 struct Registry {
   std::mutex mutex;
   std::unordered_map<std::string, std::function<void()>> modules;
@@ -42,6 +46,16 @@ Registry &registry() {
   // Generated module registration and adapter installation run from static
   // initializers in other translation units, before their ordering is known.
   static Registry value;
+  return value;
+}
+// The registry as it stood before the running program registered into it.
+struct ProgramBaseline {
+  bool taken = false;
+  std::unordered_map<std::string, std::function<void()>> modules;
+  std::function<void(std::function<void()>)> realmRunner;
+};
+ProgramBaseline &programBaseline() {
+  static ProgramBaseline value;
   return value;
 }
 }
@@ -70,6 +84,12 @@ struct Context::State {
   bool lastWasTimer = false;
   std::atomic<bool> stopping{false};
   std::atomic<bool> started{false};
+  // Its task has returned from loop() (guarded by liveMutex).
+  bool exited = false;
+#ifdef ESP_PLATFORM
+  TaskHandle_t task = nullptr;
+  bool capsStack = false;
+#endif
   State(bool isMain, std::string label, int priority, int core)
       : main(isMain), priority(priority), core(core), name(std::move(label)) {}
 };
@@ -341,6 +361,11 @@ void Context::start(std::function<void()> entry) {
       std::unique_ptr<Start> start(static_cast<Start *>(argument));
       capsStack = start->capsStack;
       start->context->loop(std::move(start->entry));
+      {
+        std::lock_guard lock(liveMutex);
+        start->context->state_->exited = true;
+      }
+      liveExited.notify_all();
     }
 #if CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
     if (capsStack) {
@@ -360,14 +385,16 @@ void Context::start(std::function<void()> entry) {
   // stack out of scarce DMA-capable RAM, including on repeated connections.
   // Publish allocation ownership before creation: the task can run immediately.
   start->capsStack = true;
+  state_->capsStack = true;
   result = xTaskCreatePinnedToCoreWithCaps(taskEntry, state_->name.c_str(),
-      16384, start, state_->priority, nullptr, core, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+      16384, start, state_->priority, &state_->task, core, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   externalStack = result == pdPASS;
 #endif
   if (result != pdPASS) {
     start->capsStack = false;
+    state_->capsStack = false;
     result = xTaskCreatePinnedToCore(taskEntry, state_->name.c_str(),
-        16384, start, state_->priority, nullptr, core);
+        16384, start, state_->priority, &state_->task, core);
   }
   if (result != pdPASS) {
     ESP_LOGE("gea_worker", "task allocation failed name=%s stack=16384 internal_free=%u internal_largest=%u",
@@ -380,9 +407,101 @@ void Context::start(std::function<void()> entry) {
   }
   ESP_LOGI("gea_worker", "started name=%s core=%d priority=%d stack=%s", state_->name.c_str(), state_->core, state_->priority,
       externalStack ? "psram" : "internal");
+  {
+    std::lock_guard lock(liveMutex);
+    std::erase_if(liveWorkers, [](const auto &worker) { return worker.expired(); });
+    liveWorkers.push_back(context);
+  }
 #else
-  std::thread([context, entry = std::move(entry)]() mutable { context->loop(std::move(entry)); }).detach();
+  {
+    std::lock_guard lock(liveMutex);
+    std::erase_if(liveWorkers, [](const auto &worker) { return worker.expired(); });
+    liveWorkers.push_back(context);
+  }
+  std::thread([context, entry = std::move(entry)]() mutable {
+    context->loop(std::move(entry));
+    {
+      std::lock_guard lock(liveMutex);
+      context->state_->exited = true;
+    }
+    liveExited.notify_all();
+  }).detach();
 #endif
+}
+
+void beginProgramContexts() {
+  auto &state = registry();
+  auto &baseline = programBaseline();
+  std::lock_guard lock(state.mutex);
+  baseline.modules = state.modules;
+  baseline.realmRunner = state.realmRunner;
+  baseline.taken = true;
+}
+
+std::size_t retireProgramContexts(std::uint32_t timeoutMs) {
+  std::vector<std::shared_ptr<Context>> workers;
+  {
+    std::lock_guard lock(liveMutex);
+    for (const auto &weak : liveWorkers)
+      if (auto worker = weak.lock(); worker && !worker->state_->exited) workers.push_back(std::move(worker));
+    liveWorkers.clear();
+  }
+  for (const auto &worker : workers) worker->stop();
+  const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
+  std::size_t deleted = 0;
+  for (const auto &worker : workers) {
+    std::unique_lock lock(liveMutex);
+    if (liveExited.wait_until(lock, deadline, [&] { return worker->state_->exited; })) continue;
+    // Blocked inside the program's code: it can never be allowed to run again.
+    ++deleted;
+#ifdef ESP_PLATFORM
+    ESP_LOGE("gea_worker", "worker %s did not stop within %u ms; deleting its task", worker->state_->name.c_str(),
+        static_cast<unsigned>(timeoutMs));
+    worker->state_->exited = true;
+    lock.unlock();
+#if CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+    if (worker->state_->capsStack) vTaskDeleteWithCaps(worker->state_->task);
+    else
+#endif
+      vTaskDelete(worker->state_->task);
+#else
+    std::fprintf(stderr, "[Worker:%s] did not stop within %u ms\n", worker->state_->name.c_str(), static_cast<unsigned>(timeoutMs));
+#endif
+  }
+  // The program's module entries and realm runner are its code: back to what
+  // the registry held before it, destroying its entries outside the lock.
+  if (auto &baseline = programBaseline(); baseline.taken) {
+    auto modules = baseline.modules;
+    auto realmRunner = baseline.realmRunner;
+    {
+      auto &state = registry();
+      std::lock_guard lock(state.mutex);
+      std::swap(state.modules, modules);
+      std::swap(state.realmRunner, realmRunner);
+    }
+    baseline.taken = false;
+  }
+  // The main Context outlives programs: release what this one queued there.
+  if (mainCreated.load(std::memory_order_acquire) && !mainRetired.load(std::memory_order_acquire)) {
+    auto context = Context::main();
+    std::deque<Context::State::Task> tasks;
+    std::vector<Context::State::Timer> timers;
+    std::vector<std::function<void()>> cleanups;
+    {
+      std::lock_guard lock(context->state_->mutex);
+      tasks.swap(context->state_->tasks);
+      timers.swap(context->state_->timers);
+      cleanups.swap(context->state_->cleanups);
+      context->state_->bytes = 0;
+    }
+    tasks.clear();
+    timers.clear();
+    for (auto it = cleanups.rbegin(); it != cleanups.rend(); ++it) {
+      try { if (*it) (*it)(); }
+      catch (...) { std::fputs("[Worker:main] program cleanup failed; continuing\n", stderr); }
+    }
+  }
+  return deleted;
 }
 
 std::size_t MessageData::byteSize() const {

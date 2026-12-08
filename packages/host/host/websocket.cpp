@@ -146,7 +146,7 @@ static CallbackTable detachCallbacks(NativeWebSocketHandle handle) {
   return callbacks;
 }
 
-#if defined(ESP_PLATFORM) && !defined(GEA_EMBEDDED_WIFI_DISABLED)
+#if defined(ESP_PLATFORM) && !defined(GEA_EMBEDDED_WIFI_DISABLED) && !defined(GEA_EMBEDDED_WEBSOCKET_DISABLED)
 void platform_open(NativeWebSocketHandle, const std::string &, const std::string &, const std::string &);
 std::size_t platform_buffered(NativeWebSocketHandle);
 void platform_send(NativeWebSocketHandle, const std::string &);
@@ -415,7 +415,7 @@ void WebSocket::close(double, const std::string &) const {
 
 }  // namespace gea::host
 
-#if defined(ESP_PLATFORM) && !defined(GEA_EMBEDDED_WIFI_DISABLED)
+#if defined(ESP_PLATFORM) && !defined(GEA_EMBEDDED_WIFI_DISABLED) && !defined(GEA_EMBEDDED_WEBSOCKET_DISABLED)
 
 #include "esp_event.h"
 #include "esp_log.h"
@@ -1030,4 +1030,4 @@ void platform_reap() {
 
 }  // namespace gea::host::websocket
 
-#endif  // ESP_PLATFORM && network capability
+#endif  // ESP_PLATFORM && network && websocket capability

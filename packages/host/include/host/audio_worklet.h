@@ -34,6 +34,11 @@ void suspend(const std::shared_ptr<ContextState>&);
 void close(const std::shared_ptr<ContextState>&);
 // Module entries and processor factories are generated C++; no JS evaluator.
 void registerModule(const std::string& url, std::function<void()> entry);
+// A loaded program's modules (generated in its image): beginProgramModules
+// before its static initializers register them, retireProgramModules when it
+// unloads, while its code is still mapped.
+void beginProgramModules();
+void retireProgramModules();
 double sampleRate();
 double currentTime();
 double currentFrame();

@@ -15,6 +15,19 @@ namespace gea::host::workers {
 // Context and releases its pending captures; does not join dedicated workers.
 void retireMainContext();
 
+// A loaded program unloading (an installed app on a device): every callback,
+// timer and cleanup in a Context is the program's code, about to be unmapped.
+// Stops every dedicated worker and waits up to `timeoutMs` for each to finish
+// on its own task (its cleanups run there); a worker still running then is
+// deleted where it stands. The main Context stays open for the next program:
+// its cleanups run, its queued tasks and timers are dropped. Returns how many
+// workers had to be deleted.
+std::size_t retireProgramContexts(std::uint32_t timeoutMs);
+// Before a loaded program's static initializers register its worker modules
+// and realm runner: what retireProgramContexts restores, dropping the
+// program's registrations while its code is still mapped.
+void beginProgramContexts();
+
 // Native execution realms. Only native ownership-safe messages may cross realms;
 // generated Ref objects and callbacks remain local to their creating realm.
 class Context : public std::enable_shared_from_this<Context> {
@@ -50,6 +63,7 @@ class Context : public std::enable_shared_from_this<Context> {
   std::unique_ptr<State> state_;
   friend class ContextScope;
   friend void retireMainContext();
+  friend std::size_t retireProgramContexts(std::uint32_t timeoutMs);
 };
 
 class ContextScope {
