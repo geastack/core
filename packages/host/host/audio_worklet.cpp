@@ -492,6 +492,32 @@ void close(const std::shared_ptr<ContextState>& context) {
     context->output = 0;
   });
 }
+namespace {
+// The modules registered before the running program's static initializers.
+struct ProgramBaseline {
+  bool taken = false;
+  std::unordered_map<std::string, std::function<void()>> modules;
+};
+ProgramBaseline& programBaseline() {
+  static ProgramBaseline value;
+  return value;
+}
+}  // namespace
+void beginProgramModules() {
+  std::lock_guard lock(moduleMutex);
+  programBaseline().modules = modules();
+  programBaseline().taken = true;
+}
+void retireProgramModules() {
+  auto& baseline = programBaseline();
+  if (!baseline.taken) return;
+  auto restored = baseline.modules;
+  {
+    std::lock_guard lock(moduleMutex);
+    std::swap(modules(), restored);
+  }
+  baseline.taken = false;
+}
 void registerModule(const std::string& url, std::function<void()> entry) {
   if (url.empty() || !entry) throw std::invalid_argument("Invalid AudioWorklet module");
   std::lock_guard lock(moduleMutex);
