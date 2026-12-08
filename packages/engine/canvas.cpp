@@ -1675,6 +1675,7 @@ void Canvas::bindPixels(pixel::native_t *pixels, int width, int height, int stri
 	regionY_ = 0;
 	regionH_ = 0;
 	scrollOffsetY_ = 0;
+	flipRows_ = false;
 	pixels_ = pixels;
 	globalAlpha_ = 255;
 #if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
@@ -1704,6 +1705,7 @@ void Canvas::bindPixelsRotatedLandscape(pixel::native_t *physPixels, int logical
 	regionY_ = 0;
 	regionH_ = 0;
 	scrollOffsetY_ = 0;
+	flipRows_ = false;
 	pixels_ = physPixels;
 	globalAlpha_ = 255;
 	landscapeRot_ = true;
@@ -2038,7 +2040,7 @@ void Canvas::fillRect(int x, int y, int w, int h, pixel::native_t color)
 		if (x0 == 0 && count == stride_ && regionH_ <= 0 &&
 		    fillPixels >= static_cast<std::size_t>(width_) * height_ / 4 &&
 		    fillPixels <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-			pixel::fillNative(pixels_ + static_cast<std::size_t>(y0) * stride_,
+			pixel::fillNative(pixels_ + static_cast<std::size_t>(rowToPhysical(flipRows_ ? y1 : y0)) * stride_,
 			                  static_cast<int>(fillPixels), c);
 			markDirty(x0, y0, x1, y1);
 			return;
@@ -2222,7 +2224,7 @@ void Canvas::fillRectOpaque(int x, int y, int w, int h, pixel::native_t color)
 	const std::size_t fillPixels = static_cast<std::size_t>(count) * (y1 - y0 + 1);
 	if (x0 == 0 && count == stride_ && regionH_ <= 0 &&
 	    fillPixels <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-		pixel::fillNative(pixels_ + static_cast<std::size_t>(y0) * stride_,
+		pixel::fillNative(pixels_ + static_cast<std::size_t>(rowToPhysical(flipRows_ ? y1 : y0)) * stride_,
 		                  static_cast<int>(fillPixels), color);
 		markDirty(x0, y0, x1, y1);
 		return;
