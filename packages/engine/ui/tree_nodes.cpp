@@ -398,6 +398,21 @@ gea::framework::graphics::Canvas *Tree::ensureCanvas(int id, int width, int heig
 	Node &node = state.nodes[id];
 	if (node.type != NodeType::Canvas) return nullptr;
 
+	if (width <= 0 && height <= 0) {
+		// <canvas width="240" height="240"> laid out at 480x480: the bitmap is
+		// the attributes' size and the display scales it up, as a browser does
+		// (CanvasRenderer::record emits a scaled blit, which a board may hand to
+		// a scaling engine). Only for whole factors, so a canvas whose
+		// attributes merely disagree with its box keeps drawing at box size.
+		const int attributeWidth = std::atoi(getAttribute(id, "width"));
+		const int attributeHeight = std::atoi(getAttribute(id, "height"));
+		if (attributeWidth > 0 && attributeHeight > 0 && node.layout.width >= 2 * attributeWidth &&
+		    node.layout.height >= 2 * attributeHeight && node.layout.width % attributeWidth == 0 &&
+		    node.layout.height % attributeHeight == 0) {
+			width = attributeWidth;
+			height = attributeHeight;
+		}
+	}
 	if (width <= 0) width = node.layout.width;
 	if (height <= 0) height = node.layout.height;
 	if (width <= 0) width = std::atoi(getAttribute(id, "width"));

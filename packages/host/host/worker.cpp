@@ -772,7 +772,16 @@ Worker Worker::create(const std::string &url) {
   Worker worker;
   worker.state_ = std::make_shared<State>();
   auto state = worker.state_;
+#if defined(ESP_PLATFORM) && portNUM_PROCESSORS > 1
+  // On the core its creator is not on. ESP-IDF places an unpinned task woken
+  // from core 0 on core 0 whenever it outranks the task running there, so a
+  // worker posted to by the UI task (pinned to the boot core, priority 5)
+  // preempted that task on its own core and left the second core idle: a
+  // two-way split measured exactly as slow as one core doing all of it.
+  state->context = Context::create("gea_worker", 8, static_cast<int>(xPortGetCoreID() ^ 1));
+#else
   state->context = Context::create("gea_worker");
+#endif
   state->creator = Context::current();
   MessageChannel channel;
   state->port = channel.port1;
