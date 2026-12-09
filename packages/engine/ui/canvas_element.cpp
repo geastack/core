@@ -2827,11 +2827,29 @@ void CanvasRenderer::record(const Node &node)
 	DisplayCommand *cmd = DisplayList::instance().append();
 	if (!cmd)
 		return;
-	cmd->type = DisplayCommandType::BlitImage;
 	cmd->bx = node.layout.x;
 	cmd->by = node.layout.y;
 	cmd->bw = node.layout.width;
 	cmd->bh = node.layout.height;
+#if !GEA_PIXEL_STORAGE_PACKED
+	// A bitmap smaller than its box (Tree::ensureCanvas: width/height attributes
+	// a whole factor below the layout size) is shown scaled up to the box.
+	if (surface->width() != node.layout.width || surface->height() != node.layout.height)
+	{
+		cmd->type = DisplayCommandType::BlitImageScaled;
+		cmd->scaledBlit.pixels = surface->pixels();
+		cmd->scaledBlit.alpha = nullptr;
+		cmd->scaledBlit.sourceWidth = static_cast<int16_t>(surface->width());
+		cmd->scaledBlit.sourceHeight = static_cast<int16_t>(surface->height());
+		cmd->scaledBlit.dx = node.layout.x;
+		cmd->scaledBlit.dy = node.layout.y;
+		cmd->scaledBlit.dw = node.layout.width;
+		cmd->scaledBlit.dh = node.layout.height;
+		cmd->scaledBlit.tl = cmd->scaledBlit.tr = cmd->scaledBlit.br = cmd->scaledBlit.bl = 0;
+		return;
+	}
+#endif
+	cmd->type = DisplayCommandType::BlitImage;
 	cmd->blit.pixels = surface->pixels();
 	cmd->blit.alpha = nullptr;
 	cmd->blit.sourceWidth = surface->width();

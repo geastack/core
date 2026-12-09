@@ -512,9 +512,14 @@ function resolveAppModuleAliases(appDir, stagedAppDir = appDir) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return []
   const aliases = []
   for (const [specifier, target] of Object.entries(raw)) {
-    if (typeof target !== 'string' || !target) fail(`gea.moduleAliases["${specifier}"] must name a file inside the application`)
-    if (!fs.existsSync(path.resolve(appDir, target))) fail(`gea.moduleAliases["${specifier}"] does not exist: ${target}`)
-    aliases.push({ specifier, replacement: path.resolve(stagedAppDir, target) })
+    if (typeof target !== 'string' || !target) fail(`gea.moduleAliases["${specifier}"] must name a file inside the application or its node_modules`)
+    const original = path.resolve(appDir, target)
+    if (!fs.existsSync(original)) fail(`gea.moduleAliases["${specifier}"] does not exist: ${target}`)
+    // Staging copies the app's own sources, not its node_modules: an alias to
+    // a package's TypeScript source (node_modules/@scope/pkg/src/index.ts)
+    // has no staged copy, so it names the installed file itself.
+    const staged = path.resolve(stagedAppDir, target)
+    aliases.push({ specifier, replacement: fs.existsSync(staged) ? staged : fs.realpathSync(original) })
   }
   return aliases
 }
