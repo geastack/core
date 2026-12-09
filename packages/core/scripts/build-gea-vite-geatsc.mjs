@@ -706,6 +706,15 @@ function stripCssComments(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, '')
 }
 
+// env(safe-area-inset-*) as the custom property the engine keeps the safe area
+// in (ui/style.h setSafeAreaInsets): a var() reference stays a dynamic value
+// that follows the platform's insets, where env() would be frozen or dropped
+// by the static rule compiler. Other env() names are left as written.
+function rewriteCssEnvironment(css) {
+  return css.replace(/(^|[^A-Za-z0-9_-])env\(\s*(safe-area-inset-(?:top|right|bottom|left))(?![A-Za-z0-9_-])/gi,
+    (_, before, name) => `${before}var(--${name.toLowerCase()}`)
+}
+
 function stripAtBlocks(css) {
   return css.replace(/@[^{;]+(?:;|\{[\s\S]*?\})/g, '')
 }
@@ -4373,7 +4382,7 @@ function cssRegistrationCode(viteOutDir) {
   staticCssSelectorPlanCache = new Set()
   staticCssMediaConditionPlanCache = new Set()
   for (const file of findCssFiles(viteOutDir)) {
-    const css = stripCssComments(fs.readFileSync(file, 'utf8'))
+    const css = rewriteCssEnvironment(stripCssComments(fs.readFileSync(file, 'utf8')))
     const withoutKeyframes = extractKeyframeBlocks(css)
     emitCssKeyframes(withoutKeyframes.keyframes, calls)
     const { base, media } = extractMediaBlocks(withoutKeyframes.base)

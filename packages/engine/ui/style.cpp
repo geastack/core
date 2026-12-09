@@ -3512,6 +3512,30 @@ double g_device_pixel_ratio = 1.0;
 // unaffected.
 int g_safe_area_inset_bottom = 0;
 
+// The safe area (setSafeAreaInsets), in CSS px, and the custom properties
+// env(safe-area-inset-*) reads it through: the last place a var() lookup
+// looks, after the node and its ancestors, so a stylesheet's own
+// --safe-area-inset-* still wins.
+SafeAreaInsets g_safeAreaInsets;
+#if GEA_CSS_CUSTOM_PROPERTIES
+void setCustomPropertyValue(NodeCustomPropertyStore &store, CssAtomId name, const std::string &value);
+
+// All four are 0px until a platform publishes its insets, so
+// env(safe-area-inset-top) is a valid length everywhere.
+NodeCustomPropertyStore &environmentProperties()
+{
+	static NodeCustomPropertyStore store;
+	static const bool initialized = [] {
+		for (const char *name : {"--safe-area-inset-top", "--safe-area-inset-right",
+		                         "--safe-area-inset-bottom", "--safe-area-inset-left"})
+			setCustomPropertyValue(store, internCssAtom(name), "0px");
+		return true;
+	}();
+	(void)initialized;
+	return store;
+}
+#endif
+
 double sanitizedDevicePixelRatio(double value)
 {
 	return std::isfinite(value) && value > 0.0 ? value : 1.0;
@@ -3650,7 +3674,10 @@ const NodeCustomProperty *lookupCustomPropertyEntry(int nodeId, CssAtomId name)
 			}
 		}
 	}
-	storeVisited(nullptr);
+	// No node defines it: the engine's environment (the safe area) may.
+	const NodeCustomProperty *environment = environmentProperties().getEntry(name);
+	storeVisited(environment);
+	return environment;
 #else
 	(void)nodeId; (void)name;
 #endif
@@ -18491,7 +18518,7 @@ void StyleSheet::registerRule(const std::string &className, const std::string &p
 	                              CssRule::PseudoElement::None,
 	                              CssText::view(className),
 	                              CssText::copy(property),
-	                              CssText::copy(value),
+	                              CssText::copy(rewriteCssEnvironment(value)),
 	                              CssText::copy(media)));
 	noteStyleRuleRegistrationChanged();
 }
@@ -18502,7 +18529,7 @@ void StyleSheet::registerElementRule(const std::string &elementName, const std::
 	                              CssRule::PseudoElement::None,
 	                              CssText::view(elementName),
 	                              CssText::copy(property),
-	                              CssText::copy(value),
+	                              CssText::copy(rewriteCssEnvironment(value)),
 	                              CssText::copy(media)));
 	noteStyleRuleRegistrationChanged();
 }
@@ -18514,7 +18541,7 @@ void StyleSheet::registerSelectorRule(const std::string &selector, const std::st
 	                              selectorSlice.pseudo,
 	                              CssText::view(selectorSlice.data, selectorSlice.length),
 	                              CssText::copy(property),
-	                              CssText::copy(value),
+	                              CssText::copy(rewriteCssEnvironment(value)),
 	                              CssText::copy(media)));
 	noteStyleRuleRegistrationChanged();
 }
@@ -18540,7 +18567,7 @@ void StyleSheet::registerStaticRule(const char *className, const char *property,
 	                              CssRule::PseudoElement::None,
 	                              CssText::literal(className),
 	                              CssText::literal(property),
-	                              CssText::literal(value),
+	                              hasCssEnvironment(value) ? CssText::copy(rewriteCssEnvironment(value)) : CssText::literal(value),
 	                              CssText::literal(media)));
 	noteStyleRuleRegistrationChanged();
 }
@@ -18551,7 +18578,7 @@ void StyleSheet::registerStaticElementRule(const char *elementName, const char *
 	                              CssRule::PseudoElement::None,
 	                              CssText::literal(elementName),
 	                              CssText::literal(property),
-	                              CssText::literal(value),
+	                              hasCssEnvironment(value) ? CssText::copy(rewriteCssEnvironment(value)) : CssText::literal(value),
 	                              CssText::literal(media)));
 	noteStyleRuleRegistrationChanged();
 }
@@ -18564,7 +18591,7 @@ void StyleSheet::registerStaticSelectorRule(const char *selector, const char *pr
 	                              selectorSlice.pseudo,
 	                              CssText::view(selectorSlice.data, selectorSlice.length),
 	                              CssText::literal(property),
-	                              CssText::literal(value),
+	                              hasCssEnvironment(value) ? CssText::copy(rewriteCssEnvironment(value)) : CssText::literal(value),
 	                              CssText::literal(media)));
 	noteStyleRuleRegistrationChanged();
 }
@@ -19075,17 +19102,25 @@ bool StyleSheet::removeProperty(NodeHandle node, const std::string &property) co
 
 void StyleSheet::applyProperty(NodeHandle node, StyleDeclaration declaration, const std::string &value) const
 {
+	if (hasCssEnvironment(value.c_str())) {
+		applyPropertyWithSource(node, declaration, rewriteCssEnvironment(value), StyleApplicationSource::Inline);
+		return;
+	}
 	applyPropertyWithSource(node, declaration, value, StyleApplicationSource::Inline);
 }
 
 void StyleSheet::applyProperty(NodeHandle node, const char *property, const std::string &value) const
 {
+	if (hasCssEnvironment(value.c_str())) {
+		applyPropertyWithSource(node, property, rewriteCssEnvironment(value), StyleApplicationSource::Inline);
+		return;
+	}
 	applyPropertyWithSource(node, property, value, StyleApplicationSource::Inline);
 }
 
 void StyleSheet::applyProperty(NodeHandle node, const std::string &property, const std::string &value) const
 {
-	applyPropertyWithSource(node, property, value, StyleApplicationSource::Inline);
+	applyProperty(node, property.c_str(), value);
 }
 
 void StyleSheet::hoverChanged() const
@@ -19430,6 +19465,106 @@ int safeAreaInsetBottom()
 	return g_safe_area_inset_bottom;
 }
 
+namespace {
+
+double sanitizedInset(double value)
+{
+	return std::isfinite(value) && value > 0.0 ? value : 0.0;
+}
+
+// "40px", "12.5px": the inset as a CSS length.
+std::string insetText(double value)
+{
+	char text[32];
+	std::snprintf(text, sizeof text, "%gpx", value);
+	return text;
+}
+
+// The env() names the engine knows: safe-area-inset-<side>.
+bool isSafeAreaEnvironmentName(const char *name, std::size_t length)
+{
+	static constexpr const char kPrefix[] = "safe-area-inset-";
+	constexpr std::size_t kPrefixLength = sizeof kPrefix - 1;
+	if (length <= kPrefixLength) return false;
+	for (std::size_t i = 0; i < kPrefixLength; ++i)
+		if (std::tolower(static_cast<unsigned char>(name[i])) != kPrefix[i]) return false;
+	const std::size_t sideLength = length - kPrefixLength;
+	char side[8] = {};
+	if (sideLength >= sizeof side) return false;
+	for (std::size_t i = 0; i < sideLength; ++i)
+		side[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(name[kPrefixLength + i])));
+	return std::strcmp(side, "top") == 0 || std::strcmp(side, "right") == 0 ||
+	       std::strcmp(side, "bottom") == 0 || std::strcmp(side, "left") == 0;
+}
+
+bool isCssIdentifierChar(char c)
+{
+	return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_';
+}
+
+}  // namespace
+
+void setSafeAreaInsets(const SafeAreaInsets &insets)
+{
+	const SafeAreaInsets next{sanitizedInset(insets.top), sanitizedInset(insets.right),
+	                          sanitizedInset(insets.bottom), sanitizedInset(insets.left)};
+	if (next.top == g_safeAreaInsets.top && next.right == g_safeAreaInsets.right &&
+	    next.bottom == g_safeAreaInsets.bottom && next.left == g_safeAreaInsets.left)
+		return;
+	g_safeAreaInsets = next;
+#if GEA_CSS_CUSTOM_PROPERTIES
+	auto &store = environmentProperties();
+	setCustomPropertyValue(store, internCssAtom("--safe-area-inset-top"), insetText(next.top));
+	setCustomPropertyValue(store, internCssAtom("--safe-area-inset-right"), insetText(next.right));
+	setCustomPropertyValue(store, internCssAtom("--safe-area-inset-bottom"), insetText(next.bottom));
+	setCustomPropertyValue(store, internCssAtom("--safe-area-inset-left"), insetText(next.left));
+	clearStaticLengthExpressionResolutionCache();
+	recomputeAllClassStyles();
+#endif
+}
+
+SafeAreaInsets safeAreaInsets()
+{
+	return g_safeAreaInsets;
+}
+
+bool hasCssEnvironment(const char *value)
+{
+	return value && std::strstr(value, "env(") != nullptr;
+}
+
+std::string rewriteCssEnvironment(const std::string &value)
+{
+	if (value.find("env(") == std::string::npos) return value;
+	std::string out;
+	out.reserve(value.size() + 8);
+	std::size_t cursor = 0;
+	while (cursor < value.size()) {
+		const std::size_t at = value.find("env(", cursor);
+		if (at == std::string::npos) {
+			out.append(value, cursor, std::string::npos);
+			break;
+		}
+		// env( as a function of its own, not the tail of a longer name.
+		const bool boundary = at == 0 || !isCssIdentifierChar(value[at - 1]);
+		std::size_t nameStart = at + 4;
+		while (nameStart < value.size() && (value[nameStart] == ' ' || value[nameStart] == '\t')) ++nameStart;
+		std::size_t nameEnd = nameStart;
+		while (nameEnd < value.size() && isCssIdentifierChar(value[nameEnd])) ++nameEnd;
+		if (boundary && isSafeAreaEnvironmentName(value.data() + nameStart, nameEnd - nameStart)) {
+			out.append(value, cursor, at - cursor);
+			out += "var(--";
+			for (std::size_t i = nameStart; i < nameEnd; ++i)
+				out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(value[i]))));
+			cursor = nameEnd;
+			continue;
+		}
+		out.append(value, cursor, at + 4 - cursor);
+		cursor = at + 4;
+	}
+	return out;
+}
+
 // C ABI shims are kept for older generated code, but C++ code should call the
 // namespaced functions above.
 extern "C" void gea_style_set_viewport_metrics(int width, int height, double devicePixelRatio)
@@ -19503,7 +19638,7 @@ bool debuggerSetCssRule(const std::string &selector, const std::string &media,
 		const auto slice = selectorTextWithoutPseudo(selector.c_str(), selector.size());
 		auto replacement = makeCssRule(CssRule::SelectorType::Selector, slice.pseudo,
 		    CssText::copy(std::string(slice.data, slice.length)), CssText::copy(property),
-		    CssText::copy(value), CssText::copy(media));
+		    CssText::copy(rewriteCssEnvironment(value)), CssText::copy(media));
 		if (found >= 0) list[found] = std::move(replacement);
 		else list.insert(list.begin() + owner + 1, std::move(replacement));
 	}
