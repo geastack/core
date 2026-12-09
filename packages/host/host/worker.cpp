@@ -37,6 +37,17 @@ std::atomic<const char *> mainStage{"idle"};
 std::mutex liveMutex;
 std::condition_variable liveExited;
 std::vector<std::weak_ptr<Context>> liveWorkers;
+// The creator side of each Worker: its onmessage and onerror are closures over
+// the program's objects, which in turn hold the Worker. The collector cannot
+// trace that edge through native state, so a program that never terminates
+// its Worker anchors a cycle nothing reclaims (the Worker, its Context, ports
+// and their mutexes: ~5 KB of PSRAM and ~750 B of internal RAM per session).
+// retireProgramContexts drops those closures (`detach`).
+struct WorkerHandle {
+  std::weak_ptr<void> state;
+  std::function<void()> detach;
+};
+std::vector<WorkerHandle> liveHandles;
 struct Registry {
   std::mutex mutex;
   std::unordered_map<std::string, std::function<void()>> modules;
@@ -440,12 +451,19 @@ void beginProgramContexts() {
 
 std::size_t retireProgramContexts(std::uint32_t timeoutMs) {
   std::vector<std::shared_ptr<Context>> workers;
+  std::vector<WorkerHandle> handles;
   {
     std::lock_guard lock(liveMutex);
     for (const auto &weak : liveWorkers)
       if (auto worker = weak.lock(); worker && !worker->state_->exited) workers.push_back(std::move(worker));
     liveWorkers.clear();
+    handles.swap(liveHandles);
   }
+  // Outside the lock: dropping a handler may destroy the program objects it
+  // held, and with them the last reference to their Worker.
+  for (auto &handle : handles)
+    if (handle.detach && !handle.state.expired()) handle.detach();
+  handles.clear();
   for (const auto &worker : workers) worker->stop();
   const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
   std::size_t deleted = 0;
@@ -760,6 +778,19 @@ Worker Worker::create(const std::string &url) {
   state->port = channel.port1;
   auto target = channel.port2.transfer();
   std::weak_ptr<State> weak = state;
+  {
+    std::lock_guard lock(liveMutex);
+    std::erase_if(liveHandles, [](const auto &handle) { return handle.state.expired(); });
+    liveHandles.push_back({state, [weak] {
+      auto state = weak.lock();
+      if (!state) return;
+      // Released after `state`: the last reference to it may be inside them.
+      auto onError = std::move(state->onError);
+      state->onError = nullptr;
+      state->port.close();
+      state.reset();
+    }});
+  }
   state->context->setErrorHandler([weak, creator = state->creator](const std::string &error) {
     // Only the creator task may acquire a strong State reference: the last
     // reference owns callbacks containing non-atomic, realm-local compiler Refs.
@@ -788,7 +819,20 @@ void Worker::setOnError(std::function<void(const std::string &)> callback) const
 }
 void Worker::terminate() const {
   if (!state_) return;
+  // A terminated worker reports nothing more: its error handler (a closure
+  // over the program's objects, which hold this Worker) goes with it.
+  auto onError = std::move(state_->onError);
+  state_->onError = nullptr;
   state_->port.close();
   state_->context->stop();
 }
 }  // namespace gea::host::workers
+
+// A loaded program unloading, before its globals are released and its cycles
+// collected (GeaOS's program switch): its workers stop and the handlers they
+// hold over its objects are dropped, so those objects are ordinary garbage by
+// the time the collection runs.
+extern "C" void gea_host_workers_release_program(std::uint32_t timeoutMs) {
+  if (const std::size_t deleted = gea::host::workers::retireProgramContexts(timeoutMs))
+    std::fprintf(stderr, "[Worker] deleted %u worker task(s) that did not stop\n", static_cast<unsigned>(deleted));
+}
