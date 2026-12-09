@@ -72,6 +72,11 @@ fs.writeFileSync(path.join(appDir, 'styles.css'), `
   height: auto;
 }
 
+.safe-bar {
+  padding-top: calc(12px + env(safe-area-inset-top));
+  margin-bottom: env(safe-area-inset-bottom, 4px);
+}
+
 @keyframes turn {
   from { rotate: 45deg; }
   to { rotate: 90deg; }
@@ -107,6 +112,12 @@ execFileSync(process.execPath, [
 })
 
 const generated = fs.readFileSync(path.join(outDir, 'gea-style-registration.cppfrag'), 'utf8')
+// env(safe-area-inset-*) reaches the engine as the custom property it keeps
+// the safe area in, a dynamic value rather than a length frozen at build time.
+assert.match(generated, /StaticStyleLengthExpressionKind::Var[^;]*"--safe-area-inset-top", false\)/)
+assert.match(generated, /StaticStyleLengthExpressionKind::Var, \{gea::embedded::ui::StaticStyleLengthUnit::Px, 4\}[^;]*"--safe-area-inset-bottom", true\)/)
+assert.match(generated, /"safe-bar", gea::embedded::ui::StaticStyleLengthProperty::PaddingTop, \{gea::embedded::ui::StaticStyleLengthUnit::Expression/)
+assert.doesNotMatch(generated, /env\(safe-area-inset/)
 
 assert.match(generated, /registerStaticRule\("shaded-border", "border", "10px groove #000000"/)
 assert.match(generated, /registerStaticRule\("shaded-border", "border-left", "8px ridge #804020"/)

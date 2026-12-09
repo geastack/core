@@ -331,6 +331,10 @@ for (const value of ['10%', '0 10%', '2em', 'calc(10% - 2px)', 'var(--edge)', 'e
   test(`relative edges ${value} retain deferred storage`, t => {
     assert.deepEqual(cssFeatures(app(t, { 'index.tsx': "import './style.css'", 'style.css': `.node { padding-inline: ${value}; margin-block-start: ${value}; }` })), ['css-analysis-v19', 'css-box-expressions'])
   })
+test('env(safe-area-inset-*) keeps custom properties, which the engine resolves it through', t => {
+  const entry = app(t, { 'index.tsx': "import './style.css'", 'style.css': '.bar { padding-top: env(safe-area-inset-top); }' })
+  assert.ok(analyzeAllFeatures(entry).features.includes('css-custom-properties'))
+})
 test('dynamic edges retain deferred storage', t => {
   assert.deepEqual(cssFeatures(app(t, { 'index.tsx': 'element.style.marginLeft = edge' })), ['css-analysis-v19', 'css-box-expressions'])
 })

@@ -919,6 +919,27 @@ void applyAnimatedStyleValue(int nodeId, Property property, int value);
 void setSafeAreaInsetBottom(int inset);
 int safeAreaInsetBottom();
 
+// The safe area: how far system UI drawn over the document (a status bar, a
+// home indicator) reaches in from each edge, in CSS px. Stylesheets read it as
+// env(safe-area-inset-top|right|bottom|left), the way a browser exposes the
+// notch and home indicator; the engine keeps the four values as the custom
+// properties --safe-area-inset-* that every var() lookup falls back to, and
+// rewrites env() to var() as CSS text arrives (registration, inline styles).
+// A change recomputes every style. All four start at 0.
+struct SafeAreaInsets {
+	double top = 0.0;
+	double right = 0.0;
+	double bottom = 0.0;
+	double left = 0.0;
+};
+void setSafeAreaInsets(const SafeAreaInsets &insets);
+SafeAreaInsets safeAreaInsets();
+// `value` with each env(safe-area-inset-*[, fallback]) as
+// var(--safe-area-inset-*[, fallback]); other text, and env() names the
+// engine does not know, unchanged.
+std::string rewriteCssEnvironment(const std::string &value);
+bool hasCssEnvironment(const char *value);
+
 // Drop animation timelines before a node slot can be reused.
 void forgetNodeCssAnimations(int node);
 

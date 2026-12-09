@@ -37,7 +37,8 @@ export function cssUsageObserver(features: Set<string>, resolve?: ((node: ts.Exp
       alpha.property(name, value, expression)
       colors.property(name, value)
       if (!name) { addUnknownCssFeatures(features); return }
-      if (value !== undefined && /\bvar\s*\(/i.test(value)) features.add('css-custom-properties')
+      // env(safe-area-inset-*) resolves through the engine's custom properties (ui/style.h).
+      if (value !== undefined && /\b(?:var|env)\s*\(/i.test(value)) features.add('css-custom-properties')
       if (name === 'content') features.add('css-pseudo-elements')
       if (name.startsWith('--')) {
         features.add('css-custom-properties')
