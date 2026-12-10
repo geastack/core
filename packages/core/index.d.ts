@@ -1781,6 +1781,19 @@ export type DisplayOrientation =
 
 export type DisplayOrientationSupport = DisplayOrientation | 'portrait' | 'landscape' | 'all'
 
+/**
+ * How far system UI drawn over the app reaches in from each edge, in CSS px:
+ * a status bar, a notch, a home indicator. Lay content out inside these
+ * insets. The same values CSS reads as `env(safe-area-inset-*)`; all 0 where
+ * nothing overlaps the app.
+ */
+export interface SafeAreaInsets {
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+  readonly left: number
+}
+
 export type DisplayPixelFormat = 'rgb565' | 'rgb888' | 'rgb8888' | 'argb8888'
 
 export interface DisplayController {
@@ -1799,6 +1812,8 @@ export interface DisplayController {
   pixelFormat: DisplayPixelFormat
   readonly panelPixelFormat: DisplayPixelFormat
   readonly supportedPixelFormats: DisplayPixelFormat[]
+  /** The current safe-area insets (see SafeAreaInsets). Read it again after the system UI changes. */
+  readonly safeAreaInsets: SafeAreaInsets
   getBrightness(): number
   setBrightness(brightness: number): void
   getOrientation(): DisplayOrientation

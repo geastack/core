@@ -264,6 +264,13 @@ type EmbeddedDisplayOrientation =
 type EmbeddedDisplayOrientationSupport =
   EmbeddedDisplayOrientation | 'portrait' | 'landscape' | 'all'
 
+interface EmbeddedSafeAreaInsets {
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+  readonly left: number
+}
+
 type EmbeddedDisplayPixelFormat = 'rgb565' | 'rgb888' | 'rgb8888' | 'argb8888'
 
 declare const __gea_Display: {
@@ -278,6 +285,7 @@ declare const __gea_Display: {
   pixelFormat: EmbeddedDisplayPixelFormat
   readonly panelPixelFormat: EmbeddedDisplayPixelFormat
   readonly supportedPixelFormats: EmbeddedDisplayPixelFormat[]
+  readonly safeAreaInsets: EmbeddedSafeAreaInsets
   getBrightness(): number
   setBrightness(brightness: number): void
   getOrientation(): EmbeddedDisplayOrientation

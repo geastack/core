@@ -203,6 +203,9 @@ function lowerMember(context: StoreMethodLowerContext, expr: Extract<GeaIrStoreE
   if (path === 'Display.supportedPixelFormats' || path === 'display.supportedPixelFormats' || path === '__gea_Display.supportedPixelFormats') {
     return 'gea::host::Display.supportedPixelFormats()'
   }
+  if (path === 'Display.safeAreaInsets' || path === 'display.safeAreaInsets' || path === '__gea_Display.safeAreaInsets') {
+    return 'gea::host::Display.safeAreaInsets()'
+  }
 
   // Property access on `Display` — the framework's DisplayController
   // imported from `gea-embedded`. The TS interface has getters (`ctx`)
