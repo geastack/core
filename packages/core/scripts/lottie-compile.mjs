@@ -32,7 +32,15 @@ function loadLottieWeb() {
   Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true })
   // jsdom has no 2D canvas; lottie-web only needs one at startup for an image placeholder.
   dom.window.HTMLCanvasElement.prototype.getContext = () => new Proxy({}, { get: () => () => {}, set: () => true })
-  return require('lottie-web/build/player/lottie_canvas.js')
+  // The light build has no expressions plugin, so nothing in the JSON can reach eval.
+  return require('lottie-web/build/player/lottie_light_canvas.js')
+}
+
+// Lottie stores an expression as a string `x` on an animated property.
+function hasExpression(value) {
+  if (!value || typeof value != 'object') return false
+  if (typeof value.x == 'string') return true
+  return Object.values(value).some(hasExpression)
 }
 
 // Names the first feature v1 cannot draw, so the error points at a layer.
@@ -44,7 +52,7 @@ function checkSupported(data) {
       if (layer.ty == 5) fail(`${name} is a text layer; text is not supported yet`)
       if (layer.hasMask || layer.masksProperties?.length) fail(`${name} has a mask; masks are not supported yet`)
       if (layer.tt) fail(`${name} uses a track matte; mattes are not supported yet`)
-      if (JSON.stringify(layer).includes('"x":"')) fail(`${name} uses an expression; expressions are not supported`)
+      if (hasExpression(layer)) fail(`${name} uses an expression; expressions are not supported`)
       if (/"ty":"g[fs]"/.test(JSON.stringify(layer.shapes ?? []))) fail(`${name} uses a gradient; gradients are not supported yet`)
       if (layer.ty == 0) {
         const asset = data.assets?.find((a) => a.id == layer.refId)
