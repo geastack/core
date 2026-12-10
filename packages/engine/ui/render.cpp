@@ -8022,6 +8022,15 @@ int gLastScrollUiFrame = -1000;
 			static inline bool gDrawNodeBBoxCommandScope = false;           // inside a replay scope
 			static inline bool gDrawNodeBBoxHoldsCommandUnions = false;     // filled for this scope
 
+			// A band handed to the other core reads the packed command unions; fill
+			// them here, on one core, instead of both cores filling them lazily at
+			// once (the other core could see the filled flag before the boxes).
+			static void prepareParallelReplay()
+			{
+				if (gDrawNodeBBoxCommandScope && state.drawNodeBBox && !gDrawNodeBBoxHoldsCommandUnions)
+					fillDrawNodeCommandUnions();
+			}
+
 			static void fillDrawNodeCommandUnions()
 			{
 				for (int oi = 0; oi < state.drawNodeOrderCount; oi++)
@@ -8239,6 +8248,7 @@ int gLastScrollUiFrame = -1000;
 			// emptied when one opens); the answers match the two walks exactly.
 			struct ReplayChainMemo
 			{
+				unsigned scope;  // the replay scope it was filled in (gReplayScope)
 				int depth;  // zero-initialized (static storage)
 				int id[kScratchDepth];
 				std::uint8_t alpha[kScratchDepth];  // opacity product, root..level, as effectiveAlphaForNode folds it
@@ -8246,13 +8256,24 @@ int gLastScrollUiFrame = -1000;
 				bool clips[kScratchDepth];          // nodeRecordsOverflowClip
 				int clip[kScratchDepth][4];         // its overflowClipBounds
 			};
-			static inline ReplayChainMemo gReplayChain;
+			// One memo per thread: a split replay runs replayNodeCommandRange on both
+			// cores at once, and a shared memo let one core draw a node with the other
+			// core's chain -- its clips and its opacity (the front carousel card's
+			// photo drawn at its veil's alpha 0 over one band). Each scope that opens
+			// bumps gReplayScope, so a core's memo from an earlier scope is dropped.
+			static inline thread_local ReplayChainMemo gReplayChain;
+			static inline unsigned gReplayScope = 0;
 
 			// Brings gReplayChain to `node_id`'s chain. False when the chain is deeper
 			// than the walks allow (they give up there); the caller then uses them.
 			static bool GEA_RENDER_HOT_SRAM resolveReplayChain(int node_id, Node *nodes, int nodeCount)
 			{
 				auto &m = gReplayChain;
+				if (m.scope != gReplayScope)
+				{
+					m.scope = gReplayScope;
+					m.depth = 0;
+				}
 				int below[kScratchDepth];  // node_id and the ancestors not in the memo, leaf first
 				int belowCount = 0;
 				int keep = 0;  // memo levels that stay: the shared ancestor's chain
@@ -8493,7 +8514,7 @@ int gLastScrollUiFrame = -1000;
 					cache.valid = false;
 					gDrawNodeBBoxCommandScope = true;
 					gDrawNodeBBoxHoldsCommandUnions = false;
-					gReplayChain.depth = 0;
+					gReplayScope++;
 				}
 			}
 
@@ -8505,7 +8526,7 @@ int gLastScrollUiFrame = -1000;
 					cache.valid = false;
 					gDrawNodeBBoxCommandScope = false;
 					gDrawNodeBBoxHoldsCommandUnions = false;
-					gReplayChain.depth = 0;
+					gReplayScope++;
 				}
 			}
 
@@ -8917,6 +8938,7 @@ int gLastScrollUiFrame = -1000;
 						replaySimpleClippedDirtyRegion(b->x0, by0, b->x1, by1, b->origin, /*allowSplit=*/false);
 					};
 					GEA_REFRESH_PERF(refreshPerfStatsMutable().treeReplayParallelAttempts++);
+					prepareParallelReplay();
 					if (gea_render_parallel_submit(run, &band, mid + 1, y1))
 					{
 						GEA_REFRESH_PERF(refreshPerfStatsMutable().treeReplayParallelSuccesses++);
@@ -9411,6 +9433,7 @@ int gLastScrollUiFrame = -1000;
 						replayDirectDirtyRegion(b->x0, by0, b->x1, by1, b->origin, /*allowSplit=*/false);
 					};
 					GEA_REFRESH_PERF(refreshPerfStatsMutable().treeReplayParallelAttempts++);
+					prepareParallelReplay();
 					const bool __submitOk = gea_render_parallel_submit(run, &band, mid + 1, y1);
 					if (__submitOk)
 					{
@@ -10093,6 +10116,7 @@ int gLastScrollUiFrame = -1000;
 							replayDirectDirtyRegions(c->regions, c->count, /*allowSplit=*/false);
 						};
 						GEA_REFRESH_PERF(refreshPerfStatsMutable().treeReplayParallelAttempts++);
+						prepareParallelReplay();
 						if (gea_render_parallel_submit(run, &ctx, mid + 1, maxY))
 						{
 							GEA_REFRESH_PERF(refreshPerfStatsMutable().treeReplayParallelSuccesses++);
