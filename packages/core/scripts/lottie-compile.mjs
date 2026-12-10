@@ -237,7 +237,9 @@ function encode(data, recorded) {
         ? [0, op.rule == 'evenodd' ? 1 : 0, 0, r, g, b, a, 0, 0]
         : [1, CAPS[op.cap], JOINS[op.join], r, g, b, a, op.width, op.miter]
       const scale = Math.sqrt(Math.abs(op.matrix[0] * op.matrix[3] - op.matrix[1] * op.matrix[2]))
-      box = union(box, boundsOf(op.path, op.matrix, fill ? 1 : (op.width * scale) / 2 + 1))
+      // Miter joins reach miterLimit × half the width; square caps reach √2 × half the width.
+      const reach = op.join == 'miter' ? Math.max(op.miter, Math.SQRT2) : Math.SQRT2
+      box = union(box, boundsOf(op.path, op.matrix, fill ? 1 : (op.width * scale * reach) / 2 + 1))
       out.push([intern('paths', op.path), intern('paints', paint), intern('matrices', op.matrix), Math.round(op.alpha * 255)])
     }
     const clamp = (v, max) => Math.max(0, Math.min(max, v))
