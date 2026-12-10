@@ -18,15 +18,14 @@ mkdir -p "$BUILD_DIR"
   -I "$ROOT/packages/core" \
   -I "$ROOT/packages/core/include" \
   -I "$ROOT/packages/engine" \
-  -I "$ROOT/packages/engine/vendor/stb" \
   "$ROOT/packages/engine/canvas.cpp" \
   "$ROOT/packages/engine/lottie_raster.cpp" \
   "$ROOT/packages/core/test/test_lottie_raster_main.cpp" \
   "${GEA_HOST_LINK_GC[@]}" ${GEA_HOST_CXXFLAGS[@]+"${GEA_HOST_CXXFLAGS[@]}"} \
   -o "$BUILD_DIR/lottie-raster-test"
 
-"$BUILD_DIR/lottie-raster-test" "$ROOT/packages/core/test/fixtures/lottie" "$BUILD_DIR"
+"$BUILD_DIR/lottie-raster-test" "$ROOT/packages/core/test/fixtures/lottie"
 # One process per fixture, so each starts with empty scratch.
 for name in loader heart check; do
-  "$BUILD_DIR/lottie-raster-test" "$ROOT/packages/core/test/fixtures/lottie" "$BUILD_DIR" "$name"
+  "$BUILD_DIR/lottie-raster-test" "$ROOT/packages/core/test/fixtures/lottie" "$name"
 done
