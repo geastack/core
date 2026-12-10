@@ -2,6 +2,7 @@
 #include "lottie_program.h"
 
 #include <cassert>
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
@@ -46,6 +47,10 @@ int main(int argc, char **argv) {
 	assert(heart.markerCount() == 2);
 	assert(std::string(heart.marker(1).name) == "burst" && heart.marker(1).from == 12 && heart.marker(1).to == 47);
 	assert(heart.resolve(5) == 0);  // idle frames 1-11 repeat frame 0
+
+	std::vector<std::uint8_t> shifted(bytes.size() + 1);
+	std::copy(bytes.begin(), bytes.end(), shifted.begin() + 1);
+	assert(!heart.load(shifted.data() + 1, static_cast<std::uint32_t>(bytes.size())));  // misaligned
 
 	bytes[4] = 9;  // wrong version
 	assert(!heart.load(bytes.data(), static_cast<std::uint32_t>(bytes.size())));

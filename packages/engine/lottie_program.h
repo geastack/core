@@ -64,9 +64,10 @@ public:
 
 	Program() = default;
 
-	// Returns false when the bytes are not a version 1 program.
+	// Returns false when the bytes are not a version 1 program, or not 4-byte
+	// aligned (points and ops are read as floats and u16 in place).
 	bool load(const std::uint8_t *data, std::uint32_t size) {
-		if (!data || size < 48 || u32(data, 0) != kMagic || u16(data, 4) != kVersion || u32(data, 44) != size) return false;
+		if (!data || reinterpret_cast<std::uintptr_t>(data) % 4 != 0 || size < 48 || u32(data, 0) != kMagic || u16(data, 4) != kVersion || u32(data, 44) != size) return false;
 		data_ = data;
 		return true;
 	}

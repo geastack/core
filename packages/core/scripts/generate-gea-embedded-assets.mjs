@@ -308,10 +308,11 @@ if (assets.length === 0) {
     // rejects `weak` on an internal const. `extern "C"` + initializer = a weak
     // definition with external, unmangled (namespace-independent) linkage,
     // which both GCC and Clang accept.
+    // 4-byte aligned: compiled Lottie programs are read as floats in place, and Xtensa faults on unaligned loads.
     if (bundle) {
-      parts.push(`extern "C" { __attribute__((weak)) GEA_FILE_ASSET_BUFFER unsigned char ${sym}[${Math.max(1, buffer.length)}]; }`)
+      parts.push(`extern "C" { __attribute__((weak)) __attribute__((aligned(4))) GEA_FILE_ASSET_BUFFER unsigned char ${sym}[${Math.max(1, buffer.length)}]; }`)
     } else {
-      parts.push(`extern "C" __attribute__((weak)) const unsigned char ${sym}[] = {`)
+      parts.push(`extern "C" __attribute__((weak, aligned(4))) const unsigned char ${sym}[] = {`)
       parts.push(byteArrayBody(buffer))
       parts.push('};')
     }
