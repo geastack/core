@@ -133,8 +133,11 @@ function testErrors() {
 
 function testCache() {
   const cacheDir = path.join(scratch, 'cache')
-  const heart = path.join(appDir, 'animations/heart.json')
-  assert.ok(compileLottieFile(heart, appDir, cacheDir).equals(golden('heart')), 'compile output equals the golden')
+  const heart = fs.realpathSync(path.join(appDir, 'animations/heart.json'))
+  // A root reached through a symlink, like macOS's /tmp.
+  const linkedRoot = path.join(scratch, 'linked-app')
+  fs.symlinkSync(appDir, linkedRoot)
+  assert.ok(compileLottieFile(heart, linkedRoot, cacheDir).equals(golden('heart')), 'compile output equals the golden')
 
   const [entry] = fs.readdirSync(cacheDir)
   fs.writeFileSync(path.join(cacheDir, entry), 'cached')

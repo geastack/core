@@ -38,8 +38,10 @@ const DETAIL_EVENTS = new Set(['marker', 'error'])
 
 // target 'native' writes programs to `assetDir` for the embedded-asset generator
 // (the caller clears it before each build) and lowers `<Lottie>` to `<lottie>`;
-// 'web' emits them as assets and keeps the `<Lottie>` component.
-export function geaLottieVitePlugin({ target = 'web', assetDir } = {}) {
+// 'web' emits them as assets and keeps the `<Lottie>` component. `cacheDir`
+// defaults to Vite's; a native build stages its sources fresh each time, so it
+// passes one that outlives the staged tree.
+export function geaLottieVitePlugin({ target = 'web', assetDir, cacheDir } = {}) {
   let config
 
   return {
@@ -68,7 +70,7 @@ export function geaLottieVitePlugin({ target = 'web', assetDir } = {}) {
 
       const file = id.slice(0, -MODULE_SUFFIX.length)
       this.addWatchFile(file)
-      const program = compileLottieFile(file, config.root, path.join(config.cacheDir, 'gea-lottie'))
+      const program = compileLottieFile(file, config.root, cacheDir ?? path.join(config.cacheDir, 'gea-lottie'))
       const name = `${path.basename(file, '.json')}.bin`
 
       if (target === 'native') {
@@ -101,11 +103,13 @@ export function compileLottieFile(file, root, cacheDir) {
   const cached = path.join(cacheDir, `${key}.bin`)
   if (fs.existsSync(cached)) return fs.readFileSync(cached)
 
-  const label = path.relative(root, file)
+  // `file` is a realpath; a symlinked root (macOS /tmp) would make the label climb out.
+  const realRoot = fs.realpathSync(root)
+  const label = path.relative(realRoot, file)
   const temp = `${cached}.${process.pid}.tmp`
   fs.mkdirSync(cacheDir, { recursive: true })
   try {
-    execFileSync(process.execPath, [COMPILER, label, temp], { cwd: root, stdio: 'pipe' })
+    execFileSync(process.execPath, [COMPILER, label, temp], { cwd: realRoot, stdio: 'pipe' })
   } catch (error) {
     const message = String(error.stderr ?? error.message).trim()
     throw new Error(message.startsWith(label) ? message : `${label}: Lottie compile failed\n${message}`)

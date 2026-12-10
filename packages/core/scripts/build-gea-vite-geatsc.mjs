@@ -638,7 +638,7 @@ export default {
   define: {
 ${defineEntries}
   },
-  plugins: [geaLottieVitePlugin({ target: 'native', assetDir: ${q(lottieDir)} }), geaNativeStylePlugin({ runtimeEntry: ${q(compilerRuntimeEntry)} }), geaPlugin({ ir: { enabled: true, outFile: ${q(geaIrPath)} } }), ...geaModuleGraph],
+  plugins: [geaLottieVitePlugin({ target: 'native', assetDir: ${q(lottieDir)}, cacheDir: ${q(lottieDir + '-cache')} }), geaNativeStylePlugin({ runtimeEntry: ${q(compilerRuntimeEntry)} }), geaPlugin({ ir: { enabled: true, outFile: ${q(geaIrPath)} } }), ...geaModuleGraph],
   resolve: {
     alias: [
 ${appModuleAliases}      ...geaThreeAliases,
@@ -1422,7 +1422,7 @@ export default async function geaAppleNativeViteConfig(env) {
       alias: [...geaAppleNativeAliases, ...appleAliases, ...normalizeAlias(baseResolve.alias)],
     },
     // Lottie first: it reads the JSX before the app's own plugins compile it.
-    plugins: [geaLottieVitePlugin({ target: 'native', assetDir: ${q(lottieDir)} }), ...(resolved.plugins ?? []), ...geaModuleGraph],
+    plugins: [geaLottieVitePlugin({ target: 'native', assetDir: ${q(lottieDir)}, cacheDir: ${q(lottieDir + '-cache')} }), ...(resolved.plugins ?? []), ...geaModuleGraph],
   }
 }
 `
