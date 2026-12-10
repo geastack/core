@@ -4770,7 +4770,13 @@ const geatscHeapMiB = (() => {
   return value
 })()
 const geatscNodeArgs = ['--stack_size=8192', `--max-old-space-size=${geatscHeapMiB}`]
-run('node', [...geatscNodeArgs, ...geatscArgs])
+// Plugins that need compatibility with older build drivers can read the same
+// CLI-generated target config. Keep the path available in the compiler process
+// as well as resolving the target above for the canonical gea.target option.
+const geatscEnv = buildConfigPath
+  ? { ...process.env, GEA_BUILD_CONFIG_JSON: path.resolve(buildConfigPath) }
+  : process.env
+run('node', [...geatscNodeArgs, ...geatscArgs], { env: geatscEnv })
 
 if (nativeModules.size) {
   const nativeSources = []
