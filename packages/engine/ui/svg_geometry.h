@@ -37,6 +37,22 @@
 
 namespace gea::embedded::ui::svg {
 
+#if defined(GEA_SVG_SCRATCH_STATS)
+// Test builds count the bytes each scratch pool holds: [0] external, [1] internal.
+struct ScratchStats {
+	std::size_t bytes = 0, peak = 0;
+};
+inline ScratchStats scratchStats[2];
+inline void countScratch(bool internal, std::size_t bytes, bool add)
+{
+	ScratchStats &s = scratchStats[internal];
+	s.bytes = add ? s.bytes + bytes : s.bytes - bytes;
+	s.peak = std::max(s.peak, s.bytes);
+}
+#else
+inline void countScratch(bool, std::size_t, bool) {}
+#endif
+
 // Scratch the rasterizer touches per pixel lives in internal RAM on ESP32: a
 // PSRAM accumulator costs a cache miss per touch and doubles paint time.
 template <typename T>
@@ -52,7 +68,9 @@ struct InternalAllocator {
 		if (void *p = heap_caps_malloc(n * sizeof(T), MALLOC_CAP_8BIT)) return static_cast<T *>(p);
 		throw std::bad_alloc();
 #else
-		return std::allocator<T>{}.allocate(n);
+		T *p = std::allocator<T>{}.allocate(n);
+		countScratch(true, n * sizeof(T), true);
+		return p;
 #endif
 	}
 	void deallocate(T *p, std::size_t n)
@@ -61,6 +79,7 @@ struct InternalAllocator {
 		(void)n;
 		heap_caps_free(p);
 #else
+		countScratch(true, n * sizeof(T), false);
 		std::allocator<T>{}.deallocate(p, n);
 #endif
 	}
@@ -88,7 +107,9 @@ struct ExternalAllocator {
 		if (void *p = heap_caps_malloc(n * sizeof(T), MALLOC_CAP_8BIT)) return static_cast<T *>(p);
 		throw std::bad_alloc();
 #else
-		return std::allocator<T>{}.allocate(n);
+		T *p = std::allocator<T>{}.allocate(n);
+		countScratch(false, n * sizeof(T), true);
+		return p;
 #endif
 	}
 	void deallocate(T *p, std::size_t n)
@@ -97,6 +118,7 @@ struct ExternalAllocator {
 		(void)n;
 		heap_caps_free(p);
 #else
+		countScratch(false, n * sizeof(T), false);
 		std::allocator<T>{}.deallocate(p, n);
 #endif
 	}
@@ -593,6 +615,15 @@ inline Matrix viewBoxTransform(const float vb[4], float boxW, float boxH, const 
 // ---------------------------------------------------------------------------
 // Path construction and flattening
 
+// How many chords keep the device-space cubic d0..d3 within `tolerance` px.
+inline int cubicSegments(Point d0, Point d1, Point d2, Point d3, float tolerance)
+{
+	const float ddx = std::max(std::fabs(d0.x - 2 * d1.x + d2.x), std::fabs(d1.x - 2 * d2.x + d3.x));
+	const float ddy = std::max(std::fabs(d0.y - 2 * d1.y + d2.y), std::fabs(d1.y - 2 * d2.y + d3.y));
+	const float dd = std::sqrt(ddx * ddx + ddy * ddy);
+	return std::clamp(static_cast<int>(std::ceil(std::sqrt(0.75f * dd / tolerance))), 1, 128);
+}
+
 class PathBuilder {
 public:
 	// Curves flatten in device space: `toDevice` maps user units to pixels and
@@ -620,11 +651,7 @@ public:
 	void cubicTo(Point c1, Point c2, Point p)
 	{
 		if (!open_) moveTo(cur_);
-		const Point d0 = m_.apply(cur_), d1 = m_.apply(c1), d2 = m_.apply(c2), d3 = m_.apply(p);
-		const float ddx = std::max(std::fabs(d0.x - 2 * d1.x + d2.x), std::fabs(d1.x - 2 * d2.x + d3.x));
-		const float ddy = std::max(std::fabs(d0.y - 2 * d1.y + d2.y), std::fabs(d1.y - 2 * d2.y + d3.y));
-		const float dd = std::sqrt(ddx * ddx + ddy * ddy);
-		const int n = std::clamp(static_cast<int>(std::ceil(std::sqrt(0.75f * dd / tol_))), 1, 128);
+		const int n = cubicSegments(m_.apply(cur_), m_.apply(c1), m_.apply(c2), m_.apply(p), tol_);
 		const Point p0 = cur_;
 		for (int i = 1; i <= n; ++i) {
 			const float t = static_cast<float>(i) / n, u = 1 - t;
@@ -1022,14 +1049,25 @@ inline float polygonArea2(const Point *p, std::size_t n)
 }
 }  // namespace detail
 
-template <typename Sink>
-inline void strokeContour(const Contour &in, bool closed, const StrokeStyle &style, Sink &&sink)
+// strokeContour's working buffers. A caller that strokes every frame keeps one,
+// so nothing is allocated once they have grown.
+template <template <typename> class Alloc = InternalAllocator>
+struct StrokeScratch {
+	std::vector<Point, Alloc<Point>> pts, normals, out;
+	std::vector<float, Alloc<float>> lengths;
+};
+
+template <typename Scratch, typename Sink>
+inline void strokeContour(const Point *in, std::size_t count, bool closed, const StrokeStyle &style, Scratch &scratch,
+                          Sink &&sink)
 {
 	const float hw = style.width * 0.5f;
-	if (hw <= 0 || in.empty()) return;
-	ScratchVector<Point> pts;
-	pts.reserve(in.size());
-	for (const Point &p : in) {
+	if (hw <= 0 || count == 0) return;
+	auto &pts = scratch.pts;
+	pts.clear();
+	pts.reserve(count);
+	for (const Point *q = in; q < in + count; ++q) {
+		const Point &p = *q;
 		if (!pts.empty()) {
 			const float dx = p.x - pts.back().x, dy = p.y - pts.back().y;
 			if (dx * dx + dy * dy <= 1e-8f) continue;
@@ -1052,8 +1090,10 @@ inline void strokeContour(const Contour &in, bool closed, const StrokeStyle &sty
 	const std::size_t segments = closed ? n : n - 1;
 	// Each segment's left normal, scaled to the half width: solved once, read
 	// by both sides and by the joins on both its ends.
-	ScratchVector<Point> normals(segments);
-	ScratchVector<float> lengths(segments);
+	auto &normals = scratch.normals;
+	auto &lengths = scratch.lengths;
+	normals.resize(segments);
+	lengths.resize(segments);
 	for (std::size_t i = 0; i < segments; ++i) {
 		const Point &a = pts[i], &b = pts[(i + 1) % n];
 		const float dx = b.x - a.x, dy = b.y - a.y;
@@ -1064,7 +1104,8 @@ inline void strokeContour(const Contour &in, bool closed, const StrokeStyle &sty
 	}
 	const bool roundArcs = style.cap == LineCap::Round || style.join == LineJoin::Round;
 	const float arcStep = roundArcs ? detail::ArcStep(hw).step : 1.5707963f;
-	ScratchVector<Point> out;
+	auto &out = scratch.out;
+	out.clear();
 	out.reserve(segments * 4 + 8);
 	// The joint at vertex p between offsets a (arriving) and b (leaving), on
 	// the side whose offsets these are.
@@ -1180,6 +1221,13 @@ inline void strokeContour(const Contour &in, bool closed, const StrokeStyle &sty
 	sink(out.data() + leftCount, static_cast<int>(out.size() - leftCount), area < 0);
 }
 
+template <typename Sink>
+inline void strokeContour(const Contour &in, bool closed, const StrokeStyle &style, Sink &&sink)
+{
+	StrokeScratch<> scratch;
+	strokeContour(in.data(), in.size(), closed, style, scratch, sink);
+}
+
 // The stroke outline as polygons (each wound the same way).
 inline void strokeContour(const Contour &in, bool closed, const StrokeStyle &style, std::vector<Contour> &out)
 {
@@ -1282,10 +1330,11 @@ struct Edge {
 using EdgeList = std::vector<Edge, ExternalAllocator<Edge>>;
 
 // Collects polygon edges and writes them out sorted by top. Edges are built
-// in internal scratch and ordered by sorting 8-byte keys (top, index), then
-// written out once, in order: sorting the 36-byte edges themselves in place,
-// in PSRAM, cost ~700 cycles per edge on an ESP32-S3.
-class EdgeBuilder {
+// in scratch (internal by default) and ordered by sorting 8-byte keys (top,
+// index), then written out once, in order: sorting the 36-byte edges
+// themselves in place, in PSRAM, cost ~700 cycles per edge on an ESP32-S3.
+template <template <typename> class Alloc = InternalAllocator>
+class BasicEdgeBuilder {
 public:
 	void reserve(std::size_t n)
 	{
@@ -1315,11 +1364,18 @@ public:
 		edges.resize(built_.size());
 		for (std::size_t i = 0; i < keys_.size(); ++i) edges[i] = built_[static_cast<std::uint32_t>(keys_[i])];
 	}
+	// Empties the builder and keeps its buffers for the next shape.
+	void clear()
+	{
+		built_.clear();
+		keys_.clear();
+	}
 
 private:
-	ScratchVector<Edge> built_;
-	ScratchVector<std::uint64_t> keys_;
+	std::vector<Edge, Alloc<Edge>> built_;
+	std::vector<std::uint64_t, Alloc<std::uint64_t>> keys_;
 };
+using EdgeBuilder = BasicEdgeBuilder<>;
 
 inline void buildEdges(const std::vector<Contour> &contours, EdgeList &edges)
 {

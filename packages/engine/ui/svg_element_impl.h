@@ -8,6 +8,7 @@
 
 #include "svg_element.h"
 #include "svg_geometry.h"
+#include "svg_paint.h"
 
 #include "display.h"
 #include "internal.h"
@@ -23,20 +24,6 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
-
-#if __has_include("freertos/FreeRTOS.h")
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#define GEA_SVG_HAS_FREERTOS 1
-#else
-#define GEA_SVG_HAS_FREERTOS 0
-#endif
-#if __has_include("pico.h")
-#include "pico.h"
-#define GEA_SVG_HAS_PICO 1
-#else
-#define GEA_SVG_HAS_PICO 0
-#endif
 
 namespace gea::embedded::ui::svg {
 
@@ -874,17 +861,6 @@ std::uint64_t subtreeSignature(int root)
 	return h;
 }
 
-inline int scratchBank()
-{
-#if GEA_SVG_HAS_FREERTOS
-	return xPortGetCoreID() & 1;
-#elif GEA_SVG_HAS_PICO
-	return get_core_num() & 1;
-#else
-	return 0;
-#endif
-}
-
 // Scratch bank of the svg paint worker (banks 0/1 belong to the two cores'
 // inline paints, which may run at once when the renderer splits a region).
 constexpr int kWorkerBank = 2;
@@ -965,95 +941,6 @@ void paintWorkerWait()
 #define GEA_SVG_PARALLEL_PAINT 0
 #endif
 
-// Blends a shape's coverage straight into the canvas rows. The rasterizer
-// hands over many short runs per row (every anti-aliased edge is one), so each
-// run is blended here, inline, into a row pointer fetched once per row: on an
-// ESP32-S3 one canvas call costs ~250 cycles before it touches a pixel, more
-// than a typical edge run. Rows the canvas cannot expose directly (rotated,
-// packed, global alpha) go through its per-run entry points instead. Dirty
-// marking is one box for the whole shape.
-struct RowSink {
-	using Pixel = gea::framework::graphics::pixel::native_t;
-	gea::framework::graphics::Canvas *canvas;
-	Pixel color;
-	int ox, oy;
-	int rowY = INT_MIN;
-	Pixel *row = nullptr;
-	int cx0 = 0, cx1 = -1;
-	int dx0 = INT_MAX, dy0 = INT_MAX, dx1 = INT_MIN, dy1 = INT_MIN;
-	Pixel lastBg = 0, lastOut = 0;
-	int lastA = -1;
-
-	bool select(int y)
-	{
-		if (y != rowY) {
-			rowY = y;
-			row = canvas->directRow(y, &cx0, &cx1);
-		}
-		return row != nullptr;
-	}
-	void touched(int y, int a, int b)
-	{
-		if (a < dx0) dx0 = a;
-		if (b > dx1) dx1 = b;
-		if (y < dy0) dy0 = y;
-		if (y > dy1) dy1 = y;
-	}
-	Pixel blendOne(Pixel bg, int a)
-	{
-		if (bg != lastBg || a != lastA) {
-			lastBg = bg;
-			lastA = a;
-			lastOut = gea::framework::graphics::pixel::blendNative(color, bg, a);
-		}
-		return lastOut;
-	}
-	void span(int y, int x, int count, std::uint8_t cov)
-	{
-		y += oy;
-		x += ox;
-		if (!select(y)) {
-			canvas->blendCoverageSpan(y, x, count, cov, color, false);
-			touched(y, x, x + count - 1);
-			return;
-		}
-		const int a = std::max(x, cx0), b = std::min(x + count - 1, cx1);
-		if (a > b) return;
-		Pixel *p = row + a;
-		const int n = b - a + 1;
-		if (cov == 255) {
-			std::fill_n(p, n, color);
-		} else {
-			for (int i = 0; i < n; ++i) p[i] = blendOne(p[i], cov);
-		}
-		touched(y, a, b);
-	}
-	void coverage(int y, int x, const std::uint8_t *cov, int count)
-	{
-		y += oy;
-		x += ox;
-		if (!select(y)) {
-			canvas->blendCoverageRow(y, x, count, cov, color, false);
-			touched(y, x, x + count - 1);
-			return;
-		}
-		int a = x, b = x + count - 1;
-		if (a < cx0) a = cx0;
-		if (b > cx1) b = cx1;
-		if (a > b) return;
-		for (int px = a; px <= b; ++px) {
-			const int c = cov[px - x];
-			if (c == 0) continue;
-			row[px] = c == 255 ? color : blendOne(row[px], c);
-		}
-		touched(y, a, b);
-	}
-	void markDirty()
-	{
-		if (dx0 <= dx1 && dy0 <= dy1) canvas->markDirty(dx0, dy0, dx1, dy1);
-	}
-};
-
 GEA_SVG_HOT void paintCoverage(gea::framework::graphics::Canvas *canvas, int bank, bool markDirty, const EdgeList &edges,
                    const Bounds &bounds, bool evenOdd, const ResolvedPaint &paint, int ox, int oy, int cx0, int cy0,
                    int cx1, int cy1)
@@ -1064,12 +951,8 @@ GEA_SVG_HOT void paintCoverage(gea::framework::graphics::Canvas *canvas, int ban
 	const int y0 = std::max(static_cast<int>(std::floor(bounds.y0)) - 1, cy0 - oy);
 	const int x1 = std::min(static_cast<int>(std::ceil(bounds.x1)) + 1, cx1 - ox);
 	const int y1 = std::min(static_cast<int>(std::ceil(bounds.y1)) + 1, cy1 - oy);
-	// One scratch bank per core: a large dirty region replays in two bands on
-	// both cores at once (canvas.cpp's occlusion banks follow the same rule).
-	static Rasterizer rasters[3];
-	static ScratchVector<std::uint8_t> rows[3];
-	Rasterizer &raster = rasters[bank];
-	ScratchVector<std::uint8_t> &row = rows[bank];
+	Rasterizer &raster = rasterBank(bank).raster;
+	ScratchVector<std::uint8_t> &row = rasterBank(bank).row;
 	RowSink sink{canvas, paint.color, ox, oy};
 	if (paint.gradient) {
 		// A 256-step table along the gradient vector: colour and alpha per step.
@@ -1152,10 +1035,7 @@ GEA_SVG_HOT void paintCoverage(gea::framework::graphics::Canvas *canvas, int ban
 		if (markDirty) sink.markDirty();
 		return;
 	}
-	fillCoverage(
-	    raster, row, edges, x0, y0, x1, y1, evenOdd, std::min(1.0f, paint.alpha),
-	    [&](int y, int x, const std::uint8_t *cov, int count) { sink.coverage(y, x, cov, count); },
-	    [&](int y, int x, int count, std::uint8_t cov) { sink.span(y, x, count, cov); });
+	paintSolid(sink, bank, edges, x0, y0, x1, y1, evenOdd, std::min(1.0f, paint.alpha));
 	if (markDirty) sink.markDirty();
 }
 
