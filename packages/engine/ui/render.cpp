@@ -14119,6 +14119,21 @@ int gLastScrollUiFrame = -1000;
 		state.appendOverrideCapacity = kTmpCommands;
 
 		Node *n = &nodes[node];
+		// The alpha in force where the node's range begins: its own open opacity
+		// scope, or an ancestor's (scopes restore absolute values, so the last
+		// SetAlpha before the range is the one in effect). The full record hands
+		// the recorders this alpha; their default of 255 recorded a translucent
+		// border's nested scope at full strength, so a fading node flashed opaque
+		// on every frame that re-recorded it.
+		uint8_t alphaInForce = 255;
+		for (int ci = start - 1; ci >= 0; --ci)
+		{
+			if (state.commands[ci].type == DisplayCommandType::SetAlpha)
+			{
+				alphaInForce = state.commands[ci].alpha.alpha;
+				break;
+			}
+		}
 		// recordNode gates every paint on `overlaps_clip` — a node outside its
 		// ancestors' overflow clips contributes NO commands and keeps an empty range.
 		// This in-place re-record is that same per-node emission, so it owes the same
@@ -14132,9 +14147,9 @@ int gLastScrollUiFrame = -1000;
 				!(n->computedStyle().blink_interval_ms > 0 && !n->computedStyle().blink_visible) &&
 				!isNativeTextInputView(*n))
 		{
-			ViewRenderer::recordBox(*n);
+			ViewRenderer::recordBox(*n, alphaInForce);
 			if (n->type == NodeType::Text)
-				TextRenderer::record(*n);
+				TextRenderer::record(*n, alphaInForce);
 			else if (n->type == NodeType::Image)
 				ImageRenderer::record(*n);
 			else if (n->type == NodeType::Canvas)
@@ -14189,6 +14204,20 @@ int gLastScrollUiFrame = -1000;
 		if (replacedBlit)
 			pruneImageReferences();
 		return true;
+	}
+
+	bool DisplayList::nodeRangeHasAlphaScope(int node)
+	{
+		if (!state.commands || node < 0 || node >= Tree::instance().nodeCount() || !state.hasNodeScratchFor(node))
+			return false;
+		const int start = state.nodeDrawStart[node];
+		const int end = state.nodeDrawEnd[node];
+		if (start < 0 || end <= start)
+			return false;
+		for (int ci = start; ci < end && ci < state.commandCount; ++ci)
+			if (state.commands[ci].type == DisplayCommandType::SetAlpha)
+				return true;
+		return false;
 	}
 
 	bool DisplayList::rerecordNodeCommandsWithExpandedClip(int node, int clipNode, int clipX0, int clipY0, int clipX1, int clipY1)
