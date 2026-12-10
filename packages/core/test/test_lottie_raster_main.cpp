@@ -1,7 +1,10 @@
 // Draws every golden Lottie frame with lottie_raster.cpp and compares it with
-// the lottie-web reference PNG, then checks placement, clip, alpha and dirty marking.
+// the lottie-web reference PNG, then checks placement, clip, alpha, dirty
+// marking and allocation failure. Given a fixture name it instead draws that
+// fixture full screen and prints its scratch memory and time per frame.
 #include "canvas.h"
 #include "lottie_raster.h"
+#include "ui/svg_geometry.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -12,8 +15,23 @@
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <new>
 #include <string>
 #include <vector>
+
+// Every heap allocation is counted, and fails while g_failAllocations is set.
+std::size_t g_allocations = 0;
+bool g_failAllocations = false;
+
+void *operator new(std::size_t size)
+{
+	if (g_failAllocations) throw std::bad_alloc();
+	g_allocations++;
+	if (void *p = std::malloc(size ? size : 1)) return p;
+	throw std::bad_alloc();
+}
+void operator delete(void *p) noexcept { std::free(p); }
+void operator delete(void *p, std::size_t) noexcept { std::free(p); }
 
 using gea::framework::graphics::Canvas;
 using gea::framework::lottie::Program;
@@ -225,6 +243,47 @@ void checkDirty(const Program &program, std::uint16_t frame)
 	if (x0 < ink.x0 - 1 || y0 < ink.y0 - 1 || x1 > ink.x1 + 1 || y1 > ink.y1 + 1) fail("the dirty box covers undrawn pixels");
 }
 
+// With every allocation failing, a draw skips its ops instead of crashing, and
+// the next draw is whole. Runs first, while the scratch is still empty.
+void checkAllocationFailure(const Program &program, std::uint16_t frame)
+{
+	Image failed(program.width(), program.height());
+	Image after(program.width(), program.height());
+	Image clean(program.width(), program.height());
+	g_failAllocations = true;
+	lottie::drawFrame(failed.canvas, program, frame, 0.0f, 0.0f, 1.0f);
+	g_failAllocations = false;
+	lottie::drawFrame(after.canvas, program, frame, 0.0f, 0.0f, 1.0f);
+	lottie::drawFrame(clean.canvas, program, frame, 0.0f, 0.0f, 1.0f);
+	if (inkBox(after).x1 < 0) fail("nothing was drawn after an allocation failure");
+	if (after.pixels != clean.pixels) fail("the draw after an allocation failure differs");
+}
+
+// Every frame at 410x502 (a watch screen), scaled to fit: the scratch it held
+// at its peak, that warm frames allocate nothing, and the time per frame.
+void measureFullScreen(const char *name)
+{
+	Fixture fixture(name);
+	const Program &program = fixture.program;
+	const int w = 410, h = 502;
+	const float scale = std::min(static_cast<float>(w) / program.width(), static_cast<float>(h) / program.height());
+	const float x = (w - program.width() * scale) * 0.5f, y = (h - program.height() * scale) * 0.5f;
+	Image image(w, h);
+	for (std::uint16_t f = 0; f < program.frameCount(); f++) lottie::drawFrame(image.canvas, program, f, x, y, scale);
+
+	const std::size_t warm = g_allocations;
+	const int passes = 20;
+	const auto start = std::chrono::steady_clock::now();
+	for (int pass = 0; pass < passes; pass++)
+		for (std::uint16_t f = 0; f < program.frameCount(); f++) lottie::drawFrame(image.canvas, program, f, x, y, scale);
+	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+	if (g_allocations != warm) fail("a warm frame allocated");
+
+	namespace svg = gea::embedded::ui::svg;
+	std::printf("%s at 410x502 (scale %.2f): %.3f ms/frame, scratch peak %zu B internal, %zu B PSRAM\n", name, scale,
+	            ms / (passes * program.frameCount()), svg::scratchStats[1].peak, svg::scratchStats[0].peak);
+}
+
 void timeHeaviestFrame(const char *name)
 {
 	Fixture fixture(name);
@@ -244,14 +303,20 @@ void timeHeaviestFrame(const char *name)
 
 int main(int argc, char **argv)
 {
-	if (argc < 3) fail("usage: lottie-raster-test <fixtures dir> <output dir>");
+	if (argc < 3) fail("usage: lottie-raster-test <fixtures dir> <output dir> [fixture]");
 	g_fixtures = argv[1];
 	g_out = argv[2];
+	if (argc > 3) {
+		measureFullScreen(argv[3]);
+		return 0;
+	}
+
+	Fixture check("check");
+	checkAllocationFailure(check.program, 30);
 
 	for (const char *name : {"loader", "heart", "check"}) compareGolden(name);
 
 	// Solid shapes only: heart's sub-pixel dots leave ink at scale 2 but not at scale 1.
-	Fixture check("check");
 	checkPlacement(check.program, 30);
 	checkClip(check.program, 30);
 	checkDirty(check.program, 30);

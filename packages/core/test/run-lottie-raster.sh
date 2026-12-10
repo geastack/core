@@ -11,6 +11,7 @@ mkdir -p "$BUILD_DIR"
 # -O2 so the timing it prints is meaningful.
 "$CXX_BIN" -std=c++20 -O2 -Wall \
   -DGEA_EMBEDDED_PIXEL_PANEL_ENDIAN=1 \
+  -DGEA_SVG_SCRATCH_STATS=1 \
   -Wno-deprecated \
   -ffunction-sections \
   -fdata-sections \
@@ -25,3 +26,7 @@ mkdir -p "$BUILD_DIR"
   -o "$BUILD_DIR/lottie-raster-test"
 
 "$BUILD_DIR/lottie-raster-test" "$ROOT/packages/core/test/fixtures/lottie" "$BUILD_DIR"
+# One process per fixture, so each starts with empty scratch.
+for name in loader heart check; do
+  "$BUILD_DIR/lottie-raster-test" "$ROOT/packages/core/test/fixtures/lottie" "$BUILD_DIR" "$name"
+done

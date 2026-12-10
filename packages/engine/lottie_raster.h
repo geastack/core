@@ -1,7 +1,8 @@
 #pragma once
 
 // Draws one frame of a compiled Lottie program onto a Canvas, anti-aliased,
-// using the vendored nanosvg rasterizer. Implemented in lottie_raster.cpp.
+// with the engine's svg rasterizer (ui/svg_geometry.h). Implemented in
+// lottie_raster.cpp.
 
 #include "canvas.h"
 #include "lottie_program.h"
