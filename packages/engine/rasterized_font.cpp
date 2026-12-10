@@ -278,9 +278,11 @@ constexpr int kRuntimeExtraGlyphs = sizeof(kRuntimeExtraCodepoints)/sizeof(int);
 #else
 // The degree sign, and the bullet a password input draws for each hidden
 // character (lv_textarea's LV_TEXTAREA_PWD_BULLET_UNICODE): without it every
-// masked character fell back to nothing. Kept short: each entry costs a Glyph
-// in every one of the 64 cache slots, on boards with no PSRAM too.
-constexpr int kRuntimeExtraCodepoints[] = {0x00b0, 0x2022};
+// masked character fell back to nothing. The horizontal ellipsis is what the
+// block ellipsis of line-clamp and text-overflow draws when the font has it.
+// Kept short: each entry costs a Glyph in every one of the 64 cache slots, on
+// boards with no PSRAM too.
+constexpr int kRuntimeExtraCodepoints[] = {0x00b0, 0x2022, 0x2026};
 constexpr int kRuntimeExtraGlyphs = sizeof(kRuntimeExtraCodepoints) / sizeof(int);
 #endif
 // Room for the glyphs an app declares beyond the fixed set above: the build's
@@ -574,6 +576,25 @@ bool reserveRuntimeAtlasRows(RuntimeRasterizedFontSlot &slot, int requiredHeight
 	return true;
 }
 
+// A runtime glyph's advance before rounding, in sixteenths of a pixel, or -1.
+int runtimeExactAdvance16(const RasterizedFontData *data, int codepoint)
+{
+#if GEA_EMBEDDED_TTF_FREETYPE
+	(void)data;
+	(void)codepoint;
+	return -1;
+#else
+	RuntimeRasterizedFontSlot *slot = runtimeSlotForData(data);
+	if (!slot) return -1;
+	const float scale = stbtt_ScaleForMappingEmToPixels(&slot->fontInfo, static_cast<float>(slot->data.sizePx));
+	if (scale <= 0.0f) return -1;
+	int advanceWidth = 0;
+	int leftSideBearing = 0;
+	stbtt_GetCodepointHMetrics(&slot->fontInfo, codepoint, &advanceWidth, &leftSideBearing);
+	return roundToInt(static_cast<float>(advanceWidth) * scale * 16.0f);
+#endif
+}
+
 void ensureRuntimeGlyphMetrics(const RasterizedFontData *data, int codepoint)
 {
 	int index = -1;
@@ -691,6 +712,11 @@ void ensureRuntimeGlyphCoverage(const RasterizedFontData *data, const Glyph &gly
 	    scale,
 	    slotGlyph.codepoint);
 #endif
+	// Without antialiasing a pixel is covered when most of it is inside the outline.
+	if (generated::runtimeTtfFontAntialiased(slot->familyId)) return;
+	std::uint8_t *pixels = slot->atlas + slotGlyph.sourceY * data->atlasWidth + slotGlyph.sourceX;
+	for (int row = 0; row < slotGlyph.height; row++)
+		for (int x = 0; x < slotGlyph.width; x++) pixels[row * data->atlasWidth + x] = pixels[row * data->atlasWidth + x] >= 128 ? 255 : 0;
 }
 
 const RasterizedFontData *runtimeTtfFontForFamily(int familyId, int sizePx, int weight, int stretch)
@@ -791,6 +817,35 @@ int RasterizedFont::advance(int codepoint, int nextCodepoint) const
 	if (value.advance16 < 0)
 		return value.advance;
 	return (value.advance16 + kerningPairAdjustment16(data_, codepoint, nextCodepoint) + 8) >> 4;
+}
+
+int RasterizedFont::advance16(int codepoint, int nextCodepoint) const
+{
+	if (data_ && data_->packedGlyphs) {
+		const int left = PackedGlyphLookup::find(data_, codepoint);
+		if (left < 0) return (data_->strictGlyphLookup ? 0 : sizePx() / 2) * 16;
+		int advance16 = static_cast<int>(data_->packedGlyphs[left].offsetAdvance >> 20);
+		if (data_->kernValues) {
+			const int right = nextCodepoint > 0 ? PackedGlyphLookup::exact(data_, nextCodepoint) : -1;
+			if (right >= 0)
+				advance16 += data_->kernValues[data_->kernLeftClass[left] * data_->kernRightClasses + data_->kernRightClass[right]] *
+				             (1 << data_->kernShift);
+		} else if (data_->kerningCount > 0) {
+			advance16 += kerningPairAdjustment16(data_, codepoint, nextCodepoint);
+		}
+		return advance16;
+	}
+	Glyph value{};
+	if (!glyph(codepoint, &value))
+		return (data_ && data_->strictGlyphLookup ? 0 : sizePx() / 2) * 16;
+	if (value.advance16 < 0) {
+#if GEA_EMBEDDED_TTF_RUNTIME_FONTS
+		const int exact = runtimeExactAdvance16(data_, value.codepoint);
+		if (exact >= 0) return exact;
+#endif
+		return value.advance * 16;
+	}
+	return value.advance16 + kerningPairAdjustment16(data_, codepoint, nextCodepoint);
 }
 
 std::uint8_t RasterizedFont::coverage(const Glyph &glyph, int row, int col) const
@@ -932,6 +987,12 @@ __attribute__((weak)) const int *runtimeTtfDeclaredCodepoints(int *count)
 {
 	if (count) *count = 0;
 	return nullptr;
+}
+
+__attribute__((weak)) bool runtimeTtfFontAntialiased(int familyId)
+{
+	(void)familyId;
+	return true;
 }
 
 }  // namespace generated

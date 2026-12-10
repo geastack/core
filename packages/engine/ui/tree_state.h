@@ -101,6 +101,27 @@ struct FirstLineBackground {
 	bool lineValid = false;
 };
 
+// ::first-line text styles of a block (0 / false: not set). fontSize is in
+// px, resolved against the block's own font size.
+struct FirstLineText {
+	style_color_t color = 0;
+	std::uint8_t alpha = 0;
+	bool hasColor = false;
+	std::int16_t fontSize = 0;
+	std::int16_t fontWeight = 0;
+	bool any() const { return hasColor || fontSize > 0 || fontWeight > 0; }
+	bool operator==(const FirstLineText &) const = default;
+};
+
+// A text run laid out on its block's first line in that line's styles keeps
+// the styles its cascade gave it here, to put back before the next layout.
+struct FirstLineSaved {
+	bool active = false;
+	style_color_t color = 0;
+	std::uint8_t alpha = 0;
+	std::int32_t fontSize = 0, fontWeight = 0, lineHeight = 0;
+};
+
 struct FirstLineFragment {
 	std::int16_t x = 0;
 	std::int16_t y = 0;
@@ -113,8 +134,39 @@ struct FirstLineFragment {
 struct InlineStaticPosition {
 	std::int16_t x = 0;
 	std::int16_t y = 0;
+	// Block extent of the line box that holds the static position; 0 when the
+	// box is anchored to a line that has not been laid out yet.
+	std::int16_t lineHeight = 0;
+	// The node whose line layout recorded x and y; they are relative to it.
+	std::int16_t flowNode = -1;
 	bool continuationLine = false;
+	// Line content precedes the static position on its line.
+	bool afterContent = false;
+	// The box's right margin edge meets x: an empty line in a right-to-left
+	// block. Laid-out lines keep their items in left-to-right order, so a box
+	// they placed starts at x.
+	bool anchorRight = false;
 	bool valid = false;
+};
+
+// Column boxes of a multicol container (CSS Multi-column). Layout places the
+// content as one column `width` wide; painting slices it into column boxes
+// `height` tall and `gap` apart, `used` of them, first to last. `discard`
+// (continue: discard) drops what overflows the last column box.
+// One fragment of an inline box split by blocks: its border box relative to
+// the element's, and the sides it paints (bits 0-3: top, right, bottom, left).
+struct InlinePart {
+	std::int16_t x = 0, y = 0, width = 0, height = 0;
+	std::uint8_t sides = 0;
+};
+
+struct MulticolLayout {
+	std::int16_t width = 0;
+	std::int16_t gap = 0;
+	std::int16_t height = 0;
+	std::int16_t used = 0;
+	bool valid = false;
+	bool discard = false;
 };
 
 struct NodeCustomProperty {
@@ -250,9 +302,30 @@ struct NodeRareData {
 #if GEA_CSS_FIRST_LINE
 	FirstLineBackground firstLineBackground;
 	FirstLineFragment firstLineFragment;
+	FirstLineText firstLineText;
+	FirstLineSaved firstLineSaved;
 #else
 	inline static constexpr FirstLineBackground firstLineBackground{};
 	inline static constexpr FirstLineFragment firstLineFragment{};
+#endif
+#if GEA_CSS_MULTICOL
+	MulticolLayout multicol;
+#else
+	inline static constexpr MulticolLayout multicol{};
+#endif
+	std::vector<InlinePart> inlineParts;
+	// A wrapped text run whose first line box is deeper than the run's own
+	// line (wrapDrop), or whose last line shares a taller line box with what
+	// follows it (lastLineDrop): its lines after the first, and its last line
+	// besides, sit that much lower than its line advance puts them, and its
+	// box is that much taller.
+	int16_t wrapDrop = 0;
+	int16_t lastLineDrop = 0;
+#if GEA_CSS_TABLES
+	// A table's captions sit above its rows inside its box; its overflow clip
+	// starts below them (CSS 2.2 17.4: the table wrapper box holds the caption,
+	// the table box clips). Border-box height of the captions with margins.
+	int32_t tableCaptionBlock = 0;
 #endif
 
 	void clear()
@@ -280,8 +353,19 @@ struct NodeRareData {
 #if GEA_CSS_FIRST_LINE
 	firstLineBackground = FirstLineBackground{};
 	firstLineFragment = FirstLineFragment{};
+	firstLineText = FirstLineText{};
+	firstLineSaved = FirstLineSaved{};
 #endif
 	inlineStaticPosition = InlineStaticPosition{};
+#if GEA_CSS_MULTICOL
+	multicol = MulticolLayout{};
+#endif
+	inlineParts.clear();
+	wrapDrop = 0;
+	lastLineDrop = 0;
+#if GEA_CSS_TABLES
+	tableCaptionBlock = 0;
+#endif
 	}
 };
 
@@ -403,6 +487,35 @@ struct TreeState {
 	static constexpr bool transformPresent = false;
 	static constexpr bool transformScanValid = true;
 #endif
+	// A position: sticky box was placed by the last absolute-coordinate pass.
+	// Its offset depends on the scroll position, so scroll-only fast paths that
+	// shift content without that pass must re-stick it or stand down.
+#if GEA_CSS_STICKY
+	bool stickyPresent = false;
+	// The sticky boxes those passes placed: the offset each one added and where
+	// it left the box, so the root scroll fast path can re-stick them without
+	// the pass (LayoutEngine::stickyBoxesScrolledBy). More boxes than slots
+	// set stickyOverflow until the next root pass.
+	struct StickyBox {
+		std::int16_t node, dx, dy, x, y;
+	};
+	static constexpr int kMaxStickyBoxes = 32;
+	StickyBox stickyBoxes[kMaxStickyBoxes];
+	std::uint8_t stickyCount = 0;
+	bool stickyOverflow = false;
+#else
+	static constexpr bool stickyPresent = false;
+#endif
+	// direction: rtl was set on some node at some point. direction inherits
+	// lazily (-1 walks to the nearest ancestor that sets it), so every
+	// start/end alignment question walks to the root; while this stays false
+	// the answer is ltr without the walk. Never cleared: it only guards a
+	// fast path.
+	bool rtlSeen = false;
+	// A vertical or sideways writing mode was set on some node. writing-mode
+	// inherits the same way, so while this stays false every box is
+	// horizontal-tb without the walk. Never cleared.
+	bool verticalWritingSeen = false;
 
 	// Focus + caret state for `<input>` elements. -1 means no input is
 	// focused. caretLastFlipMs/caretVisible drive the blink animation —
@@ -426,11 +539,18 @@ struct TreeState {
 	int hoveredNodeId = -1;
 };
 
-TreeState &treeState();
-// The lazily created state behind treeState(); null until the first call.
-// Hot readers that only need it once nodes exist read it directly and skip
-// the out-of-line call.
+// Created by the first treeState() call (tree_state.cpp). treeState() is read
+// per rule and per node in style, layout and paint order; out of line, the call
+// took ~10% of a desktop layout frame's samples (inline: flex-layout-96 -6%), so
+// the pointer is read inline and only the first call leaves the caller.
 extern TreeState *g_treeState;
+TreeState &createTreeState();
+
+inline TreeState &treeState()
+{
+	if (g_treeState) return *g_treeState;
+	return createTreeState();
+}
 
 // The pixel part of a position offset (0 when unset). A <virtual-list> slot's
 // top/bottom are stored wrapped (see encodePositionPx); unwrap them next to the
