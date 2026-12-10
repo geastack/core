@@ -19,13 +19,19 @@
 #include <string>
 #include <vector>
 
-// Every heap allocation is counted, and fails while g_failAllocations is set.
+// Every heap allocation is counted. While g_allowedAllocations is not
+// negative, that many more succeed and the rest fail.
 std::size_t g_allocations = 0;
-bool g_failAllocations = false;
+int g_allowedAllocations = -1;
+bool g_allocationFailed = false;
 
 void *operator new(std::size_t size)
 {
-	if (g_failAllocations) throw std::bad_alloc();
+	if (g_allowedAllocations == 0) {
+		g_allocationFailed = true;
+		throw std::bad_alloc();
+	}
+	if (g_allowedAllocations > 0) g_allowedAllocations--;
 	g_allocations++;
 	if (void *p = std::malloc(size ? size : 1)) return p;
 	throw std::bad_alloc();
@@ -243,20 +249,46 @@ void checkDirty(const Program &program, std::uint16_t frame)
 	if (x0 < ink.x0 - 1 || y0 < ink.y0 - 1 || x1 > ink.x1 + 1 || y1 > ink.y1 + 1) fail("the dirty box covers undrawn pixels");
 }
 
-// With every allocation failing, a draw skips its ops instead of crashing, and
-// the next draw is whole. Runs first, while the scratch is still empty.
+// Each draw lets one more scratch buffer grow and fails the next allocation,
+// walking through every allocation a draw makes. Failed ops are skipped, not
+// fatal, and leave no state behind: the draws after them are whole. Runs
+// first, while the scratch is still empty.
 void checkAllocationFailure(const Program &program, std::uint16_t frame)
 {
-	Image failed(program.width(), program.height());
+	int failures = 0;
+	for (g_allocationFailed = true; g_allocationFailed; failures++) {
+		if (failures > 200) fail("draws keep failing to allocate");
+		Image failed(program.width(), program.height());
+		g_allocationFailed = false;
+		g_allowedAllocations = 1;
+		lottie::drawFrame(failed.canvas, program, frame, 0.0f, 0.0f, 1.0f);
+		g_allowedAllocations = -1;
+	}
 	Image after(program.width(), program.height());
 	Image clean(program.width(), program.height());
-	g_failAllocations = true;
-	lottie::drawFrame(failed.canvas, program, frame, 0.0f, 0.0f, 1.0f);
-	g_failAllocations = false;
 	lottie::drawFrame(after.canvas, program, frame, 0.0f, 0.0f, 1.0f);
 	lottie::drawFrame(clean.canvas, program, frame, 0.0f, 0.0f, 1.0f);
-	if (inkBox(after).x1 < 0) fail("nothing was drawn after an allocation failure");
-	if (after.pixels != clean.pixels) fail("the draw after an allocation failure differs");
+	std::printf("allocation failures survived: %d\n", failures - 1);
+	if (inkBox(after).x1 < 0) fail("nothing was drawn after allocation failures");
+	if (after.pixels != clean.pixels) fail("the draw after allocation failures differs");
+}
+
+// Two bands, as the renderer replays a large dirty region on two cores, add
+// up to the whole frame: the clip reject drops no op either band needs.
+void checkBands(const Program &program, std::uint16_t frame)
+{
+	const int w = program.width(), h = program.height();
+	Image whole(w, h);
+	lottie::drawFrame(whole.canvas, program, frame, 0.0f, 0.0f, 1.0f);
+	Image bands(w, h);
+	for (const int top : {0, h / 2}) {
+		bands.canvas.pushClip(0, top, w, top ? h - top : h / 2);
+		lottie::drawFrame(bands.canvas, program, frame, 0.0f, 0.0f, 1.0f);
+		bands.canvas.popClip();
+	}
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++)
+			if (differs(whole.at(x, y), bands.at(x, y))) fail("two bands differ from the whole frame");
 }
 
 // Every frame at 410x502 (a watch screen), scaled to fit: the scratch it held
@@ -319,10 +351,12 @@ int main(int argc, char **argv)
 	// Solid shapes only: heart's sub-pixel dots leave ink at scale 2 but not at scale 1.
 	checkPlacement(check.program, 30);
 	checkClip(check.program, 30);
+	checkBands(check.program, 20);
 	checkDirty(check.program, 30);
 	// One op, so no overlapping translucent layers bend the ratio.
 	Fixture heart("heart");
 	checkGlobalAlpha(heart.program, 0);
+	checkBands(heart.program, 20);
 
 	for (const char *name : {"loader", "heart", "check"}) timeHeaviestFrame(name);
 	return 0;
