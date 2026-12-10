@@ -1,0 +1,26 @@
+name: Build target metadata
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packages/core/scripts/build-gea-vite-geatsc.mjs'
+      - 'packages/core/scripts/gea-build-target.mjs'
+      - 'packages/core/scripts/tests/gea-build-target.test.mjs'
+      - '.github/workflows/build-target-metadata.yml'
+  pull_request:
+    paths:
+      - 'packages/core/scripts/build-gea-vite-geatsc.mjs'
+      - 'packages/core/scripts/gea-build-target.mjs'
+      - 'packages/core/scripts/tests/gea-build-target.test.mjs'
+      - '.github/workflows/build-target-metadata.yml'
+permissions:
+  contents: read
+jobs:
+  target-metadata:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test packages/core/scripts/tests/gea-build-target.test.mjs
