@@ -35,7 +35,16 @@ GEA_NATIVE_HOST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 case "$(uname -s)" in
   Darwin)
     GEA_HOST_CXXFLAGS=()
-    GEA_HOST_LINK_GC=(-Wl,-dead_strip)
+    # Weak program hooks the runtime references but only an installed-app
+    # loader (or a cycle-deferring host) defines. ELF linkers leave an
+    # undefined weak symbol null; ld64 refuses it in an executable unless it is
+    # named here -- the same exceptions build-macos.sh gives a Mac app.
+    GEA_HOST_LINK_GC=(
+      -Wl,-dead_strip
+      -Wl,-U,_gea_cycle_collection_defer_begin
+      -Wl,-U,_gea_cycle_collection_defer_end
+      -Wl,-U,_gea_program_memory_retiring
+    )
     ;;
   MINGW* | MSYS* | CYGWIN*)
     GEA_HOST_CXXFLAGS=(-fno-ms-compatibility -D_CRT_DECLARE_NONSTDC_NAMES=1 -fverify-intermediate-code -I "$GEA_NATIVE_HOST_DIR/windows-include")
