@@ -4440,7 +4440,6 @@ const appendJsFiles = readAllOptions('--append-js').map((file) => path.resolve(f
 const entry = readOption('--entry') ?? 'index.tsx'
 const entrySymbol = readOption('--entry-symbol')
 const releaseGlobalsSymbol = readOption('--release-globals-symbol')
-const cppBoard = readOption('--cpp-board')
 const cxxStandard = readOption('--cxx-standard')
 const pixelPanelEndian = readOption('--pixel-panel-endian')
 const cppPreludeSymbol = readOption('--cpp-prelude-symbol')
@@ -4451,32 +4450,11 @@ const fontDevicePixelRatios = readAllOptions('--font-device-pixel-ratio')
 const runtimeTtfFonts = hasFlag('--runtime-ttf-fonts')
 const defaultFontFace = readOption('--default-font-face')
 
-// Glyph antialiasing per board. 1-bit B/W e-paper reads best with crisp,
-// non-antialiased glyphs — sample at 1:1 (supersample 1) so every glyph pixel
-// is fully on/off instead of a thresholded AA edge. Grayscale/color panels keep
-// the default 4x supersampled AA coverage. An explicit --font-supersample wins.
-const BOARD_FONT_SUPERSAMPLE = {
-  'esp32-s3-epaper-1.54': 1,
-}
-const fontSupersampleOverride = readOption('--font-supersample')
-const effectiveFontSupersample = fontSupersampleOverride
-  ?? (cppBoard && BOARD_FONT_SUPERSAMPLE[cppBoard] !== undefined ? String(BOARD_FONT_SUPERSAMPLE[cppBoard]) : undefined)
-// Baked glyph atlas depth per board. 8 bits of coverage per pixel is the
-// default. A panel that can only show four gray levels gains nothing from the
-// other six bits, and reading the atlas out of XIP flash costs four times the
-// bandwidth — bake those boards at 2 bits/px instead, quantized offline. An
-// explicit --font-atlas-bits wins.
-const BOARD_FONT_ATLAS_BITS = {
-  'esp32-c3-xteink-x3': 2,
-  // PaperS3 has a 16-level framebuffer, but glyph antialiasing only needs the
-  // four offline-quantized coverage levels. This makes the existing nonlinear
-  // edge treatment (48/128/208 thresholds plus stem/speckle fixups) part of the
-  // baked atlas and avoids carrying 8-bit coverage through XIP at runtime.
-  'esp32-s3-m5stack-papers3': 2,
-}
-const fontAtlasBitsOverride = readOption('--font-atlas-bits')
-const effectiveFontAtlasBits = fontAtlasBitsOverride
-  ?? (cppBoard && BOARD_FONT_ATLAS_BITS[cppBoard] !== undefined ? String(BOARD_FONT_ATLAS_BITS[cppBoard]) : undefined)
+// Glyph antialiasing and baked atlas depth are panel properties: each board's
+// config passes them (1x supersampling for crisp 1-bit e-paper glyphs, a 2-bit
+// atlas for four-level panels). Absent, the bake uses 4x AA and 8-bit coverage.
+const effectiveFontSupersample = readOption('--font-supersample')
+const effectiveFontAtlasBits = readOption('--font-atlas-bits')
 const geaEmbeddedCompat = hasFlag('--gea-embedded-compat') || usesGeaEmbeddedCompat(appDir)
 const appleNative = !hasFlag('--no-apple-native') && (hasFlag('--apple-native') || usesAppleNative(appDir))
 const applePlatform = readOption('--apple-platform') ?? ''
