@@ -145,9 +145,10 @@ inline void growInternalZeroed(V &v, std::size_t need, std::size_t reserve, int 
 	fresh.resize(std::max(need, v.size()), 0);
 	v.swap(fresh);
 #else
-	(void)reserve;
 	(void)retry;
-	if (v.size() < need) v.resize(need, 0);
+	if (v.size() >= need) return;
+	v.reserve(std::max(need, reserve));
+	v.resize(need, 0);
 #endif
 }
 
