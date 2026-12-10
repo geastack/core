@@ -4733,7 +4733,6 @@ for (const plugin of extraGeatscPlugins) {
 if (cssPrelude || cppPreludeSymbol) geatscArgs.push('--plugin-option', `gea.cpp-prelude=${cssPreludePath}`)
 if (cppPreludeSymbol) geatscArgs.push('--plugin-option', `gea.cpp-prelude-symbol=${cppPreludeSymbol}`)
 if (pixelPanelEndian) geatscArgs.push('--plugin-option', `gea.pixel-panel-endian=${pixelPanelEndian}`)
-if (cppBoard) geatscArgs.push('--cpp-board', cppBoard)
 if (cxxStandard) geatscArgs.push('--cxx-standard', cxxStandard)
 if (hasFlag('--allow-any') || compilerSettings.allowAny) geatscArgs.push('--allow-any')
 if (entrySymbol) geatscArgs.push('--entry-symbol', entrySymbol)
@@ -4793,7 +4792,6 @@ if (nativeModules.size) {
       '--entry-symbol', module.symbol, '--isolate-symbols', '--realm-storage',
       '--plugin-option', `gea.microtasks-namespace=gea::framework::app::generated::gea_${module.kind}_${module.id}`,
     ]
-    if (cppBoard) moduleArgs.push('--cpp-board', cppBoard)
     if (cxxStandard) moduleArgs.push('--cxx-standard', cxxStandard)
     run('node', [...geatscNodeArgs, ...moduleArgs])
     const list = fs.readFileSync(path.join(moduleOut, 'geatsc-sources.txt'), 'utf8').split(/\r?\n/).filter(Boolean)
