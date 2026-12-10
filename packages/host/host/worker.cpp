@@ -18,6 +18,8 @@
 #include "freertos/task.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#elif defined(GEA_HOST_COOPERATIVE_THREADS) && GEA_HOST_COOPERATIVE_THREADS
+#include "host/cooperative_threads.h"
 #else
 #include <thread>
 #endif
@@ -25,6 +27,13 @@
 namespace gea::host::workers {
 namespace {
 using Clock = std::chrono::steady_clock;
+#if defined(GEA_HOST_COOPERATIVE_THREADS) && GEA_HOST_COOPERATIVE_THREADS
+using ConditionVariable = gea::host::cooperative::ConditionVariable;
+// A worker's loop and its callbacks: the cooperative stack holds no more.
+constexpr std::size_t workerStackBytes = 16384;
+#else
+using ConditionVariable = std::condition_variable;
+#endif
 constexpr std::size_t maxQueueBytes = 2 * 1024 * 1024;
 constexpr std::size_t maxQueueEntries = 1024;
 thread_local std::shared_ptr<Context> activeContext;
@@ -35,7 +44,7 @@ std::atomic<bool> mainRetired{false};
 std::atomic<const char *> mainStage{"idle"};
 // Dedicated workers started and not yet finished, for retireProgramContexts.
 std::mutex liveMutex;
-std::condition_variable liveExited;
+ConditionVariable liveExited;
 std::vector<std::weak_ptr<Context>> liveWorkers;
 // The creator side of each Worker: its onmessage and onerror are closures over
 // the program's objects, which in turn hold the Worker. The collector cannot
@@ -85,7 +94,7 @@ struct Context::State {
   int core;
   std::string name;
   std::mutex mutex;
-  std::condition_variable wake;
+  ConditionVariable wake;
   std::deque<Task> tasks;
   std::vector<Timer> timers;
   std::vector<std::function<void()>> cleanups;
@@ -94,7 +103,10 @@ struct Context::State {
   std::size_t bytes = 0;
   bool lastWasTimer = false;
   std::atomic<bool> stopping{false};
-  std::atomic<bool> started{false};
+  // Guarded by `mutex`, not atomic: a State lives on the heap, which on some
+  // targets (RP2350 PSRAM) has no exclusive monitor, so an atomic exchange
+  // there never completes. `stopping` is only ever loaded and stored.
+  bool started = false;
   // Its task has returned from loop() (guarded by liveMutex).
   bool exited = false;
 #ifdef ESP_PLATFORM
@@ -287,6 +299,8 @@ void Context::loop(std::function<void()> entry) {
       if (now - turnStart >= std::chrono::milliseconds(4)) {
 #ifdef ESP_PLATFORM
         vTaskDelay(1);
+#elif defined(GEA_HOST_COOPERATIVE_THREADS) && GEA_HOST_COOPERATIVE_THREADS
+        gea::host::cooperative::yield();
 #else
         std::this_thread::yield();
 #endif
@@ -357,7 +371,11 @@ void retireMainContext() {
 }
 
 void Context::start(std::function<void()> entry) {
-  if (state_->main || state_->started.exchange(true)) throw std::runtime_error("Worker already started");
+  {
+    std::lock_guard lock(state_->mutex);
+    if (state_->main || state_->started) throw std::runtime_error("Worker already started");
+    state_->started = true;
+  }
   auto context = shared_from_this();
 #ifdef ESP_PLATFORM
   struct Start {
@@ -429,14 +447,22 @@ void Context::start(std::function<void()> entry) {
     std::erase_if(liveWorkers, [](const auto &worker) { return worker.expired(); });
     liveWorkers.push_back(context);
   }
-  std::thread([context, entry = std::move(entry)]() mutable {
+  auto body = [context, entry = std::move(entry)]() mutable {
     context->loop(std::move(entry));
     {
       std::lock_guard lock(liveMutex);
       context->state_->exited = true;
     }
     liveExited.notify_all();
-  }).detach();
+  };
+#if defined(GEA_HOST_COOPERATIVE_THREADS) && GEA_HOST_COOPERATIVE_THREADS
+  if (!gea::host::cooperative::start(std::move(body), workerStackBytes)) {
+    state_->stopping = true;
+    throw std::runtime_error("Cannot create worker thread");
+  }
+#else
+  std::thread(std::move(body)).detach();
+#endif
 #endif
 }
 
