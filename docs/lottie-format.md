@@ -80,7 +80,7 @@ An op's alpha multiplies the paint colour's alpha. Ops draw in order, source-ove
 
 ## `<lottie>` element attributes
 
-The `Lottie` component (`packages/engine/components/Lottie.tsx`) renders `<lottie>` with these attributes. The native element and the web runtime read exactly these names.
+On native builds the Lottie Vite plugin rewrites `<Lottie>` into `<lottie>` with these attributes (`lottieRef` becomes `ref`, subscriptions become `on<name>` handlers). The web runtime keeps a `Lottie` component and reads the same values from its props.
 
 | Attribute | Values |
 |---|---|
