@@ -12,6 +12,16 @@ namespace gea::host {
 
 namespace detail {
 
+// A typed config record arrives as a native value or as an identity-
+// preserving Ref (geatsc passes object literals of interface type by Ref);
+// read the fields through the record either way. Without this a Ref matched
+// neither arm below and every field read as absent.
+template <typename T>
+decltype(auto) configRecord(const T &value) {
+  if constexpr (requires { value.operator->(); }) return *value;
+  else return (value);
+}
+
 template <typename Config>
 double displayFlushRows(const Config &config) {
   if constexpr (requires { config.rows; }) {
@@ -201,17 +211,19 @@ struct DisplayFacade {
 	  void setAA(double samples) const { gea::framework::display::DisplayBackend::setAA(samples); }
 	  template <typename Config>
 	  void setFlushConfig(const Config &config) const {
+	    const auto &record = detail::configRecord(config);
 	    gea::framework::display::DisplayBackend::setFlushConfig(
-	      detail::displayFlushRows(config),
-	      detail::displayFlushDepth(config));
+	      detail::displayFlushRows(record),
+	      detail::displayFlushDepth(record));
 	  }
 	  template <typename Config>
 	  void setMemoryConfig(const Config &) const {}
 		  // E-paper refresh policy + custom waveform LUTs (no-op on non-e-paper
   // boards). Omitted fields keep their current value; an empty LUT array
   // restores the board's vendor waveform.
-  template <typename Config>
-  void setEpaperRefreshConfig(const Config &config) const {
+  template <typename ConfigArg>
+  void setEpaperRefreshConfig(const ConfigArg &configArg) const {
+    const auto &config = detail::configRecord(configArg);
     double fullEvery = -1.0;
     double hardCap = -1.0;
     double fastWindowMs = -1.0;
