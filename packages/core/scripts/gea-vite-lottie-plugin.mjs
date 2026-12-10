@@ -70,17 +70,11 @@ export function geaLottieVitePlugin({ target = 'web', assetDir, cacheDir } = {})
 
       const file = id.slice(0, -MODULE_SUFFIX.length)
       this.addWatchFile(file)
-      const program = compileLottieFile(file, config.root, cacheDir ?? path.join(config.cacheDir, 'gea-lottie'))
+      const cache = cacheDir ?? path.join(config.cacheDir, 'gea-lottie')
+      if (target === 'native') return `export default ${JSON.stringify(writeNativeProgram(file, config.root, assetDir, cache))}\n`
+
+      const program = compileLottieFile(file, config.root, cache)
       const name = `${path.basename(file, '.json')}.bin`
-
-      if (target === 'native') {
-        const sha = createHash('sha256').update(program).digest('hex')
-        const binFile = path.join(assetDir, name.replace(/\.bin$/, `-${sha.slice(0, 16)}.bin`))
-        fs.mkdirSync(assetDir, { recursive: true })
-        fs.writeFileSync(binFile, program)
-        return `export default ${JSON.stringify(describeStaticAsset(binFile).url)}\n`
-      }
-
       if (config.command === 'serve') {
         return `export default ${JSON.stringify(`data:application/octet-stream;base64,${program.toString('base64')}`)}\n`
       }
@@ -118,14 +112,26 @@ export function compileLottieFile(file, root, cacheDir) {
   return fs.readFileSync(cached)
 }
 
+// Writes the program for a native build into `assetDir` and returns the
+// gea-asset:// URL the embedded-asset generator resolves.
+function writeNativeProgram(file, root, assetDir, cacheDir) {
+  const program = compileLottieFile(file, root, cacheDir)
+  const sha = createHash('sha256').update(program).digest('hex')
+  const binFile = path.join(assetDir, `${path.basename(file, '.json')}-${sha.slice(0, 16)}.bin`)
+  fs.mkdirSync(assetDir, { recursive: true })
+  fs.writeFileSync(binFile, program)
+  return describeStaticAsset(binFile).url
+}
+
 // Rewrites every `<Lottie src>` (Lottie imported from '@geastack/core') to a
 // `?lottie` import. Idempotent, so the staged native sources can be rewritten
 // before Vite and pass through the plugin's own transform unchanged.
 //
 // For target 'native' it also lowers each `<Lottie>` to the `<lottie>` element:
 // the native inliner is file-local, so a `lottieRef` passed through an imported
-// component would never reach the app's field.
-export function rewriteLottieSources(code, filename, { target = 'web' } = {}) {
+// component would never reach the app's field. Given `assetDir`, it also
+// compiles each `?lottie` import and replaces it with the program's URL.
+export function rewriteLottieSources(code, filename, { target = 'web', assetDir, cacheDir } = {}) {
   if (!code.includes('Lottie')) return code
 
   let ast
@@ -172,6 +178,7 @@ export function rewriteLottieSources(code, filename, { target = 'web' } = {}) {
   if (!changed) return code
 
   if (target === 'native') dropUnusedImports(ast, lottieNames)
+  if (target === 'native' && assetDir) inlinePrograms(ast, filename, assetDir, cacheDir)
   return generate(ast, { retainLines: true }, code).code
 }
 
@@ -195,6 +202,20 @@ function rewriteSrc(attribute, elementPath, ast, filename, fail) {
 
   declaration.source = t.stringLiteral(`${source}${QUERY}`)
   return true
+}
+
+// Staged native sources need the URL in place: once the component transform
+// consumes the binding, Vite tree-shakes the `?lottie` module, so its load()
+// never runs and the device compiler finds no module for the import.
+function inlinePrograms(ast, filename, assetDir, cacheDir) {
+  const root = appRoot(filename)
+  ast.program.body = ast.program.body.map((node) => {
+    if (!t.isImportDeclaration(node) || !node.source.value.endsWith(QUERY)) return node
+
+    const file = fs.realpathSync(path.resolve(path.dirname(filename), node.source.value.slice(0, -QUERY.length)))
+    const url = writeNativeProgram(file, root, assetDir, cacheDir)
+    return t.variableDeclaration('const', [t.variableDeclarator(t.identifier(node.specifiers[0].local.name), t.stringLiteral(url))])
+  })
 }
 
 function lowerToElement(elementPath) {

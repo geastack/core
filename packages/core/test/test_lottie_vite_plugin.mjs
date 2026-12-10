@@ -101,6 +101,14 @@ function testNativeLowering() {
   }
 
   assert.match(lower('<Lottie src={h} />', 'export const L = Lottie\n'), /import \{ Lottie, mount \}/, 'a still-used Lottie import stays')
+  // Staged native sources get the program's URL in place of the import, which
+  // Vite would otherwise tree-shake before its load() runs.
+  const assetDir = path.join(scratch, 'staged-lottie')
+  const staged = rewriteLottieSources(APP, appFile, { target: 'native', assetDir, cacheDir: path.join(scratch, 'staged-cache') })
+  assert.match(staged, /const heart = "gea-asset:\/\/sha256\/[0-9a-f]{64}\/heart-[0-9a-f]{16}\.bin"/)
+  assert.doesNotMatch(staged, /\?lottie/)
+  assert.deepEqual(fs.readdirSync(assetDir).map((f) => f.replace(/-[0-9a-f]{16}/, '')), ['check.bin', 'heart.bin'])
+
   const web = rewriteLottieSources(APP, appFile, { target: 'web' })
   assert.match(web, /<Lottie src=\{heart\} loop \/>/, 'the web target keeps <Lottie>')
 }

@@ -286,7 +286,7 @@ function copyCompatSourceTree(srcDir, dstDir, envDefines = {}) {
           nativeModules.set(`${module.kind}:${module.url}`, { ...module, stagedEntry: path.resolve(path.dirname(dst), path.relative(path.dirname(src), module.entry)) })
         }
         let debugMap
-        const preparedSource = inlineJsonImports(rewriteLottieSources(native.code, src, { target: 'native' }), src)
+        const preparedSource = inlineJsonImports(rewriteLottieSources(native.code, src, { target: 'native', assetDir: lottieDir, cacheDir: `${lottieDir}-cache` }), src)
         const transformed = transformGeaEmbeddedCompatSource(preparedSource, src,
           process.env.GEA_NATIVE_DEBUGGER === '1' ? map => { debugMap = map } : undefined)
         fs.writeFileSync(dst, inlineProcessEnv(transformed, envDefines))
