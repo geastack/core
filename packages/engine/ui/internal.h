@@ -381,6 +381,10 @@ void rootScrollImageHoldTick();
 		// Patch a node's opacity-scope alpha in place (partial→partial fade) without a
 		// rebuild. Returns false if the node has no SetAlpha scope in the current list.
 		bool patchNodeAlpha(int node, uint8_t opacity);
+		// The node records its own alpha scopes (a translucent border, a text
+		// alpha) inside its range. Their values are absolute, derived from the
+		// opacity in force when it was recorded, so patchNodeAlpha alone leaves them stale.
+		bool nodeRangeHasAlphaScope(int node);
 		// Bumped by clear(): lets a caller detect that its recorded coverage (e.g. the
 		// root-scroll translate window) was replaced by someone else's record.
 		std::uint32_t recordSerial() const;

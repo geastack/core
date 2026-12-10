@@ -1298,8 +1298,14 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 			                       n->layout.height >= std::max(16, static_cast<int>(style.font_size)) &&
 			                       n->layout.height >= style.line_height;
 			if ((stayLocal || plainText) &&
-			    DisplayList::instance().patchNodeAlpha(node, static_cast<uint8_t>(style.opacity)))
+			    DisplayList::instance().patchNodeAlpha(node, static_cast<uint8_t>(style.opacity))) {
+				// Scopes the node records inside its own range (a translucent
+				// border, a text alpha) hold absolute values from the old opacity:
+				// re-record the node so they follow the new one.
+				if (DisplayList::instance().nodeRangeHasAlphaScope(node))
+					tree.markNodeDisplayCommandsDirty(node);
 				return;
+			}
 			// Crossing the 255 boundary (scope appears/disappears) or a non-leaf:
 			// a leaf toggling strictly 0↔255 re-records locally; otherwise rebuild.
 			const bool toggleOnly = (prevOpacity == 0 || prevOpacity == 255) &&
