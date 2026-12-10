@@ -46,6 +46,8 @@
     "canvas.cpp",
     "components",
     "css",
+    "default_font_data.h",
+    "fonts",
     "image_store.cpp",
     "rasterized_font.cpp",
     "touch_runtime.cpp",

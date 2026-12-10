@@ -38,9 +38,12 @@ bool matchesDrawnPixels(const DisplayCommand &command, const char *label)
 		row.fill(0);
 		TextRenderer::unionCoverageRow(command, y, 0, 64, row.data());
 		for (int x = 0; x < 64; ++x) {
-			const bool maskInk = row[static_cast<std::size_t>(x)] != 0;
-			const bool drawnInk = displayPixelAt(x, y) == ink;
-			if (maskInk != drawnInk) {
+			// Glyph edges are anti-aliased: a partly covered pixel is a blend, and
+			// a faint one can round to the background. So: no ink outside the
+			// mask, and full coverage draws full ink.
+			const std::uint8_t mask = row[static_cast<std::size_t>(x)];
+			const std::uint16_t pixel = displayPixelAt(x, y);
+			if ((mask == 0 && pixel != 0) || (mask == 255 && pixel != ink)) {
 				std::fprintf(stderr, "[text_mask_coverage] %s parity mismatch at (%d,%d): mask=%u pixel=%04x\n",
 				             label, x, y, row[static_cast<std::size_t>(x)], displayPixelAt(x, y));
 				return false;
@@ -144,7 +147,9 @@ int main()
 		row.fill(0);
 		TextRenderer::unionCoverageRow(hardBreak, y, 0, 64, row.data());
 		for (int x = 0; x < 64; ++x) {
-			if ((row[static_cast<std::size_t>(x)] != 0) != (displayPixelAt(x, y) == 0xffff)) {
+			const std::uint8_t mask = row[static_cast<std::size_t>(x)];
+			const std::uint16_t pixel = displayPixelAt(x, y);
+			if ((mask == 0 && pixel != 0) || (mask == 255 && pixel != 0xffff)) {
 				gea::platform::display::Display::popClip();
 				return fail("active clip changed mask/draw parity");
 			}

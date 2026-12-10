@@ -168,6 +168,33 @@ private:
 	const RasterizedFontData *data_ = nullptr;
 };
 
+// The font drawn for text that names no font family (Ioskeley Mono NL
+// SemiCondensed). Layout still measures that text in 8x16 cells: one
+// cell per codepoint, half the font size wide and the font size tall. This
+// class only draws a glyph into such a cell, at the size where its capitals
+// and baseline sit where the 8x16 font put them (rows 2..11, baseline at
+// row 12), so switching fonts moves no text and changes no measured size.
+class DefaultFont {
+public:
+	// 8-bit coverage, `cellWidth` x `cellHeight`, row-major, for `codepoint`
+	// drawn into one cell. Codepoints the font lacks draw as '?', like the
+	// 8x16 font. The rows stay valid while the Cell lives; null means draw
+	// nothing (out of memory).
+	class Cell {
+	public:
+		Cell(int codepoint, int cellWidth, int cellHeight);
+		~Cell();
+		Cell(const Cell &) = delete;
+		Cell &operator=(const Cell &) = delete;
+
+		const std::uint8_t *rows() const { return rows_; }
+
+	private:
+		const std::uint8_t *rows_ = nullptr;
+		int slot_ = -1;
+	};
+};
+
 struct RuntimeFontProvider {
 	int (*lookupFamily)(const char *family);
 	const char *(*familyName)(int familyId);
