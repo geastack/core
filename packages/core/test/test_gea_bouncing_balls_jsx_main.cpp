@@ -713,6 +713,11 @@ bool gea::platform::display::Display::streamRect(int, int, int, int, DisplayStre
 }
 
 namespace gea::host {
+// <lottie> reads its program through the host's asset lookup; this app has none.
+bool programAssetLookup(const char *, const unsigned char **, unsigned long *) {
+  return false;
+}
+
 // Audio facade stubs: domNodeValue() (always compiled) builds an HTMLAudioElement
 // from <audio> nodes, so these must resolve even though this app plays no audio.
 struct HTMLAudioElement::State {

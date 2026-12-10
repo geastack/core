@@ -377,9 +377,12 @@ bool LottieRenderer::tick(int timestampMs)
 {
 	bool changed = false;
 	for (auto &[node, p] : players()) {
-		if (p.state != State::Playing) continue;
-		advance(node, p, timestampMs);
-		changed = redraw(node, p) || changed;
+		if (!p.program.valid()) continue;
+		if (p.state == State::Playing) {
+			advance(node, p, timestampMs);
+			changed = redraw(node, p) || changed;
+		}
+		// Every frame change, seeks included, like lottie-web's enterFrame.
 		if (frameNow(p) != p.shownFrame) {
 			p.shownFrame = frameNow(p);
 			raise(node, "frame");

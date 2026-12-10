@@ -73,6 +73,8 @@ static LottieElement mountLottie(const char *src, std::vector<std::pair<const ch
 	root.style().width(200);
 	root.style().height(200);
 	root.style().setProperty("align-items", "flex-start");
+	// A dirty rect repaints over the old pixels: like any changing content,
+	// the animation needs an opaque backdrop to erase its previous frame.
 	root.style().backgroundColor(gea::framework::graphics::pixel::nativeColor(20, 20, 40));
 	LottieElement node(document.createElement("lottie"));
 	for (const auto &[name, value] : attributes) node.setAttribute(name, value);
@@ -192,6 +194,9 @@ static void testLiveAttributes()
 	assert(node.state() == "completed" && g_lastFrame == 22);
 	node.removeAttribute("segment-to");
 	assert(node.playableFrames() == 36);
+	node.seek(3);  // counts from the segment start, frame 12
+	advance(16);
+	assert(node.state() == "paused" && g_lastFrame == 15);
 	std::puts("live attributes: ok");
 }
 
@@ -216,28 +221,32 @@ static void testErrorAndNoListeners()
 	std::puts("error and no listeners: ok");
 }
 
+static std::vector<gea::framework::graphics::pixel::native_t> snapshot()
+{
+	std::vector<gea::framework::graphics::pixel::native_t> pixels;
+	for (int y = 0; y < 160; y++)
+		for (int x = 0; x < 160; x++) pixels.push_back(displayPixelAt(x, y));
+	return pixels;
+}
+
 static void testDamage()
 {
 	auto node = mountLottie("heart.bin", {});
+	node.seek(13);
+	advance(50);
+	const auto fresh = snapshot();
+	assert(displayNonzeroPixelCount() > 0);
+
+	node = mountLottie("heart.bin", {});
 	node.seek(12);
 	advance(50);
-	const int full = 160 * 160;
 	const int before = flushPixelCount();
 	node.seek(13);
 	advance(20);
 	const int repainted = flushPixelCount() - before;
-	std::printf("frame 12 -> 13 repainted %d px of %d\n", repainted, full);
-	assert(repainted > 0 && repainted < full);
-
-	// The partial repaint matches a full one.
-	std::vector<gea::framework::graphics::pixel::native_t> partial;
-	for (int y = 0; y < 160; y++)
-		for (int x = 0; x < 160; x++) partial.push_back(displayPixelAt(x, y));
-	assert(displayNonzeroPixelCount() > 0);
-	Tree::instance().markDisplayListDirty();
-	refresh();
-	for (int y = 0, i = 0; y < 160; y++)
-		for (int x = 0; x < 160; x++, i++) assert(displayPixelAt(x, y) == partial[i]);
+	std::printf("frame 12 -> 13 repainted %d px of %d\n", repainted, 160 * 160);
+	assert(repainted > 0 && repainted < 160 * 160);
+	assert(snapshot() == fresh);  // the partial repaint leaves nothing of frame 12
 
 	// Frames stored as "same as previous" repaint nothing.
 	node.seek(2);
