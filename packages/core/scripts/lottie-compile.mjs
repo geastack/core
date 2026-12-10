@@ -254,8 +254,10 @@ function encode(data, recorded) {
     return { box: intBox, ops: out }
   })
 
-  for (let f = frames.length - 1; f > 0; f--) {
-    if (JSON.stringify(frames[f].ops) == JSON.stringify(frames[f - 1].ops)) frames[f].same = true
+  // A frame equal to the previous one stores the index of the frame it repeats.
+  for (let f = 1; f < frames.length; f++) {
+    if (JSON.stringify(frames[f].ops) != JSON.stringify(frames[f - 1].ops)) continue
+    frames[f].repeats = frames[f - 1].repeats ?? f - 1
   }
 
   const markers = (data.markers || []).map((m) => ({ name: m.cm, from: Math.round(m.tm), to: Math.round(m.tm + m.dr) }))
@@ -350,9 +352,9 @@ function writeBinary(data, program) {
   for (const m of program.matrices) for (const v of m) w.f32(v)
 
   const framesOffset = writeTable(w, program.frames, (frame) => {
-    if (frame.same) {
+    if (frame.repeats !== undefined) {
       w.u16(SAME)
-      w.u16(0)
+      w.u16(frame.repeats)
       return
     }
     w.u16(frame.ops.length)

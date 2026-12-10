@@ -107,9 +107,8 @@ public:
 
 	// The stored frame that `index` draws; equal results mean nothing to redraw.
 	std::uint16_t resolve(std::uint16_t index) const {
-		const std::uint32_t table = u32(data_, 36);
-		while (index > 0 && u16(data_ + u32(data_, table + index * 4u), 0) == kSame) index--;
-		return index;
+		const std::uint8_t *record = data_ + u32(data_, u32(data_, 36) + index * 4u);
+		return u16(record, 0) == kSame ? u16(record, 2) : index;
 	}
 
 	Marker marker(std::uint16_t index) const {

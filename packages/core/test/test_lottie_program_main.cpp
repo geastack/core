@@ -16,6 +16,17 @@ static std::vector<std::uint8_t> readFile(const std::string &path) {
 	return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
 
+static std::uint32_t u32(const std::vector<std::uint8_t> &b, std::uint32_t at) {
+	return b[at] | (b[at + 1] << 8) | (b[at + 2] << 16) | (static_cast<std::uint32_t>(b[at + 3]) << 24);
+}
+
+// The frame `index` draws, found by walking back over "same" records.
+static std::uint16_t walkBack(const std::vector<std::uint8_t> &b, std::uint16_t index) {
+	const std::uint32_t table = u32(b, 36);
+	while (index > 0 && (u32(b, u32(b, table + index * 4u)) & 0xFFFF) == Program::kSame) index--;
+	return index;
+}
+
 static void check(const std::string &dir, const char *name, int width, int frames) {
 	const std::vector<std::uint8_t> bytes = readFile(dir + "/" + name + ".bin");
 	Program program;
@@ -25,6 +36,7 @@ static void check(const std::string &dir, const char *name, int width, int frame
 	assert(program.fps() == 30.0f);
 
 	for (std::uint16_t f = 0; f < program.frameCount(); f++) {
+		assert(program.resolve(f) == walkBack(bytes, f));
 		const auto frame = program.frame(f);
 		for (std::uint16_t i = 0; i < frame.opCount; i++) {
 			const auto path = program.path(frame.ops[i].path);

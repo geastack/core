@@ -64,7 +64,7 @@ All numbers are little-endian. Every section and every frame record starts on a 
 | Type | Field |
 |---|---|
 | u16 | op count, or `0xFFFF` when the frame is identical to the previous one (no box, no ops follow) |
-| u16 | reserved, 0 |
+| u16 | `0xFFFF` frames: the index of the earlier frame drawn instead, never itself `0xFFFF`. Otherwise 0 |
 | i16[4] | dirty box x0, y0, x1, y1 in composition units, x1/y1 exclusive; all 0 when the frame is empty |
 | op[opCount] | 8 bytes each: u16 path, u16 paint, u16 matrix, u8 alpha (0–255), u8 reserved |
 
