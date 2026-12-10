@@ -1,6 +1,7 @@
 // Test harness for canvas-3d compiled via:
 // gea IR backend -> geatsc -> native retained UI -> display-backed canvas.
 
+#include "ui/signal.h"
 #include <algorithm>
 #include <csignal>
 #include <cstddef>
@@ -546,6 +547,7 @@ int main() {
   reset_display_pixels();
   __gea_top_level();
   gea::framework::app::generated::drainMicrotasks();
+  gea::embedded::ui::flushDeferredSubscribers();
   gea::embedded::ui::Document::instance().refreshMountedIfDirty();
 
   auto &tree = gea::embedded::ui::Tree::instance();
@@ -576,9 +578,11 @@ int main() {
   const auto before_frame = gPanelPixels;
   gea::host::runAnimationFrameCallbacks(16.67);
   gea::framework::app::generated::drainMicrotasks();
+  gea::embedded::ui::flushDeferredSubscribers();
   gea::embedded::ui::Document::instance().refreshMountedIfDirty();
   gea::host::runAnimationFrameCallbacks(33.34);
   gea::framework::app::generated::drainMicrotasks();
+  gea::embedded::ui::flushDeferredSubscribers();
   gea::embedded::ui::Document::instance().refreshMountedIfDirty();
   if (!expect_painted_scene("animated", &before_frame)) return 1;
 

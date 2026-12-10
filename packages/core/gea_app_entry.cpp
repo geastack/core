@@ -17,6 +17,8 @@
 #include "host/worker.h"
 #include "ui/canvas_element.h"
 #include "ui/node_features.h"
+#include "ui/signal.h"
+#include <cstdio>
 #include "ui/style.h"
 #include "ui/tree_internal.h"  // Tree::mount for the post-mount clean repaint in init()
 
@@ -82,6 +84,34 @@ void drainProgramMicrotasks()
 #else
 	using Clock = std::chrono::steady_clock;
 	return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();
+#endif
+}
+
+// View bindings queue on write and run here, once each, against final values
+// (see `flushDeferredSubscribers`). GEA_BINDING_FLUSH_LOG=1 prints the time
+// spent per frame, so a benchmark that times only the writing loop can add back
+// the work this moved out of it.
+#ifndef GEA_BINDING_FLUSH_LOG
+#define GEA_BINDING_FLUSH_LOG 0
+#endif
+
+void flushDeferredBindings(std::uint32_t &ran, std::int64_t &spentUs)
+{
+	const std::int64_t startUs = nowUs();
+	const std::uint32_t count = gea::embedded::ui::flushDeferredSubscribers();
+	if (count == 0) return;
+	ran += count;
+	spentUs += nowUs() - startUs;
+}
+
+void reportDeferredBindings(std::uint32_t ran, std::int64_t spentUs)
+{
+#if GEA_BINDING_FLUSH_LOG
+	if (ran == 0) return;
+	std::printf("bindflush runs=%u us=%lld\n", static_cast<unsigned>(ran), static_cast<long long>(spentUs));
+#else
+	(void)ran;
+	(void)spentUs;
 #endif
 }
 
@@ -357,6 +387,12 @@ void Application::frame(int timestampMs)
 	applicationFramePhaseSet(ApplicationFramePhase::AnimationFrameCallbacks);
 	gea::host::runAnimationFrameCallbacks(timestampMs);
 	drainProgramMicrotasks();
+	{
+		std::uint32_t ran = 0;
+		std::int64_t spentUs = 0;
+		flushDeferredBindings(ran, spentUs);
+		reportDeferredBindings(ran, spentUs);
+	}
 	applicationFramePhaseSet(ApplicationFramePhase::Idle);
 #else
 #if GEA_FRAME_PERF_LOG
@@ -373,6 +409,11 @@ void Application::frame(int timestampMs)
 	// task, freezing the UI for seconds. endStyleMountBatch() does one coalesced
 	// pass before layout/render; it is cheap when no class change was deferred.
 	gea::embedded::ui::beginStyleMountBatch();
+
+	// Writes made between frames (input handlers, timers) apply first.
+	std::uint32_t deferredRan = 0;
+	std::int64_t deferredUs = 0;
+	flushDeferredBindings(deferredRan, deferredUs);
 
 	int64_t startUs = phaseClockUs();
 	applicationFramePhaseSet(ApplicationFramePhase::DrainMicrotasks);
@@ -421,6 +462,9 @@ void Application::frame(int timestampMs)
 	// and render below see final styles. Measured as its own phase: a city/theme
 	// class change near the root cascades a full-subtree recompute here, and it was
 	// previously invisible (folded into `app=` but in no phase counter).
+	flushDeferredBindings(deferredRan, deferredUs);
+	reportDeferredBindings(deferredRan, deferredUs);
+
 	startUs = phaseClockUs();
 	applicationFramePhaseSet(ApplicationFramePhase::StyleRecompute);
 	gea::embedded::ui::endStyleMountBatch();
