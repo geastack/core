@@ -1,0 +1,262 @@
+// The <lottie> element against the committed golden programs: playback
+// (loop, segments, queue, seek), its events, and the damage a frame change
+// repaints.
+#include "display.h"
+#include "native_test_harness.h"
+#include "ui/document.h"
+#include "ui/internal.h"
+#include "ui/lottie_element.h"
+#include "ui/tree_internal.h"
+
+#include <cassert>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace gea::framework::app::generated
+{
+void drainMicrotasks() {}
+} // namespace gea::framework::app::generated
+
+namespace gea::framework::graphics::generated
+{
+void __attribute__((weak)) ensureLinked() {}
+} // namespace gea::framework::graphics::generated
+
+using namespace gea::embedded::test;
+using namespace gea::embedded::ui;
+
+static std::string g_fixtures;
+static std::map<std::string, std::vector<unsigned char>> g_assets;
+
+extern "C" bool gea_embedded_asset_lookup(const char *path, const unsigned char **data, unsigned long *length)
+{
+	auto found = g_assets.find(path);
+	if (found == g_assets.end()) {
+		std::ifstream in(g_fixtures + "/" + path, std::ios::binary);
+		if (!in) return false;
+		found = g_assets.emplace(path, std::vector<unsigned char>{std::istreambuf_iterator<char>(in), {}}).first;
+	}
+	*data = found->second.data();
+	*length = found->second.size();
+	return true;
+}
+
+struct Segment {
+	double from, to;
+};
+struct Options {
+	std::optional<bool> queue;
+};
+
+static std::map<std::string, int> g_events;
+static double g_lastFrame = -1;
+static std::vector<std::string> g_markers;
+static int g_now = 0;
+
+static LottieElement mountLottie(const char *src, std::vector<std::pair<const char *, const char *>> attributes)
+{
+	resetNativeHost();
+	setNativeDisplaySize(200, 200);
+	setViewportMetrics(200, 200, 1);
+	g_events.clear();
+	g_lastFrame = -1;
+	g_markers.clear();
+	g_now = 0;
+	auto &document = Document::instance();
+	auto root = document.createView();
+	root.style().width(200);
+	root.style().height(200);
+	root.style().setProperty("align-items", "flex-start");
+	root.style().backgroundColor(gea::framework::graphics::pixel::nativeColor(20, 20, 40));
+	LottieElement node(document.createElement("lottie"));
+	for (const auto &[name, value] : attributes) node.setAttribute(name, value);
+	node.setAttribute("src", src);
+	for (const char *type : {"ready", "error", "complete", "loopcompleted", "frame", "play", "pause", "stop", "marker"}) {
+		node.addEventListener(type, [type](gea::framework::events::PointerEvent &event) {
+			g_events[type]++;
+			if (std::string(type) == "frame") g_lastFrame = event.currentFrame;
+			if (std::string(type) == "marker") g_markers.push_back(event.detail);
+		});
+	}
+	root.appendChild(node);
+	document.mount(root, 200, 200);
+	pumpFrame(g_now);
+	return node;
+}
+
+static void advance(int ms)
+{
+	for (int end = g_now + ms; g_now < end;) {
+		g_now = std::min(end, g_now + 16);
+		pumpFrame(g_now);
+	}
+}
+
+static void testAutoplayCompletes()
+{
+	auto node = mountLottie("heart.bin", {{"autoplay", "true"}});
+	const Node &n = Tree::instance().node(node.id());
+	assert(n.layout.width == 160 && n.layout.height == 160);  // the program's own size
+	assert(g_events["ready"] == 1 && g_events["play"] == 1);
+	assert(node.state() == "playing");
+	assert(node.playableFrames() == 48);
+	advance(1000);
+	assert(node.state() == "playing" && g_events["complete"] == 0);
+	advance(1000);  // 48 frames at 30 fps take 1.6 s
+	assert(node.state() == "completed");
+	assert(g_events["complete"] == 1 && g_events["loopcompleted"] == 0);
+	assert(g_lastFrame == 47);
+	advance(500);
+	assert(g_events["complete"] == 1);
+	std::puts("autoplay completes: ok");
+}
+
+static void testLoopCount()
+{
+	auto node = mountLottie("loader.bin", {{"autoplay", "true"}, {"loop", "2"}});
+	advance(5000);  // two repeats after the first play: 3 x 2 s
+	assert(node.state() == "playing");
+	advance(1200);
+	assert(node.state() == "completed");
+	assert(g_events["loopcompleted"] == 2 && g_events["complete"] == 1);
+
+	node = mountLottie("loader.bin", {{"autoplay", "true"}, {"loop", "true"}});
+	advance(7000);
+	assert(node.state() == "playing" && g_events["loopcompleted"] == 3 && g_events["complete"] == 0);
+	std::puts("loop count: ok");
+}
+
+static void testSegmentsAndQueue()
+{
+	auto node = mountLottie("heart.bin", {});
+	assert(node.state() == "stopped" && g_events["play"] == 0);
+	node.playSegments(Segment{12, 47});
+	assert(node.state() == "playing" && node.playableFrames() == 35);  // the end is exclusive
+	advance(1000);
+	const Options queue{true};
+	node.playSegments(Segment{0, 11}, &queue);
+	advance(300);  // frames 12-46 end at 1.17 s, then 0-10 play
+	assert(node.state() == "playing" && g_events["complete"] == 0);
+	advance(400);
+	assert(node.state() == "completed" && g_events["complete"] == 1);
+	assert(g_lastFrame == 10);
+	assert(g_markers.size() == 2 && g_markers[0] == "burst");  // entering 12, then the marker range at 0
+
+	// Not playing: a queued segment starts at once.
+	node.playSegments(std::vector<Segment>{{20, 30}}, &queue);
+	assert(node.state() == "playing" && node.playableFrames() == 10);
+	std::puts("segments and queue: ok");
+}
+
+static void testSeekAndControls()
+{
+	auto node = mountLottie("heart.bin", {{"autoplay", "true"}, {"loop", "true"}});
+	advance(200);
+	node.seek(30);
+	assert(node.state() == "paused");
+	advance(16);  // events reach listeners on the next frame
+	assert(g_events["pause"] == 1);
+	node.seek("burst");
+	node.play();
+	advance(100);
+	assert(node.state() == "playing" && g_lastFrame >= 12 && g_lastFrame <= 16);
+	node.pause();
+	node.setDirection("reverse");
+	node.stop();  // back to the start of the segment in play direction: frame 47
+	advance(16);
+	assert(node.state() == "stopped" && g_events["stop"] == 1);
+	node.setSpeed(2);
+	node.setLoop(false);
+	node.play();
+	advance(900);  // 48 frames at 60 fps, backwards
+	assert(node.state() == "completed" && g_lastFrame == 0);
+	std::puts("seek and controls: ok");
+}
+
+static void testLiveAttributes()
+{
+	auto node = mountLottie("heart.bin", {{"segment-from", "12"}, {"segment-to", "23"}});
+	assert(node.playableFrames() == 11);
+	node.setAttribute("autoplay", "true");
+	assert(node.state() == "playing");
+	node.setAttribute("speed", "0.5");
+	advance(700);  // 11 frames at 15 fps take 0.73 s
+	assert(node.state() == "playing");
+	advance(300);
+	assert(node.state() == "completed" && g_lastFrame == 22);
+	node.removeAttribute("segment-to");
+	assert(node.playableFrames() == 36);
+	std::puts("live attributes: ok");
+}
+
+static void testErrorAndNoListeners()
+{
+	auto node = mountLottie("missing.bin", {{"autoplay", "true"}});
+	assert(node.state() == "error" && g_events["error"] == 1 && g_events["ready"] == 0);
+	node.play();  // nothing to play
+	advance(100);
+
+	// Events with no listener attached are dropped quietly.
+	resetNativeHost();
+	auto &document = Document::instance();
+	auto root = document.createView();
+	LottieElement quiet(document.createElement("lottie"));
+	quiet.setAttribute("autoplay", "");
+	quiet.setAttribute("src", "check.bin");
+	root.appendChild(quiet);
+	document.mount(root, 200, 200);
+	for (int t = 0; t < 2000; t += 16) pumpFrame(t);
+	assert(quiet.state() == "completed");
+	std::puts("error and no listeners: ok");
+}
+
+static void testDamage()
+{
+	auto node = mountLottie("heart.bin", {});
+	node.seek(12);
+	advance(50);
+	const int full = 160 * 160;
+	const int before = flushPixelCount();
+	node.seek(13);
+	advance(20);
+	const int repainted = flushPixelCount() - before;
+	std::printf("frame 12 -> 13 repainted %d px of %d\n", repainted, full);
+	assert(repainted > 0 && repainted < full);
+
+	// The partial repaint matches a full one.
+	std::vector<gea::framework::graphics::pixel::native_t> partial;
+	for (int y = 0; y < 160; y++)
+		for (int x = 0; x < 160; x++) partial.push_back(displayPixelAt(x, y));
+	assert(displayNonzeroPixelCount() > 0);
+	Tree::instance().markDisplayListDirty();
+	refresh();
+	for (int y = 0, i = 0; y < 160; y++)
+		for (int x = 0; x < 160; x++, i++) assert(displayPixelAt(x, y) == partial[i]);
+
+	// Frames stored as "same as previous" repaint nothing.
+	node.seek(2);
+	advance(20);
+	const int idle = flushPixelCount();
+	node.seek(5);
+	advance(20);
+	assert(flushPixelCount() == idle);
+	std::puts("damage: ok");
+}
+
+int main(int argc, char **argv)
+{
+	g_fixtures = argc > 1 ? argv[1] : "fixtures/lottie";
+	testAutoplayCompletes();
+	testLoopCount();
+	testSegmentsAndQueue();
+	testSeekAndControls();
+	testLiveAttributes();
+	testErrorAndNoListeners();
+	testDamage();
+	return 0;
+}

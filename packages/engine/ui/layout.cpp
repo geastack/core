@@ -2442,6 +2442,11 @@ public:
 			return;
 		}
 
+		if (node_.type == NodeType::Lottie) {
+			LottieRenderer::layout(id_);
+			return;
+		}
+
 		if (node_.type == NodeType::View && std::strcmp(tagFromId(node_.tag_id), "input") == 0) {
 			InputRenderer::layout(id_, availWidth_);
 			return;

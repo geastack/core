@@ -102,6 +102,7 @@ gea_native_sources() {
     "$engine_root/ui/input_render.cpp"
     "$engine_root/ui/layout.cpp"
     "$engine_root/ui/layout_snapshot.cpp"
+    "$engine_root/ui/lottie_element.cpp"
     "$engine_root/ui/node.cpp"
     "$engine_root/ui/selector.cpp"
     "$engine_root/ui/node_lifecycle.cpp"

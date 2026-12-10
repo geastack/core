@@ -42,6 +42,7 @@ public:
 	int createImage();
 	int createCanvas();
 	int createCamera();
+	int createLottie();
 	int createAudio();
 	int createVirtualList();
 	// Deep/shallow duplicate of a node subtree (DOM cloneNode semantics: copies

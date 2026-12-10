@@ -366,6 +366,8 @@ int gLastScrollUiFrame = -1000;
 					return "ReplayCanvasBatch";
 				case DisplayCommandType::DrawSvg:
 					return "DrawSvg";
+				case DisplayCommandType::DrawLottie:
+					return "DrawLottie";
 				case DisplayCommandType::BeginFilterBlur:
 					return "BeginFilterBlur";
 				case DisplayCommandType::ApplyFilterBlur:
@@ -5565,6 +5567,10 @@ int gLastScrollUiFrame = -1000;
 					c->svg.x += dx;
 					c->svg.y += dy;
 					break;
+				case DisplayCommandType::DrawLottie:
+					c->lottie.x += dx;
+					c->lottie.y += dy;
+					break;
 				case DisplayCommandType::BlitImageProjected:
 					c->projectedBlit.x += dx;
 					c->projectedBlit.y += dy;
@@ -6987,6 +6993,9 @@ int gLastScrollUiFrame = -1000;
 					svg::paint(c);
 #endif
 					break;
+				case DisplayCommandType::DrawLottie:
+					LottieRenderer::paint(c);
+					break;
 				case DisplayCommandType::BlitImageProjected:
 					drawProjectedImage(c);
 					break;
@@ -7083,6 +7092,7 @@ int gLastScrollUiFrame = -1000;
 				case DisplayCommandType::BlitImage:
 				case DisplayCommandType::ReplayCanvasBatch:
 				case DisplayCommandType::DrawSvg:
+				case DisplayCommandType::DrawLottie:
 				case DisplayCommandType::BlitImageProjected:
 				case DisplayCommandType::BlitImageScaled:
 					GEA_REFRESH_PERF(__perf.treeReplayImageUs += __replayDt);
@@ -7385,6 +7395,10 @@ int gLastScrollUiFrame = -1000;
 				else if (paintsOwnBox && n->type == NodeType::Camera)
 				{
 					CameraRenderer::record(*n);
+				}
+				else if (paintsOwnBox && n->type == NodeType::Lottie)
+				{
+					LottieRenderer::record(*n);
 				}
 				else if (paintsOwnBox && n->type == NodeType::View)
 				{
@@ -12882,6 +12896,7 @@ int gLastScrollUiFrame = -1000;
 			case DisplayCommandType::BlitImage:
 			case DisplayCommandType::ReplayCanvasBatch:
 			case DisplayCommandType::DrawSvg:
+			case DisplayCommandType::DrawLottie:
 			case DisplayCommandType::BlitImageProjected:
 			case DisplayCommandType::BlitImageScaled:
 			case DisplayCommandType::FillTransformedLinearGradient:
@@ -14141,6 +14156,8 @@ int gLastScrollUiFrame = -1000;
 				CanvasRenderer::record(*n);
 			else if (n->type == NodeType::Camera)
 				CameraRenderer::record(*n);
+			else if (n->type == NodeType::Lottie)
+				LottieRenderer::record(*n);
 #if GEA_UI_SVG
 			else if (svg::isRoot(*n))
 				svg::record(*n);

@@ -76,7 +76,9 @@ void rootScrollImageHoldTick();
 		FillTransformedLinearGradient,
 		FillTransformedRoundedRect,
 		// Inline <svg>: rasterizes the svg node's cached scene (svg_element.h).
-		DrawSvg
+		DrawSvg,
+		// <lottie>: draws the node's current animation frame (lottie_element.cpp).
+		DrawLottie
 	};
 
 	struct DisplayCommand
@@ -115,6 +117,7 @@ void rootScrollImageHoldTick();
 			} fill;
 			struct { int16_t nodeId, x, y, width, height; std::uint32_t identity; } canvasBatch;
 			struct { int16_t nodeId, x, y, w, h; } svg;
+			struct { int16_t nodeId, x, y, w, h; } lottie;
 			struct
 			{
 				int16_t cx, cy, r;
@@ -682,6 +685,26 @@ void rootScrollImageHoldTick();
 	public:
 		static void record(const Node &node);
 		static void positionNativeOverlay(const Node &node, CameraSurfaceProvider *provider);
+	};
+
+	// Plays a <lottie> leaf: loads its compiled program from `src`, advances it
+	// each frame and draws the current frame scaled to fit the node's box.
+	// Implemented in lottie_element.cpp.
+	class LottieRenderer
+	{
+	public:
+		static void configureAttribute(int node, const char *name, const char *value);
+		static void layout(int node);
+		static void record(const Node &node);
+		static void paint(const DisplayCommand &command);
+		// Advances every playing animation and dispatches the events it raised;
+		// true when a node needs repainting.
+		static bool tick(int timestampMs);
+		// The node-local pixels (inclusive) the last frame change touched:
+		// the previous frame's box joined with the current one. Consumed.
+		static bool damage(int node, int &x0, int &y0, int &x1, int &y1);
+		static void releaseNode(int node);
+		static void clearAll();
 	};
 
 	// A <virtual-list> windows a small pool of real child slot nodes over a

@@ -83,7 +83,7 @@ export function cxxSources(env = process.env) {
       'node', 'view_element', 'text_element', 'image_element', 'style', 'css_atom',
       'document', 'selector', 'core', 'tree_nodes', 'tree_style', 'tree_scroll_mirror', 'tree_render',
       'view', 'text', 'image_node', 'layout', 'render', 'input', 'input_render',
-      'virtual_keyboard', 'canvas_element', 'canvas_store', 'tree_events'
+      'virtual_keyboard', 'canvas_element', 'canvas_store', 'tree_events', 'lottie_element'
     ]),
     ...cpp(engine, ['canvas', 'image_store', 'bitmap_font', 'rasterized_font', 'touch_runtime', 'lottie_raster']),
     // @geastack/elements — optional rich elements (engine still dispatches via NodeType until the behavior-table lands)
