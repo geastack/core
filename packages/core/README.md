@@ -26,7 +26,7 @@ C++ to the target.
 
 The build driver forwards the CLI-selected target to compiler plugins as the
 `gea.target` plugin option (for example, `windows`, `macos`, `ios`, `linux`,
-or `web`). It comes from the resolved build configuration, not
+or `esp32`). It comes from the resolved build configuration, not
 `process.platform`, so cross-compilation reports the destination target.
 Apple target scripts also provide their concrete platform; a disagreement
 between the two sources is a build error. Builds without an explicit target
