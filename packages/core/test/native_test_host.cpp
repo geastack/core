@@ -23,6 +23,7 @@ class gea_cpp_value;
 #pragma pop_macro("GEA_CPP_VALUE_AVAILABLE")
 #include "host/timers.h"
 #include "memory.h"
+#include "ui/signal.h"
 #include "power.h"
 #include "services/frame_scheduler.h"
 #include "services/storage_service.h"
@@ -256,6 +257,9 @@ void setNativeDisplaySize(int width, int height)
 void refresh()
 {
 	gea::framework::app::generated::drainMicrotasks();
+	// Bound nodes apply at the frame flush (`ui/signal.h`), not on the write: a
+	// test that writes state and asserts the node's text settles them here.
+	gea::embedded::ui::flushDeferredSubscribers();
 	gea::embedded::ui::Document::instance().refreshMountedIfDirty();
 }
 
@@ -277,6 +281,7 @@ void pumpFrame(double timestampMs)
 	gea::host::rtc::runCallbacks();
 	gea::host::http::runRequests();
 	gea::css::AnimationEngine::instance().tick(static_cast<std::uint32_t>(gNowMs));
+	gea::embedded::ui::flushDeferredSubscribers();
 	gea::embedded::ui::Document::instance().frame(static_cast<int>(timestampMs));
 	gea::embedded::ui::Document::instance().refreshMountedIfDirty();
 }
@@ -701,8 +706,11 @@ void Application::frame(int timestampMs)
 	gea::host::websocket::runCallbacks();
 	gea::host::rtc::runCallbacks();
 	gea::host::http::runRequests();
+	// Production's Application::frame (gea_app_entry.cpp) applies bound nodes here.
+	gea::embedded::ui::flushDeferredSubscribers();
 	gea::embedded::ui::Document::instance().frame(timestampMs);
 	generated::drainMicrotasks();
+	gea::embedded::ui::flushDeferredSubscribers();
 	gea::embedded::ui::Document::instance().refreshMountedIfDirty();
 }
 }  // namespace gea::framework::app

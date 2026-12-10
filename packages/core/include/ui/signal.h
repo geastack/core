@@ -142,7 +142,77 @@ private:
   mutable std::vector<Subscriber> entries_;
 };
 
+// Subscribers that asked to run once per frame rather than once per write.
+//
+// A view binding only re-reads its cell and writes a node, so running it on
+// every write of a field written N times in one handler does the node write N
+// times and keeps only the last. A deferred subscriber is queued on its first
+// notification and runs once, at the frame's flush, against the final value.
+//
+// `inline` gives the queue one instance across every translation unit -- the
+// program's generated units and the engine's frame loop share it.
+//
+// The compiler's runtime defers its view bindings when this is defined
+// (gea_runtime.h's GEA_DEFERRED_VIEW_BINDINGS), so every frame loop that
+// renders a program must call flushDeferredSubscribers() before the style pass,
+// or bound nodes stop updating. Application::frame does; a target with its own
+// loop does it too.
+#define GEA_UI_DEFERRED_SUBSCRIBERS 1
+struct DeferredRun {
+  Subscriber::Invoke invoke;
+  void *context;
+};
+
+inline std::vector<DeferredRun> &deferredRuns() {
+  static std::vector<DeferredRun> runs;
+  return runs;
+}
+
+struct DeferredFlushStats {
+  std::uint32_t runs = 0;
+  std::uint32_t flushes = 0;
+};
+
+inline DeferredFlushStats &deferredFlushStats() {
+  static DeferredFlushStats stats;
+  return stats;
+}
+
+inline void deferRun(Subscriber::Invoke invoke, void *context) { deferredRuns().push_back(DeferredRun{invoke, context}); }
+
+// A context released while still queued: its slot is blanked, not erased, so a
+// flush walking the queue keeps its indices.
+inline void cancelDeferred(void *context) {
+  for (DeferredRun &run : deferredRuns())
+    if (run.context == context) run.invoke = nullptr;
+}
+
 }  // namespace detail
+
+/**
+ * Run every deferred subscriber queued since the last flush.
+ *
+ * A run may write another cell and queue more; those run in the same flush, so
+ * the frame renders a settled tree. The queue is swapped out before running so
+ * a run that queues does not reallocate the vector being walked.
+ */
+inline std::uint32_t flushDeferredSubscribers() {
+  auto &queue = detail::deferredRuns();
+  if (queue.empty()) return 0;
+  std::uint32_t ran = 0;
+  std::vector<detail::DeferredRun> batch;
+  for (int round = 0; round < 64 && !queue.empty(); ++round) {
+    batch.swap(queue);
+    for (const detail::DeferredRun &run : batch)
+      if (run.invoke) run.invoke(run.context);
+    ran += static_cast<std::uint32_t>(batch.size());
+    batch.clear();
+  }
+  auto &stats = detail::deferredFlushStats();
+  stats.runs += ran;
+  ++stats.flushes;
+  return ran;
+}
 
 // Typed per-store notification registry for the embedded reactive renderer.
 //
