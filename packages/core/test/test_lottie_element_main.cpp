@@ -46,8 +46,9 @@ extern "C" bool gea_embedded_asset_lookup(const char *path, const unsigned char 
 	return true;
 }
 
+// The compiler's tuple record for `[from, to]`.
 struct Segment {
-	double from, to;
+	double gea_slot_0, gea_slot_1;
 };
 struct Options {
 	std::optional<bool> queue;

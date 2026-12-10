@@ -33,8 +33,9 @@ public:
 		seekSeconds(time->seconds);
 	}
 
-	// A segment arrives as the compiler's two-slot tuple record, a list of
-	// them as a vector, and `{ queue }` as a record reference.
+	// A segment arrives as the compiler's tuple record (positional members
+	// `gea_slot_0`, `gea_slot_1`), a list of them as a vector, and
+	// `{ queue }` as a record reference.
 	template <class Segment>
 	void playSegments(const Segment &segment) const
 	{
@@ -73,9 +74,9 @@ private:
 	static std::vector<double> framesOf(const std::vector<Segment> &segments)
 	{
 		std::vector<double> frames;
-		for (const auto &[from, to] : segments) {
-			frames.push_back(from);
-			frames.push_back(to);
+		for (const auto &segment : segments) {
+			frames.push_back(segment.gea_slot_0);
+			frames.push_back(segment.gea_slot_1);
 		}
 		return frames;
 	}

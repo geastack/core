@@ -6,7 +6,6 @@
 #include "display.h"
 #include "internal.h"
 #include "lottie_raster.h"
-#include "program.h"
 #include "tree_state.h"
 
 #include <algorithm>
@@ -17,12 +16,10 @@
 #include <unordered_map>
 #include <vector>
 
-// The app's embedded assets, as host/image.cpp reads them for <img src>.
-#if defined(GEA_LINKED_HOOK_DEFAULTS) && GEA_LINKED_HOOK_DEFAULTS
-extern "C" bool gea_embedded_asset_lookup(const char *path, const unsigned char **data, unsigned long *length);
-#else
-extern "C" bool gea_embedded_asset_lookup(const char *path, const unsigned char **data, unsigned long *length) __attribute__((weak));
-#endif
+namespace gea::host {
+// The app's embedded assets, as <img src> reads them (host/image.cpp).
+bool programAssetLookup(const char *path, const unsigned char **data, unsigned long *length);
+}
 
 namespace gea::embedded::ui {
 
@@ -90,14 +87,6 @@ std::vector<Event> &pendingEvents()
 {
 	static std::vector<Event> events;
 	return events;
-}
-
-// A loaded program's own assets first, then the firmware's.
-bool lookupAsset(const char *path, const unsigned char **data, unsigned long *length)
-{
-	if (const auto *loaded = gea::framework::program::loaded())
-		if (loaded->assetLookup && loaded->assetLookup(path, data, length)) return true;
-	return gea_embedded_asset_lookup && gea_embedded_asset_lookup(path, data, length);
 }
 
 Player *playerOf(int node)
@@ -270,7 +259,7 @@ void load(int node, Player &p, const char *src)
 	auto &tree = Tree::instance();
 	const unsigned char *data = nullptr;
 	unsigned long length = 0;
-	if (!lookupAsset(p.src.c_str(), &data, &length) || !p.program.load(data, static_cast<std::uint32_t>(length))) {
+	if (!gea::host::programAssetLookup(p.src.c_str(), &data, &length) || !p.program.load(data, static_cast<std::uint32_t>(length))) {
 		p.state = State::Error;
 		raise(node, "error", "cannot load Lottie program " + p.src);
 		return;

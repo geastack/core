@@ -680,6 +680,13 @@ double Apps::launch(const std::string &appId) const
 }  // namespace gea::host
 
 #ifndef GEA_NATIVE_TEST_REAL_IMAGE_HOST
+namespace gea::host {
+bool programAssetLookup(const char *, const unsigned char **, unsigned long *)
+{
+	return false;
+}
+}  // namespace gea::host
+
 extern "C" double gea_host_image_load_asset_path(const char *path)
 {
 	return gea::host::image.loadAssetPath(path);
