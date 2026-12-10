@@ -7,6 +7,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resolveAppGeaVitePlugin } from './gea-vite-plugin-resolution.mjs'
 import { inlineJsonImports, transformGeaEmbeddedCompatSource } from './gea-embedded-compat-transform.mjs'
+import { rewriteLottieSources } from './gea-vite-lottie-plugin.mjs'
 import { normalizeEmbeddedJsxOptions, shouldIgnoreCompatStagingDirectory } from './gea-embedded-compat-staging.mjs'
 import { dotEnvDefines, inlineProcessEnv } from './dotenv-defines.mjs'
 import { collectWorkerModuleSources, writeWorkerRegistry, validateWorkletRegistrations } from './gea-worker-modules.mjs'
@@ -274,7 +275,8 @@ function copyCompatSourceTree(srcDir, dstDir, envDefines = {}) {
       fs.mkdirSync(path.dirname(dst), { recursive: true })
       if (transformable.has(path.extname(entry.name))) {
         const code = fs.readFileSync(src, 'utf8')
-        // JSON-import folding first, so the compat transform and the
+        // Lottie imports are marked first, so JSON folding never inlines one.
+        // JSON-import folding next, so the compat transform and the
         // vite-plugin-gea IR extractor both see the data as inline literals
         // (the fully native store/record lowering path). Then bake in .env vars
         // (process.env.<KEY> -> literal) so the module-graph snapshots geatsc
@@ -284,7 +286,7 @@ function copyCompatSourceTree(srcDir, dstDir, envDefines = {}) {
           nativeModules.set(`${module.kind}:${module.url}`, { ...module, stagedEntry: path.resolve(path.dirname(dst), path.relative(path.dirname(src), module.entry)) })
         }
         let debugMap
-        const preparedSource = inlineJsonImports(native.code, src)
+        const preparedSource = inlineJsonImports(rewriteLottieSources(native.code, src, { target: 'native' }), src)
         const transformed = transformGeaEmbeddedCompatSource(preparedSource, src,
           process.env.GEA_NATIVE_DEBUGGER === '1' ? map => { debugMap = map } : undefined)
         fs.writeFileSync(dst, inlineProcessEnv(transformed, envDefines))
@@ -562,7 +564,7 @@ function resolveGeaThreeAliasModules(appDir) {
   return { geaThreeSrcDir, troikaThreeTextModule }
 }
 
-function writeCompatViteConfig({ configPath, compatSrcDir, appDir, stagedAppDir, entry, viteOutDir, geaIrPath, appleNative, moduleGraphOutDir, envDefines }) {
+function writeCompatViteConfig({ configPath, compatSrcDir, appDir, stagedAppDir, entry, viteOutDir, geaIrPath, appleNative, moduleGraphOutDir, envDefines, lottieDir }) {
   const geaPluginResolved = resolveAppGeaVitePlugin(appDir, corePackageJson)
   const engineComponentsPath = path.join(engineRoot, 'components/index.ts')
   const engineComponentSubpath = path.join(engineRoot, 'components/$1')
@@ -614,6 +616,7 @@ function writeCompatViteConfig({ configPath, compatSrcDir, appDir, stagedAppDir,
   const config = `import { resolve } from 'node:path'
 import { geaPlugin } from ${q(geaPluginResolved)}
 import { geaNativeStylePlugin } from ${q(path.join(coreRoot, 'scripts/gea-native-style-plugin.mjs'))}
+import { geaLottieVitePlugin } from ${q(path.join(coreRoot, 'scripts/gea-vite-lottie-plugin.mjs'))}
 import { geaAppleNativeModuleAliases, geaModuleGraphPlugins, geaThreeModuleAliases } from ${q(moduleGraphPluginPath)}
 
 const root = ${q(compatSrcDir)}
@@ -635,7 +638,7 @@ export default {
   define: {
 ${defineEntries}
   },
-  plugins: [geaNativeStylePlugin({ runtimeEntry: ${q(compilerRuntimeEntry)} }), geaPlugin({ ir: { enabled: true, outFile: ${q(geaIrPath)} } }), ...geaModuleGraph],
+  plugins: [geaLottieVitePlugin({ target: 'native', assetDir: ${q(lottieDir)} }), geaNativeStylePlugin({ runtimeEntry: ${q(compilerRuntimeEntry)} }), geaPlugin({ ir: { enabled: true, outFile: ${q(geaIrPath)} } }), ...geaModuleGraph],
   resolve: {
     alias: [
 ${appModuleAliases}      ...geaThreeAliases,
@@ -1375,7 +1378,7 @@ function collectBundledTypeHints(appDir, entry) {
   }
 }
 
-function writeAppleNativeViteConfig({ configPath, baseConfigPath, appDir, moduleGraphOutDir }) {
+function writeAppleNativeViteConfig({ configPath, baseConfigPath, appDir, moduleGraphOutDir, lottieDir }) {
   const applePackageRoot = resolveApplePackageRoot(appDir)
   const appleRuntimeSubpath = path.join(applePackageRoot, 'runtime/$1.js')
   const applePackagePath = path.join(applePackageRoot, 'dist/index.js')
@@ -1386,6 +1389,7 @@ function writeAppleNativeViteConfig({ configPath, baseConfigPath, appDir, module
     configPath,
     `import baseConfig from ${q(baseConfigPath)}
 import { geaAppleNativeModuleAliases, geaModuleGraphPlugins } from ${q(moduleGraphPluginPath)}
+import { geaLottieVitePlugin } from ${q(path.join(coreRoot, 'scripts/gea-vite-lottie-plugin.mjs'))}
 
 const appleAliases = [
   { find: /^@geajs\\/apple\\/(.+)$/, replacement: ${q(appleRuntimeSubpath)} },
@@ -1417,7 +1421,8 @@ export default async function geaAppleNativeViteConfig(env) {
       ...baseResolve,
       alias: [...geaAppleNativeAliases, ...appleAliases, ...normalizeAlias(baseResolve.alias)],
     },
-    plugins: [...(resolved.plugins ?? []), ...geaModuleGraph],
+    // Lottie first: it reads the JSX before the app's own plugins compile it.
+    plugins: [geaLottieVitePlugin({ target: 'native', assetDir: ${q(lottieDir)} }), ...(resolved.plugins ?? []), ...geaModuleGraph],
   }
 }
 `
@@ -4497,6 +4502,10 @@ let stagedEntryFile = null
 // their original depth so relative url()s still resolve), so point the scan at
 // that instead. Identical for an app that is its own staging root.
 let fontSourceDir = appDir
+// Compiled Lottie programs, written by the Vite plugin and embedded by
+// generate-gea-embedded-assets. Cleared so a removed animation is not embedded.
+const lottieDir = path.join(outDir, 'lottie')
+fs.rmSync(lottieDir, { recursive: true, force: true })
 
 if (geaEmbeddedCompat) {
   nativeModuleSources = collectWorkerModuleSources(path.resolve(appDir, entry),
@@ -4527,7 +4536,7 @@ if (geaEmbeddedCompat) {
   }
   stagedEntryFile = path.join(compatSrcDir, compatEntry)
   fontSourceDir = compatSrcDir
-  writeCompatViteConfig({ configPath: viteConfig, compatSrcDir, appDir, stagedAppDir: path.join(compatSrcDir, path.relative(stagingRoot, appDir)), entry: compatEntry, viteOutDir, geaIrPath, appleNative, moduleGraphOutDir, envDefines })
+  writeCompatViteConfig({ configPath: viteConfig, compatSrcDir, appDir, stagedAppDir: path.join(compatSrcDir, path.relative(stagingRoot, appDir)), entry: compatEntry, viteOutDir, geaIrPath, appleNative, moduleGraphOutDir, envDefines, lottieDir })
 } else if (reactApp) {
   const baseConfigPath = fs.existsSync(viteConfig) ? viteConfig : null
   viteConfig = path.join(outDir, 'gea-react.vite.config.mjs')
@@ -4537,7 +4546,7 @@ if (geaEmbeddedCompat) {
 } else if (appleNative) {
   const baseViteConfig = viteConfig
   viteConfig = path.join(outDir, 'gea-apple-native.vite.config.mjs')
-  writeAppleNativeViteConfig({ configPath: viteConfig, baseConfigPath: baseViteConfig, appDir, moduleGraphOutDir })
+  writeAppleNativeViteConfig({ configPath: viteConfig, baseConfigPath: baseViteConfig, appDir, moduleGraphOutDir, lottieDir })
 }
 
 run('node', [
@@ -4611,6 +4620,8 @@ run('node', [
   appDir,
   '--out-cpp',
   path.join(outDir, 'gea_embedded_assets_generated.cpp'),
+  '--lottie-dir',
+  lottieDir,
 ])
 const typeHints = collectBundledTypeHints(appDir, entry)
 const typeHintsPath = path.join(path.dirname(bundlePath), 'gea-type-hints.d.ts')
