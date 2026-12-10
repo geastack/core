@@ -297,6 +297,7 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ['gea::host::Display.panelPixelFormat', geaHostDeclarations],
       ['gea::host::Display.getPanelPixelFormat', geaHostDeclarations],
       ['gea::host::Display.supportedPixelFormats', geaHostDeclarations],
+      ['gea::host::Display.safeAreaInsets', geaHostDeclarations],
       ['gea::host::Display.getSupportedPixelFormats', geaHostDeclarations],
       ['gea::host::Display.setAA', geaHostDeclarations],
       ['gea::host::Display.setFlushConfig', geaHostDeclarations],

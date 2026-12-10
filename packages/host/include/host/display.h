@@ -10,6 +10,19 @@
 
 namespace gea::host {
 
+// `Display.safeAreaInsets`: how far system UI drawn over the app (a status
+// bar, a notch) reaches in from each edge, in CSS px. A plain value copied
+// from the engine's insets, the ones CSS reads as env(safe-area-inset-*).
+struct SafeAreaInsets {
+  double top = 0;
+  double right = 0;
+  double bottom = 0;
+  double left = 0;
+
+  template <typename Value>
+  static SafeAreaInsets __gea_native_from_value(const Value &) { return {}; }
+};
+
 namespace detail {
 
 // A typed config record arrives as a native value or as an identity-
@@ -188,6 +201,10 @@ struct DisplayFacade {
     return gea::framework::display::DisplayBackend::supportedPixelFormats();
   }
   std::vector<std::string> getSupportedPixelFormats() const { return supportedPixelFormats(); }
+  SafeAreaInsets safeAreaInsets() const {
+    const auto insets = gea::embedded::ui::safeAreaInsets();
+    return {insets.top, insets.right, insets.bottom, insets.left};
+  }
   double getDevicePixelRatio() const {
 #if defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) && GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
     return 1.0;

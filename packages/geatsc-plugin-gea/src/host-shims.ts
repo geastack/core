@@ -463,6 +463,8 @@ export function createGeaHostShims(): HostShimDefinitions {
           MediaDeviceInfo: "gea::host::MediaDeviceInfo",
           HTMLAudioElement: "gea::host::HTMLAudioElement",
           DOMRect: "gea::host::DOMRect",
+          // `Display.safeAreaInsets`: four doubles read from the engine.
+          SafeAreaInsets: "gea::host::SafeAreaInsets",
           NativeComputedStyle: "gea::embedded::ui::NativeComputedStyle",
           GeaMediaQueryMatch: "gea::embedded::ui::MediaQueryMatch",
           GeaNetworkInformation: "gea::host::NetworkInformation",
@@ -1958,6 +1960,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             pixelFormat: "gea::host::Display.pixelFormat",
             panelPixelFormat: "gea::host::Display.panelPixelFormat",
             supportedPixelFormats: "gea::host::Display.supportedPixelFormats",
+            safeAreaInsets: "gea::host::Display.safeAreaInsets",
           },
           display: {
             ctx: "gea::host::Display.ctx",
@@ -1971,6 +1974,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             pixelFormat: "gea::host::Display.pixelFormat",
             panelPixelFormat: "gea::host::Display.panelPixelFormat",
             supportedPixelFormats: "gea::host::Display.supportedPixelFormats",
+            safeAreaInsets: "gea::host::Display.safeAreaInsets",
           },
           __gea_Display: {
             ctx: "gea::host::Display.ctx",
@@ -1984,6 +1988,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             pixelFormat: "gea::host::Display.pixelFormat",
             panelPixelFormat: "gea::host::Display.panelPixelFormat",
             supportedPixelFormats: "gea::host::Display.supportedPixelFormats",
+            safeAreaInsets: "gea::host::Display.safeAreaInsets",
           },
           Accelerometer: {
             tiltX: "gea::host::Accelerometer.tiltX",
@@ -2048,6 +2053,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             "pixelFormat",
             "panelPixelFormat",
             "supportedPixelFormats",
+            "safeAreaInsets",
           ],
           display: [
             "ctx",
@@ -2061,6 +2067,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             "pixelFormat",
             "panelPixelFormat",
             "supportedPixelFormats",
+            "safeAreaInsets",
           ],
           __gea_Display: [
             "ctx",
@@ -2074,6 +2081,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             "pixelFormat",
             "panelPixelFormat",
             "supportedPixelFormats",
+            "safeAreaInsets",
           ],
         },
         hostNamespacePropertySetters: {
