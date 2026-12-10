@@ -83,6 +83,8 @@ std::unordered_map<int, Player> &players()
 
 // Raised during attribute writes, method calls and ticks; dispatched at the
 // end of the next tick so app callbacks never run inside engine bookkeeping.
+// Players and events change only on the UI thread; paint, which may run on
+// two cores at once, only reads them.
 std::vector<Event> &pendingEvents()
 {
 	static std::vector<Event> events;
@@ -367,10 +369,11 @@ void LottieRenderer::paint(const DisplayCommand &c)
 	auto *canvas = gea::platform::display::Display::canvas();
 	if (!p || !canvas) return;
 	const Fit fit = fitOf(p->program, c.lottie.w, c.lottie.h);
-	canvas->pushClip(c.lottie.x, c.lottie.y, c.lottie.w, c.lottie.h);
+	// Through the display, like the replay's own clips, so it narrows this band's clip.
+	gea::platform::display::Display::pushClip(c.lottie.x, c.lottie.y, c.lottie.w, c.lottie.h);
 	gea::framework::lottie::drawFrame(*canvas, p->program, static_cast<std::uint16_t>(frameNow(*p)), c.lottie.x + fit.x,
 	                                  c.lottie.y + fit.y, fit.scale);
-	canvas->popClip();
+	gea::platform::display::Display::popClip();
 }
 
 bool LottieRenderer::tick(int timestampMs)
@@ -388,9 +391,12 @@ bool LottieRenderer::tick(int timestampMs)
 			raise(node, "frame");
 		}
 	}
-	std::vector<Event> events;
-	events.swap(pendingEvents());
-	for (const Event &e : events) dispatch(e);
+	// Handlers may raise more events: dispatch a swapped-out batch, keeping
+	// both vectors' capacity so a steady animation allocates nothing.
+	static std::vector<Event> dispatching;
+	dispatching.swap(pendingEvents());
+	for (const Event &e : dispatching) dispatch(e);
+	dispatching.clear();
 	return changed;
 }
 
