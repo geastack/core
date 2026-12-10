@@ -95,10 +95,10 @@ int main()
 	for (int node : lotties) listen(node);
 	pumpFrame(g_now);
 
-	// Every program loaded, at its compiled size scaled into the 100 px box.
+	// Every program loaded, at its compiled size scaled into the 64 px box.
 	for (int node : lotties) {
 		assert(LottieElement(NodeHandle(node)).state() != "error");
-		assert(Tree::instance().node(node).layout.width == 100);
+		assert(Tree::instance().node(node).layout.width == 64);
 	}
 
 	// The loader autoplays and loops: 60 frames at 30 fps, three passes.
