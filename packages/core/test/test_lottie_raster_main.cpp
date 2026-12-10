@@ -1,0 +1,264 @@
+// Draws every golden Lottie frame with lottie_raster.cpp and compares it with
+// the lottie-web reference PNG, then checks placement, clip, alpha and dirty marking.
+#include "canvas.h"
+#include "lottie_raster.h"
+
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+using gea::framework::graphics::Canvas;
+using gea::framework::lottie::Program;
+namespace pixel = gea::framework::graphics::pixel;
+namespace lottie = gea::framework::lottie;
+
+namespace {
+
+std::string g_fixtures;
+std::string g_out;
+
+struct Rgb {
+	int r, g, b;  // RGB565 channel values
+};
+
+struct Image {
+	int width, height;
+	std::vector<std::uint16_t> pixels;
+	Canvas canvas;
+
+	Image(int w, int h, std::uint16_t background = 0) : width(w), height(h), pixels(static_cast<std::size_t>(w) * h)
+	{
+		canvas.bindPixels(pixels.data(), w, h);
+		canvas.clear(background);
+		canvas.resetDirty();
+	}
+	Rgb at(int x, int y) const
+	{
+		Rgb c;
+		pixel::unpackRgb565(pixels[static_cast<std::size_t>(y) * width + x], &c.r, &c.g, &c.b);
+		return c;
+	}
+};
+
+struct Box {
+	int x0 = 1 << 30, y0 = 1 << 30, x1 = -1, y1 = -1;  // inclusive
+	void add(int x, int y)
+	{
+		x0 = std::min(x0, x), y0 = std::min(y0, y), x1 = std::max(x1, x), y1 = std::max(y1, y);
+	}
+};
+
+void fail(const char *what)
+{
+	std::fprintf(stderr, "[test_lottie_raster] %s\n", what);
+	std::exit(1);
+}
+
+std::vector<std::uint8_t> readFile(const std::string &path)
+{
+	std::ifstream in(path, std::ios::binary);
+	return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+bool differs(Rgb a, Rgb b)
+{
+	return std::abs(a.r - b.r) > 2 || std::abs(a.g - b.g) > 2 || std::abs(a.b - b.b) > 2;
+}
+
+// The reference PNG composited over black, in RGB565 channel values.
+std::vector<Rgb> loadReference(const std::string &path, int width, int height)
+{
+	int w, h, n;
+	unsigned char *rgba = stbi_load(path.c_str(), &w, &h, &n, 4);
+	if (!rgba || w != width || h != height) fail(("bad reference " + path).c_str());
+	std::vector<Rgb> out(static_cast<std::size_t>(w) * h);
+	for (std::size_t i = 0; i < out.size(); i++) {
+		const unsigned char *p = rgba + i * 4;
+		const int a = p[3];
+		out[i] = {(p[0] * a + 127) / 255 >> 3, (p[1] * a + 127) / 255 >> 2, (p[2] * a + 127) / 255 >> 3};
+	}
+	stbi_image_free(rgba);
+	return out;
+}
+
+// Ours on the left, the reference on the right, for eyeballing.
+void writeComparison(const std::string &path, const Image &ours, const std::vector<Rgb> &reference)
+{
+	FILE *file = std::fopen(path.c_str(), "wb");
+	if (!file) return;
+	std::fprintf(file, "P6\n%d %d\n255\n", ours.width * 2, ours.height);
+	for (int y = 0; y < ours.height; y++) {
+		for (int x = 0; x < ours.width * 2; x++) {
+			const Rgb c = x < ours.width ? ours.at(x, y) : reference[static_cast<std::size_t>(y) * ours.width + x - ours.width];
+			const unsigned char bytes[3] = {static_cast<unsigned char>(c.r << 3), static_cast<unsigned char>(c.g << 2),
+			                                static_cast<unsigned char>(c.b << 3)};
+			std::fwrite(bytes, 1, 3, file);
+		}
+	}
+	std::fclose(file);
+}
+
+Box inkBox(const Image &image, std::uint16_t background = 0)
+{
+	Box box;
+	for (int y = 0; y < image.height; y++)
+		for (int x = 0; x < image.width; x++)
+			if (image.pixels[static_cast<std::size_t>(y) * image.width + x] != background) box.add(x, y);
+	return box;
+}
+
+long sumGreen(const Image &image)
+{
+	long sum = 0;
+	for (int y = 0; y < image.height; y++)
+		for (int x = 0; x < image.width; x++) sum += image.at(x, y).g;
+	return sum;
+}
+
+struct Fixture {
+	std::vector<std::uint8_t> bytes;
+	Program program;
+
+	explicit Fixture(const char *name) : bytes(readFile(g_fixtures + "/" + name + ".bin"))
+	{
+		if (!program.load(bytes.data(), static_cast<std::uint32_t>(bytes.size()))) fail("cannot load fixture");
+	}
+};
+
+void compareGolden(const char *name)
+{
+	Fixture fixture(name);
+	const Program &program = fixture.program;
+	const int w = program.width(), h = program.height();
+	double total = 0.0, worst = 0.0;
+	int worstFrame = 0;
+	for (std::uint16_t f = 0; f < program.frameCount(); f++) {
+		Image ours(w, h);
+		lottie::drawFrame(ours.canvas, program, f, 0.0f, 0.0f, 1.0f);
+		char file[32];
+		std::snprintf(file, sizeof file, "/%03d.png", f);
+		const std::vector<Rgb> reference = loadReference(g_fixtures + "/" + name + file, w, h);
+
+		int different = 0;
+		for (int y = 0; y < h; y++)
+			for (int x = 0; x < w; x++) different += differs(ours.at(x, y), reference[static_cast<std::size_t>(y) * w + x]);
+		const double share = 100.0 * different / (w * h);
+		total += share;
+		if (share > worst) worst = share, worstFrame = f;
+		if (f % 15 == 0) writeComparison(g_out + "/" + name + "-" + std::to_string(f) + ".ppm", ours, reference);
+	}
+	const double mean = total / program.frameCount();
+	std::printf("%s: %d frames, mean %.3f%% differing pixels, worst %.3f%% (frame %d)\n", name, program.frameCount(), mean,
+	            worst, worstFrame);
+	if (mean > 1.0 || worst > 4.0) fail("golden frames differ from lottie-web");
+}
+
+// Scale 2 at an offset lands on twice the scale-1 ink box, shifted; offsets alone shift pixels exactly.
+void checkPlacement(const Program &program, std::uint16_t frame)
+{
+	const int w = program.width(), h = program.height();
+	Image plain(w, h);
+	lottie::drawFrame(plain.canvas, program, frame, 0.0f, 0.0f, 1.0f);
+	const Box base = inkBox(plain);
+
+	Image scaled(w * 2 + 40, h * 2 + 40);
+	lottie::drawFrame(scaled.canvas, program, frame, 30.0f, 10.0f, 2.0f);
+	const Box big = inkBox(scaled);
+	if (std::abs(big.x0 - (30 + base.x0 * 2)) > 2 || std::abs(big.y0 - (10 + base.y0 * 2)) > 2 ||
+	    std::abs(big.x1 - (30 + base.x1 * 2 + 1)) > 2 || std::abs(big.y1 - (10 + base.y1 * 2 + 1)) > 2)
+		fail("scale 2 at (30, 10) does not land on twice the scale-1 drawing");
+
+	Image shifted(w + 20, h + 20);
+	lottie::drawFrame(shifted.canvas, program, frame, 17.0f, 9.0f, 1.0f);
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++)
+			if (differs(plain.at(x, y), shifted.at(x + 17, y + 9))) fail("an offset draw does not shift the pixels");
+}
+
+void checkClip(const Program &program, std::uint16_t frame)
+{
+	const std::uint16_t grey = pixel::fromRgb888(64, 64, 64);
+	Image image(program.width(), program.height(), grey);
+	const int cx = 30, cy = 40, cw = 50, ch = 45;
+	image.canvas.pushClip(cx, cy, cw, ch);
+	lottie::drawFrame(image.canvas, program, frame, 0.0f, 0.0f, 1.0f);
+	bool insideChanged = false;
+	for (int y = 0; y < image.height; y++) {
+		for (int x = 0; x < image.width; x++) {
+			const bool inside = x >= cx && x < cx + cw && y >= cy && y < cy + ch;
+			const bool changed = image.pixels[static_cast<std::size_t>(y) * image.width + x] != grey;
+			if (changed && !inside) fail("a pixel outside the clip changed");
+			insideChanged |= changed;
+		}
+	}
+	if (!insideChanged) fail("nothing was drawn inside the clip");
+}
+
+void checkGlobalAlpha(const Program &program, std::uint16_t frame)
+{
+	Image opaque(program.width(), program.height());
+	lottie::drawFrame(opaque.canvas, program, frame, 0.0f, 0.0f, 1.0f);
+	Image half(program.width(), program.height());
+	half.canvas.setGlobalAlpha(128);
+	lottie::drawFrame(half.canvas, program, frame, 0.0f, 0.0f, 1.0f);
+	const double ratio = static_cast<double>(sumGreen(half)) / sumGreen(opaque);
+	std::printf("global alpha 128: %.3f of the opaque frame's green\n", ratio);
+	if (ratio < 0.46 || ratio > 0.54) fail("global alpha 128 does not halve the coverage");
+}
+
+void checkDirty(const Program &program, std::uint16_t frame)
+{
+	Image image(program.width(), program.height());
+	lottie::drawFrame(image.canvas, program, frame, 0.0f, 0.0f, 1.0f);
+	const Box ink = inkBox(image);
+	int x0, y0, x1, y1;
+	if (!image.canvas.dirty(&x0, &y0, &x1, &y1)) fail("drawing marked nothing dirty");
+	if (x0 > ink.x0 || y0 > ink.y0 || x1 < ink.x1 || y1 < ink.y1) fail("the dirty box misses drawn pixels");
+	if (x0 < ink.x0 - 1 || y0 < ink.y0 - 1 || x1 > ink.x1 + 1 || y1 > ink.y1 + 1) fail("the dirty box covers undrawn pixels");
+}
+
+void timeHeaviestFrame(const char *name)
+{
+	Fixture fixture(name);
+	const Program &program = fixture.program;
+	std::uint16_t heaviest = 0;
+	for (std::uint16_t f = 1; f < program.frameCount(); f++)
+		if (program.frame(f).opCount > program.frame(heaviest).opCount) heaviest = f;
+
+	Image image(program.width(), program.height());
+	const auto start = std::chrono::steady_clock::now();
+	for (int i = 0; i < 1000; i++) lottie::drawFrame(image.canvas, program, heaviest, 0.0f, 0.0f, 1.0f);
+	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+	std::printf("%s frame %d (%d ops) x1000: %.1f ms\n", name, heaviest, program.frame(heaviest).opCount, ms);
+}
+
+}  // namespace
+
+int main(int argc, char **argv)
+{
+	if (argc < 3) fail("usage: lottie-raster-test <fixtures dir> <output dir>");
+	g_fixtures = argv[1];
+	g_out = argv[2];
+
+	for (const char *name : {"loader", "heart", "check"}) compareGolden(name);
+
+	// Solid shapes only: heart's sub-pixel dots leave ink at scale 2 but not at scale 1.
+	Fixture check("check");
+	checkPlacement(check.program, 30);
+	checkClip(check.program, 30);
+	checkDirty(check.program, 30);
+	// One op, so no overlapping translucent layers bend the ratio.
+	Fixture heart("heart");
+	checkGlobalAlpha(heart.program, 0);
+
+	for (const char *name : {"loader", "heart", "check"}) timeHeaviestFrame(name);
+	return 0;
+}
