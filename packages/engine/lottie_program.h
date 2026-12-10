@@ -52,7 +52,7 @@ struct Frame {
 
 struct Marker {
 	std::uint16_t from;
-	std::uint16_t to;  // inclusive
+	std::uint16_t to;  // exclusive, like lottie-web segments
 	const char *name;
 };
 

@@ -75,7 +75,7 @@ An op's alpha multiplies the paint colour's alpha. Ops draw in order, source-ove
 | Type | Field |
 |---|---|
 | u16 | first frame |
-| u16 | last frame (inclusive) |
+| u16 | end frame (exclusive), like lottie-web segments |
 | char[28] | name, NUL-terminated, UTF-8 |
 
 ## `<lottie>` element attributes
@@ -86,10 +86,18 @@ The `Lottie` component (`packages/engine/components/Lottie.tsx`) renders `<lotti
 |---|---|
 | `src` | asset path of the compiled file (rewritten by the build, `?lottie`) |
 | `autoplay` | boolean |
-| `loop` | `true`, `false` or a play count |
+| `loop` | `true`, `false`, or a number of repeats after the first play (lottie-web: `loop={2}` plays three times) |
 | `speed` | number, default 1 |
 | `direction` | `forward` or `reverse` |
-| `segment-from`, `segment-to` | frame numbers; absent means the whole animation |
+| `segment-from`, `segment-to` | frame numbers, end exclusive like lottie-web's `playSegments`; absent means the whole animation |
+
+## Playback rules (same on device and web, taken from lottie-web)
+
+- A segment `[a, b]` plays frames `a` to `b - 1`; markers are `[tm, tm + dr]` segments.
+- `seek(frame)` stops playback; the frame counts from the start of the current segment. `seek({ seconds })` and `seek(markerName)` do the same.
+- `playSegments(s, { queue: true })` starts at once when nothing is playing.
+- `marker` fires when playback enters a marker's range.
+- `complete` fires once when the last play ends; `loopCompleted` after each play that repeats.
 
 ## What v1 refuses
 
