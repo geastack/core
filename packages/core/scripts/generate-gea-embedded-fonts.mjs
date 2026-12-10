@@ -1345,6 +1345,8 @@ function rasterizeGlyph(cmds, bitmap, gw, gh, x0, y0) {
   const segments = pathCommandsToSegments(cmds, x0, y0);
   const maxEdgesPerRow = 128;
   const scanlines = new Float32Array(ssHeight * maxEdgesPerRow);
+  // Each crossing's direction: +1 where the outline goes down the row, -1 up.
+  const scanWinds = new Int8Array(ssHeight * maxEdgesPerRow);
   const scanCounts = new Int32Array(ssHeight);
 
   for (const [sx0, sy0, sx1, sy1] of segments) {
@@ -1359,8 +1361,11 @@ function rasterizeGlyph(cmds, bitmap, gw, gh, x0, y0) {
       if ((hsy0 <= y && hsy1 > y) || (hsy1 <= y && hsy0 > y)) {
         const pos = hsx0 + ((y - hsy0) / (hsy1 - hsy0)) * (hsx1 - hsx0);
         const count = scanCounts[row];
-        if (count < maxEdgesPerRow)
-          scanlines[row * maxEdgesPerRow + scanCounts[row]++] = pos;
+        if (count < maxEdgesPerRow) {
+          scanlines[row * maxEdgesPerRow + count] = pos;
+          scanWinds[row * maxEdgesPerRow + count] = hsy1 > hsy0 ? 1 : -1;
+          scanCounts[row] = count + 1;
+        }
       }
     }
   }
@@ -1368,9 +1373,24 @@ function rasterizeGlyph(cmds, bitmap, gw, gh, x0, y0) {
   for (let row = 0; row < ssHeight; row += 1) {
     const count = scanCounts[row];
     if (count < 2) continue;
-    const edges = Array.from(
-      scanlines.slice(row * maxEdgesPerRow, row * maxEdgesPerRow + count),
-    ).sort((a, b) => a - b);
+    const base = row * maxEdgesPerRow;
+    const crossings = [];
+    for (let i = 0; i < count; i += 1)
+      crossings.push([scanlines[base + i], scanWinds[base + i]]);
+    crossings.sort((a, b) => a[0] - b[0]);
+    // Nonzero winding, as fonts are drawn: a pixel is inside while the
+    // crossings to its left don't cancel out. Pairing sorted crossings
+    // (even-odd) left the overlap of two contours empty -- the square where
+    // Outfit's 1 meets its flag, the crossing of its 4 -- a hole in the glyph.
+    // Each span runs from where the winding leaves zero to where it returns.
+    const edges = [];
+    let winding = 0;
+    for (const [pos, wind] of crossings) {
+      const was = winding;
+      winding += wind;
+      if (was === 0 && winding !== 0) edges.push(pos);
+      else if (was !== 0 && winding === 0) edges.push(pos);
+    }
     for (let i = 0; i < edges.length - 1; i += 2) {
       // At 1:1 (no supersampling) ink a pixel only when its CENTER falls inside
       // the span — the standard 50% coverage rule — so glyphs keep their true
