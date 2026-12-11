@@ -146,6 +146,10 @@ struct PointerEvent {
 	int deltaMode = 0;
 	std::string wheelPhase;
 	std::string momentumPhase;
+	// `<lottie>` event payload (LottieFrameEvent / LottieEvent in index.d.ts):
+	// the frame on screen, and the marker name or error message.
+	double currentFrame = 0;
+	std::string detail;
 	// client/page/screen coordinates are in CSS px (layout px ÷ device pixel
 	// ratio) once dispatch has converted them; x/y stay in layout px.
 	bool cssPixels = false;

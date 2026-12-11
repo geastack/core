@@ -79,6 +79,7 @@ gea_native_sources() {
     # The engine's font lookups ask the loaded program first (program::loaded()).
     "$ROOT/packages/core/program.cpp"
     "$engine_root/image_store.cpp"
+    "$engine_root/lottie_raster.cpp"
     "$host_root/host/image.cpp"
     "$host_root/host/media.cpp"
     "$host_root/host/fetch.cpp"
@@ -101,6 +102,7 @@ gea_native_sources() {
     "$engine_root/ui/input_render.cpp"
     "$engine_root/ui/layout.cpp"
     "$engine_root/ui/layout_snapshot.cpp"
+    "$engine_root/ui/lottie_element.cpp"
     "$engine_root/ui/node.cpp"
     "$engine_root/ui/selector.cpp"
     "$engine_root/ui/node_lifecycle.cpp"

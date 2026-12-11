@@ -65,6 +65,7 @@ export interface GeaIntrinsicElements {
   body: NativeViewProps
   canvas: CanvasProps
   camera: CameraProps
+  lottie: NativeLottieProps
   div: NativeViewProps
   span: TextProps
   // The inline-level tags `LayoutNodePass`/`isInlineLevelTag` (engine/ui/layout.cpp)
@@ -1189,6 +1190,96 @@ export interface CameraProps extends DataAttributes {
 }
 
 export interface GeaCameraElement extends GeaElement {}
+
+export type LottieDirection = 'forward' | 'reverse'
+/** Frames `from` to `to - 1`: the end is exclusive, as in lottie-web. */
+export type LottieSegment = [from: number, to: number]
+export type LottieState = 'loading' | 'playing' | 'paused' | 'stopped' | 'completed' | 'error'
+
+export interface LottieFrameEvent {
+  readonly currentFrame: number
+}
+
+/** What `<lottie>` hands `onmarker` and `onerror`: the marker name or error message. */
+export interface LottieEvent extends LottieFrameEvent {
+  readonly detail: string
+}
+
+export interface LottieSubscriptions {
+  ready?: () => void
+  error?: (message: string) => void
+  complete?: () => void
+  loopCompleted?: () => void
+  frame?: (event: LottieFrameEvent) => void
+  play?: () => void
+  pause?: () => void
+  stop?: () => void
+  marker?: (name: string) => void
+}
+
+export interface LottieHandle extends GeaElement {
+  play(): void
+  pause(): void
+  stop(): void
+  /** Jumps and stops, like lottie-web goToAndStop; frames count from the start of the current segment. */
+  seek(frame: number): void
+  seek(time: { seconds: number }): void
+  seek(marker: string): void
+  playSegments(segment: LottieSegment, options?: { queue?: boolean }): void
+  playSegments(segments: readonly LottieSegment[], options?: { queue?: boolean }): void
+  setSpeed(speed: number): void
+  setDirection(direction: LottieDirection): void
+  /** A number counts repeats after the first play, as in lottie-web. */
+  setLoop(loop: boolean | number): void
+  readonly state: LottieState
+  readonly playableFrames: number
+  readonly playableDuration: number
+}
+
+/**
+ * lottie-react's `<Lottie>`. It exists only at build time: the Lottie rewrite
+ * turns it into `<lottie>` on native builds and `<gea-lottie>` on web builds
+ * (docs/lottie-format.md), so nothing named `Lottie` is called at run time.
+ */
+export interface LottieProps extends DataAttributes {
+  src: string | object
+  autoplay?: boolean
+  /** A number counts repeats after the first play, as in lottie-web. */
+  loop?: boolean | number
+  speed?: number
+  direction?: LottieDirection
+  segment?: LottieSegment
+  class?: ClassValue
+  style?: Style
+  lottieRef?: LottieHandle | null
+  subscriptions?: LottieSubscriptions
+}
+
+export declare function Lottie(props: LottieProps): GeaJsxElement
+
+/** The native `<lottie>` element (engine/ui/lottie_element.cpp); docs/lottie-format.md lists its attributes. */
+export interface NativeLottieProps extends DataAttributes {
+  class?: ClassValue
+  style?: Style
+  /** The compiled program's asset path. */
+  src: string
+  autoplay?: boolean
+  loop?: boolean | number
+  speed?: number
+  direction?: LottieDirection
+  'segment-from'?: number
+  'segment-to'?: number
+  ref?: LottieHandle | null
+  onready?: () => void
+  onerror?: (event: LottieEvent) => void
+  oncomplete?: () => void
+  onloopcompleted?: () => void
+  onframe?: (event: LottieFrameEvent) => void
+  onplay?: () => void
+  onpause?: () => void
+  onstop?: () => void
+  onmarker?: (event: LottieEvent) => void
+}
 
 export interface AudioProps extends DataAttributes {
   id?: string

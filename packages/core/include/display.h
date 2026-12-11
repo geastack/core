@@ -317,6 +317,9 @@ public:
 	static void resetClip();
 	static void setAlpha(uint8_t alpha);
 	static uint8_t alpha();
+	// The user asked for less motion (prefers-reduced-motion); autoplaying
+	// animations hold their first frame. No native target reports it yet.
+	static bool prefersReducedMotion() { return false; }
 	static void setAA(int samples);
 	static int aa();
 	static int brightness();

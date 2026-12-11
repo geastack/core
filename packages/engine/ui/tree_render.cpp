@@ -3203,8 +3203,9 @@ namespace gea::embedded::ui
 				canvas_surface && canvas && canvas->dirty(&canvas_x0, &canvas_y0, &canvas_x1, &canvas_y1);
 			int retained_x0, retained_y0, retained_x1, retained_y1;
 			const bool retained_canvas_dirty =
-				n->type == NodeType::Canvas && CanvasRenderingContext2D::retainedCanvasDamage(
-												   i, retained_x0, retained_y0, retained_x1, retained_y1);
+				(n->type == NodeType::Canvas && CanvasRenderingContext2D::retainedCanvasDamage(
+												   i, retained_x0, retained_y0, retained_x1, retained_y1)) ||
+				(n->type == NodeType::Lottie && LottieRenderer::damage(i, retained_x0, retained_y0, retained_x1, retained_y1));
 			bool canvas_dirty = bitmap_canvas_dirty || retained_canvas_dirty;
 
 			// Drawing into an unchanged owned bitmap cannot spill beyond its pixels.
@@ -4237,6 +4238,9 @@ namespace gea::embedded::ui
 			changed = 1;
 		}
 #endif
+
+		if (LottieRenderer::tick(timestamp_ms))
+			changed = 1;
 
 		// Live <camera> preview: while a camera is streaming, repaint each camera
 		// leaf every frame so fresh frames reach the panel — the same idea as the

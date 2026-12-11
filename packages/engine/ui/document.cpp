@@ -157,6 +157,11 @@ CameraElement Document::createCamera() const
 	return CameraElement::create();
 }
 
+LottieElement Document::createLottie() const
+{
+	return LottieElement::create();
+}
+
 NodeHandle Document::createAudio() const
 {
 	return NodeHandle(Tree::instance().createAudio());
@@ -212,6 +217,7 @@ NodeHandle Document::createElement(const char *tag) const
 	if (lowered == "button") node = createButton();
 	else if (lowered == "canvas") node = createCanvas();
 	else if (lowered == "camera") node = createCamera();
+	else if (lowered == "lottie") node = createLottie();
 	else if (lowered == "audio") node = createAudio();
 	else if (lowered == "img" || lowered == "image" || lowered == "video") node = createImage();
 	else if (lowered == "virtual-list") node = createVirtualList();

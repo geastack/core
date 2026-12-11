@@ -33,6 +33,7 @@ bool nodeCanDrawWithoutCanvas(const Node &node)
 	// A <camera> leaf paints itself from the platform preview buffer (or a
 	// native overlay), never via the box renderer — treat it like a canvas.
 	if (node.type == NodeType::Camera) return false;
+	if (node.type == NodeType::Lottie) return false;
 	if (node.computedStyle().has_bg || hasAnyBorder(node.computedStyle())) return true;
 	if (node.type == NodeType::Text && !node.text.empty()) return true;
 	if (node.type == NodeType::Image && node.image_id >= 0) return true;
@@ -131,6 +132,7 @@ void resetNodeSlot(TreeState &state, int id)
 #if GEA_UI_SVG
 	svg::releaseNode(id);
 #endif
+	LottieRenderer::releaseNode(id);
 	state.nodeCommandDirty[id] = 0;
 	state.nodeCommandDirtyBoundsValid[id] = 0;
 	state.nodeCommandDirtyCanOverpaint[id] = 0;
@@ -194,6 +196,7 @@ void Tree::clear()
 #if GEA_UI_SVG
 	svg::clearAll();
 #endif
+	LottieRenderer::clearAll();
 	std::memset(state.nodeActive, 0, sizeof(state.nodeActive));
 	// Reset EVERY slot of state.nodes[], not just [0, nodeCount). If the
 	// next app's tree has fewer nodes than the previous app's tree, the
@@ -288,6 +291,7 @@ int Tree::createNode(NodeType type)
 #if GEA_UI_SVG
 	svg::releaseNode(id);
 #endif
+	LottieRenderer::releaseNode(id);
 	if (!gea::framework::identity::current(id, allocatedOwner)) return -1;
 	NodeLifecycle::init(&state.nodes[id], type);
 	LayoutEngine::instance().resetNodeLayoutState(id);
@@ -382,6 +386,7 @@ int Tree::createDocumentFragment() { return createNode(NodeType::DocumentFragmen
 int Tree::createImage() { return createNode(NodeType::Image); }
 int Tree::createCanvas() { return createNode(NodeType::Canvas); }
 int Tree::createCamera() { return createNode(NodeType::Camera); }
+int Tree::createLottie() { return createNode(NodeType::Lottie); }
 int Tree::createAudio()
 {
 	const int id = createNode(NodeType::Audio);

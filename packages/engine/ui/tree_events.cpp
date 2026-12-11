@@ -70,7 +70,7 @@ void applyAudioAttribute(Tree &tree, int node, const char *name, const char *val
 // Index order mirrors NodeEventListeners' slots and is kept in sync by
 // setEventListener (on the empty->set transition) and NodeEventListeners::clear()
 // (which every removal path calls).
-constexpr int kEventTypeCount = 14;
+constexpr int kEventTypeCount = 23;
 #if GEA_UI_NODE_LISTENERS
 int g_listenerTypeCounts[kEventTypeCount] = {};
 EventListenerId g_nextEventListenerId = 1;
@@ -1069,6 +1069,7 @@ void Tree::setAttribute(int node, const char *name, const char *value)
 	}
 	applyAudioAttribute(*this, node, name, value ? value : "");
 	if (state.nodes[node].type == NodeType::VirtualList) VirtualListRenderer::configureAttribute(node, name, value);
+	if (state.nodes[node].type == NodeType::Lottie) LottieRenderer::configureAttribute(node, name, value);
 	// Tree::setText marks render.dirty + non_scroll_dirty so the
 	// dirty-region tracker pushes the new pixels to the panel. We do
 	// the same here for the small set of attributes that drive
@@ -1102,6 +1103,7 @@ void Tree::removeAttribute(int node, const char *name)
 	if (!rd) return;  // no rare-data block → no attributes to remove
 	const bool hadAttribute = rd->attributes.remove(name);
 	if (!hadAttribute) return;
+	if (state.nodes[node].type == NodeType::Lottie) LottieRenderer::configureAttribute(node, name, nullptr);
 	if (isImageDimensionAttribute(state.nodes[node], name)) {
 		StyleSheet::instance().recomputeSubtree(node);
 	}
