@@ -210,6 +210,50 @@ void hide() { [installed hide]; }
 
 void setMenu(double menu) { gCustomMenu = menu; }
 
+namespace {
+// The top-level menu-bar items setAppMenu added, by title.
+NSMutableDictionary<NSString *, NSMenuItem *> *gAppMenus = nil;
+
+void applyAppMenu(NSString *title, double handle, int attempts) {
+  NSMenu *mainMenu = NSApp.mainMenu;
+  if (!mainMenu) {
+    // The host builds its menu bar as it finishes launching.
+    if (attempts > 0)
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 10), dispatch_get_main_queue(), ^{ applyAppMenu(title, handle, attempts - 1); });
+    return;
+  }
+  if (!gAppMenus) gAppMenus = [NSMutableDictionary dictionary];
+  NSMenuItem *previous = gAppMenus[title];
+  if (previous) {
+    if ([mainMenu indexOfItem:previous] >= 0) [mainMenu removeItem:previous];
+    previous.submenu = nil;
+    [gAppMenus removeObjectForKey:title];
+  }
+  NSMenu *menu = handle >= 0 ? (__bridge NSMenu *)gea::host::menu_platform::nativeMenu(handle) : nil;
+  if (!menu) return;
+  menu.title = title;
+  NSMenuItem *top = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
+  top.submenu = menu;
+  // Before the Window menu (and Help after it), where app menus go.
+  NSInteger index = mainMenu.numberOfItems;
+  for (NSInteger i = 0; i < mainMenu.numberOfItems; i++) {
+    NSMenu *sub = [mainMenu itemAtIndex:i].submenu;
+    if (sub && (sub == NSApp.windowsMenu || [sub.title isEqualToString:@"Window"])) {
+      index = i;
+      break;
+    }
+  }
+  [mainMenu insertItem:top atIndex:index];
+  gAppMenus[title] = top;
+}
+}  // namespace
+
+void setAppMenu(const std::string &title, double menu) {
+  NSString *t = nsString(title);
+  if ([NSThread isMainThread]) applyAppMenu(t, menu, 50);
+  else dispatch_async(dispatch_get_main_queue(), ^{ applyAppMenu(t, menu, 50); });
+}
+
 void *nativeSecondaryMenu() { return (__bridge void *)[installed secondaryMenu]; }
 
 }  // namespace gea::host::menu_bar_platform

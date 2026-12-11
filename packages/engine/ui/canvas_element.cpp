@@ -14,6 +14,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <new>
 #if defined(ESP_PLATFORM)
 // Async-present displays fill each draw buffer with the frame's backdrop off the
 // app's thread (targets/esp32/display.cpp); absent elsewhere.
@@ -47,6 +49,134 @@ struct BackdropPrefix {
 	int srcW = 0, srcH = 0, dx = 0, dy = 0;
 };
 BackdropPrefix gBackdropPrefix;
+
+// The clips an app pushed (pushClip), innermost last, with the surface each
+// went on. A file-local stack rather than a context field: the context state's
+// layout is part of the app ABI.
+constexpr int kMaxAppClips = 16;
+gea::framework::graphics::Canvas *gAppClips[kMaxAppClips] = {};
+int gAppClipDepth = 0;
+
+// Per canvas: the outermost clips pushed since the tree last took them, and
+// whether anything was drawn outside a clip (then they are not its damage).
+struct ClipDamage {
+	int nodeId = -1;
+	int count = 0;
+	bool unclipped = false;
+	int boxes[gea::embedded::ui::CanvasRenderingContext2D::kClipDamageBoxes][4] = {};
+};
+constexpr int kClipDamageCanvases = 4;
+ClipDamage gClipDamage[kClipDamageCanvases];
+
+ClipDamage *clipDamageFor(int nodeId, bool create)
+{
+	ClipDamage *free = nullptr;
+	for (auto &entry : gClipDamage) {
+		if (entry.nodeId == nodeId) return &entry;
+		if (!free && entry.nodeId < 0) free = &entry;
+	}
+	if (!create || !free) return nullptr;
+	*free = ClipDamage{};
+	free->nodeId = nodeId;
+	return free;
+}
+
+[[maybe_unused]] void noteClipDamage(int nodeId, int x, int y, int w, int h)
+{
+	ClipDamage *entry = clipDamageFor(nodeId, true);
+	if (!entry || w <= 0 || h <= 0) return;
+	const int x1 = x + w - 1;
+	const int y1 = y + h - 1;
+	constexpr int kMax = gea::embedded::ui::CanvasRenderingContext2D::kClipDamageBoxes;
+	if (entry->count < kMax) {
+		int *box = entry->boxes[entry->count++];
+		box[0] = x; box[1] = y; box[2] = x1; box[3] = y1;
+		return;
+	}
+	int *box = entry->boxes[kMax - 1];
+	box[0] = std::min(box[0], x); box[1] = std::min(box[1], y);
+	box[2] = std::max(box[2], x1); box[3] = std::max(box[3], y1);
+}
+
+// The background copy of storeBackground / restoreBackground: one canvas's
+// pixels, full size. File-local (the context's state layout is app ABI).
+struct BackgroundCopy {
+	int nodeId = -1;
+	int width = 0;
+	int height = 0;
+	gea::framework::graphics::pixel::native_t *pixels = nullptr;
+};
+BackgroundCopy gBackground;
+
+[[maybe_unused]] void freeBackground()
+{
+	delete[] gBackground.pixels;
+	gBackground = BackgroundCopy{};
+}
+
+[[maybe_unused]] gea::framework::graphics::pixel::native_t *backgroundFor(int nodeId, int width, int height)
+{
+	if (gBackground.pixels && gBackground.nodeId == nodeId && gBackground.width == width && gBackground.height == height)
+		return gBackground.pixels;
+	freeBackground();
+	auto *pixels = new (std::nothrow) gea::framework::graphics::pixel::native_t[static_cast<std::size_t>(width) * static_cast<std::size_t>(height)];
+	if (!pixels) return nullptr;
+	gBackground = BackgroundCopy{nodeId, width, height, pixels};
+	return pixels;
+}
+
+// Copies the rows of [x, x+w) x [y, y+h) inside the surface's clip between
+// the surface and the background copy.
+[[maybe_unused]] bool copyBackground(gea::framework::graphics::Canvas &surface, gea::framework::graphics::pixel::native_t *copy,
+                                     int x, int y, int w, int h, bool restore, int *dx0, int *dy0, int *dx1, int *dy1)
+{
+	using Pixel = gea::framework::graphics::pixel::native_t;
+	const int width = surface.width();
+	const std::uint8_t alpha = surface.globalAlpha();
+	surface.setGlobalAlpha(255);  // directRow hands out rows only at full alpha
+	bool any = false;
+	const int rowEnd = std::min(surface.height(), y + h);
+	for (int row = std::max(0, y); row < rowEnd; ++row) {
+		int cx0 = 0, cx1 = -1;
+		Pixel *line = surface.directRow(row, &cx0, &cx1);
+		if (!line) continue;
+		const int a = std::max(cx0, x);
+		const int b = std::min(cx1, x + w - 1);
+		if (a > b) continue;
+		Pixel *stored = copy + static_cast<std::size_t>(row) * static_cast<std::size_t>(width);
+		const std::size_t bytes = static_cast<std::size_t>(b - a + 1) * sizeof(Pixel);
+		if (restore) std::memcpy(line + a, stored + a, bytes);
+		else std::memcpy(stored + a, line + a, bytes);
+		if (!any) {
+			*dx0 = a; *dx1 = b; *dy0 = row;
+			any = true;
+		}
+		*dx0 = std::min(*dx0, a);
+		*dx1 = std::max(*dx1, b);
+		*dy1 = row;
+	}
+	surface.setGlobalAlpha(alpha);
+	return any;
+}
+
+[[maybe_unused]] bool appClipActive(const gea::framework::graphics::Canvas *surface)
+{
+	for (int i = 0; i < gAppClipDepth; i++)
+		if (gAppClips[i] == surface) return true;
+	return false;
+}
+
+// Pops every app clip still pushed on `surface` (flush: the engine composites
+// over the same canvas and must not inherit them).
+[[maybe_unused]] void dropAppClips(gea::framework::graphics::Canvas *surface)
+{
+	int kept = 0;
+	for (int i = 0; i < gAppClipDepth; i++) {
+		if (gAppClips[i] == surface) surface->popClip();
+		else gAppClips[kept++] = gAppClips[i];
+	}
+	gAppClipDepth = kept;
+}
 
 // From here on the draw buffer must hold exactly the rectangles skipped so far.
 void settleBackdropBuffer()
@@ -1059,6 +1189,14 @@ void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy)
 	drawImage(imageId, dx, dy);
 	state_->globalAlpha_ = previousAlpha;
 }
+void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy, int dw, int dh)
+{
+	// drawImageData: putImage scaled; globalAlpha does not apply.
+	const std::uint8_t previousAlpha = state_->globalAlpha_;
+	state_->globalAlpha_ = 255;
+	drawImage(imageId, dx, dy, dw, dh);
+	state_->globalAlpha_ = previousAlpha;
+}
 void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy, int dw, int dh)
 {
 	gTotalDrawImage++;
@@ -1109,6 +1247,12 @@ void CanvasRenderingContext2D::drawImageRotated90CW(int, int, int, int, int) {}
 void CanvasRenderingContext2D::drawImageRotated90CW(int imageId, double x, double y, double w, double h) { drawImageRotated90CW(imageId, rounded(x), rounded(y), rounded(w), rounded(h)); }
 void CanvasRenderingContext2D::drawImageTiledX(int, int, int, int) {}
 void CanvasRenderingContext2D::drawImageTiledX(int imageId, double x, double y, double w) { drawImageTiledX(imageId, rounded(x), rounded(y), rounded(w)); }
+void CanvasRenderingContext2D::pushClip(int, int, int, int) {}
+void CanvasRenderingContext2D::popClip() {}
+bool CanvasRenderingContext2D::takeClipDamage(int, int[][4], int *count) { *count = 0; return false; }
+void CanvasRenderingContext2D::storeBackground(int, int, int, int) {}
+void CanvasRenderingContext2D::restoreBackground(int, int, int, int) {}
+void CanvasRenderingContext2D::releaseBackground(int) {}
 void CanvasRenderingContext2D::flush() { gea::platform::display::Display::flush(); }
 
 void CanvasRenderingContext2D::beginBatch()
@@ -1754,6 +1898,8 @@ void CanvasRenderingContext2D::markDirty()
 
 void CanvasRenderingContext2D::markDrawDirty()
 {
+	if (gAppClipDepth == 0 && nodeId_ >= 0)
+		if (ClipDamage *entry = clipDamageFor(nodeId_, false)) entry->unclipped = true;
 	if (state_->batchDepth_ > 0) {
 		state_->batchDirty_ = true;
 		return;
@@ -2378,6 +2524,9 @@ static bool backdropAlreadyDrawn(gea::framework::graphics::Canvas &surface, int 
                                  bool *candidate)
 {
 	*candidate = false;
+	// Under an app clip the draw covers only the clip: it is not the frame's
+	// backdrop, and the buffer must keep the pixels outside it.
+	if (appClipActive(&surface)) return false;
 #if defined(ESP_PLATFORM) && !GEA_PIXEL_FORMAT_IS_8888 && !GEA_PIXEL_FORMAT_IS_GRAY
 	if (!gea_display_backdrop) return false;
 	if (alpha || surface.globalAlpha() != 255) return false;
@@ -2476,6 +2625,14 @@ void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy)
 	state_->globalAlpha_ = previousAlpha;
 }
 
+void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy, int dw, int dh)
+{
+	// drawImageData: putImage scaled; globalAlpha does not apply.
+	const std::uint8_t previousAlpha = state_->globalAlpha_;
+	state_->globalAlpha_ = 255;
+	drawImage(imageId, dx, dy, dw, dh);
+	state_->globalAlpha_ = previousAlpha;
+}
 void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy, int dw, int dh)
 {
 	prepareBitmapOnlyDraw();
@@ -2487,11 +2644,20 @@ void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy, int dw, in
 	if (!pixels || srcW <= 0 || srcH <= 0) { gTotalDrawImageNullPixels++; return; }
 	const std::int64_t started = nowUs();
 	gCanvasPerfStats.drawImageCalls++;
+	// TEMP PPA probe: which way a scaled draw goes.
+	static unsigned probeBatch = 0, probeBitmap = 0;
+	static std::int64_t probeAt = 0;
+	if (started - probeAt > 3000000) {
+		std::printf("GEAPROBE drawImageScaled batch=%u bitmap=%u\n", probeBatch, probeBitmap);
+		probeAt = started;
+	}
 	if (recordingPresentBatch()) {
+		probeBatch++;
 		appendPresentDrawImageScaled(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, dw, dh);
 		gCanvasPerfStats.drawImageUs += nowUs() - started;
 		return;
 	}
+	probeBitmap++;
 	auto *surface = drawingCanvas();
 	if (!surface) return;
 	applyDrawState(*surface);
@@ -2611,10 +2777,73 @@ void CanvasRenderingContext2D::drawImageTiledX(int imageId, double dx, double dy
 	drawImageTiledX(imageId, rounded(dx), rounded(dy), rounded(width));
 }
 
+void CanvasRenderingContext2D::pushClip(int x, int y, int w, int h)
+{
+	if (gBackdropPrefix.active) endBackdropPrefix();
+	auto *surface = drawingCanvas();
+	if (!surface || gAppClipDepth >= kMaxAppClips) return;
+	surface->pushClip(x, y, w, h);
+	if (gAppClipDepth == 0 && nodeId_ >= 0) noteClipDamage(nodeId_, x, y, w, h);
+	gAppClips[gAppClipDepth++] = surface;
+}
+
+void CanvasRenderingContext2D::storeBackground(int x, int y, int w, int h)
+{
+	if (gBackdropPrefix.active) endBackdropPrefix();
+	auto *surface = drawingCanvas();
+	if (!surface || nodeId_ < 0) return;
+	auto *copy = backgroundFor(nodeId_, surface->width(), surface->height());
+	if (!copy) return;
+	int x0 = 0, y0 = 0, x1 = -1, y1 = -1;
+	copyBackground(*surface, copy, x, y, w, h, false, &x0, &y0, &x1, &y1);
+}
+
+void CanvasRenderingContext2D::restoreBackground(int x, int y, int w, int h)
+{
+	if (gBackdropPrefix.active) endBackdropPrefix();
+	auto *surface = drawingCanvas();
+	if (!surface || nodeId_ < 0) return;
+	if (!gBackground.pixels || gBackground.nodeId != nodeId_ || gBackground.width != surface->width() ||
+	    gBackground.height != surface->height())
+		return;
+	int x0 = 0, y0 = 0, x1 = -1, y1 = -1;
+	if (!copyBackground(*surface, gBackground.pixels, x, y, w, h, true, &x0, &y0, &x1, &y1)) return;
+	surface->markDirty(x0, y0, x1, y1);
+	markDrawDirty();
+}
+
+void CanvasRenderingContext2D::releaseBackground(int nodeId)
+{
+	if (gBackground.nodeId == nodeId) freeBackground();
+}
+
+bool CanvasRenderingContext2D::takeClipDamage(int nodeId, int boxes[][4], int *count)
+{
+	*count = 0;
+	ClipDamage *entry = clipDamageFor(nodeId, false);
+	if (!entry) return false;
+	const bool exact = !entry->unclipped && entry->count > 0;
+	if (exact) {
+		for (int i = 0; i < entry->count; i++)
+			for (int k = 0; k < 4; k++) boxes[i][k] = entry->boxes[i][k];
+		*count = entry->count;
+	}
+	entry->count = 0;
+	entry->unclipped = false;
+	return exact;
+}
+
+void CanvasRenderingContext2D::popClip()
+{
+	if (gAppClipDepth <= 0) return;
+	gAppClips[--gAppClipDepth]->popClip();
+}
+
 void CanvasRenderingContext2D::flush()
 {
 	if (gBackdropPrefix.active) endBackdropPrefix();
 	if (nodeId_ < 0) return;
+	if (auto *surface = canvas()) dropAppClips(surface);
 	if (!Tree::instance().isDisplayBackedCanvas(nodeId_)) {
 		markDirty();
 		return;
@@ -2780,7 +3009,12 @@ void CanvasRenderingContext2D::endBatch()
 			}
 			if (!retained || state_->retainedBatchChanged_ ||
 				state_->retainedDamageX0_ <= state_->retainedDamageX1_)
+			{
+				// A batch is presented whole: outside any clip, it is not clip damage.
+				if (gAppClipDepth == 0)
+					if (ClipDamage *entry = clipDamageFor(nodeId_, false)) entry->unclipped = true;
 				Tree::instance().markCanvasDirty(nodeId_);
+			}
 		}
 	}
 	resetPresentCommands();

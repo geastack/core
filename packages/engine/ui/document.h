@@ -19,6 +19,7 @@
 #include <vector>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 namespace gea { template <typename Signature> struct CallableObject; }
 
@@ -29,6 +30,24 @@ struct DocumentSelection {
 	NodeHandle focusNode;
 	std::uint32_t anchorOffset = 0;
 	std::uint32_t focusOffset = 0;
+};
+
+/** A live view of matching elements in the mounted document. */
+class ElementTagCollection {
+public:
+	ElementTagCollection() = default;
+	const void *identity() const { return filter_.get(); }
+	std::shared_ptr<const void> weakIdentityOwner() const { return filter_; }
+	std::uint32_t length() const;
+	NodeHandle item(double index) const;
+	std::optional<NodeHandle> indexed(std::uint32_t index) const;
+	NodeHandle namedItem(const std::string &name) const;
+
+private:
+	friend class Document;
+	struct Filter;
+	explicit ElementTagCollection(const std::string &qualifiedName);
+	std::shared_ptr<const Filter> filter_;
 };
 
 class Document {
@@ -92,6 +111,7 @@ public:
 	NodeHandle querySelector(const std::string &selector) const { return querySelector(NodeHandle::selectorText(selector)); }
 	std::vector<NodeHandle> querySelectorAll(const char *selector) const;
 	std::vector<NodeHandle> querySelectorAll(const std::string &selector) const { return querySelectorAll(NodeHandle::selectorText(selector)); }
+	ElementTagCollection getElementsByTagName(const std::string &qualifiedName) const;
 	ViewElement ensureAppRoot(const char *id = "app") const;
 
 	// Platforms set this before Application::init to control the size of

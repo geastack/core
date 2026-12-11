@@ -130,6 +130,8 @@ extern "C" __attribute__((weak)) bool gea_display_scroll_region_persists() { ret
 
 namespace gea::embedded::ui
 {
+	extern unsigned gTreeRefreshSerial;  // tree_nodes.cpp: ensureCanvas's cache key
+
 	namespace
 	{
 
@@ -2504,6 +2506,7 @@ namespace gea::embedded::ui
 
 	void Tree::refresh(int root, int width, int height)
 	{
+		gTreeRefreshSerial++;
 #if defined(ESP_PLATFORM) && CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
 		const auto diagnosticStart = esp_timer_get_time();
 #endif
@@ -3207,6 +3210,14 @@ namespace gea::embedded::ui
 												   i, retained_x0, retained_y0, retained_x1, retained_y1)) ||
 				(n->type == NodeType::Lottie && LottieRenderer::damage(i, retained_x0, retained_y0, retained_x1, retained_y1));
 			bool canvas_dirty = bitmap_canvas_dirty || retained_canvas_dirty;
+			// A bitmap repainted only under clips names its damage exactly: several
+			// small boxes instead of the one box around all of them.
+			int clipBoxes[CanvasRenderingContext2D::kClipDamageBoxes][4];
+			int clipBoxCount = 0;
+			if (n->type == NodeType::Canvas &&
+			    !CanvasRenderingContext2D::takeClipDamage(i, clipBoxes, &clipBoxCount))  // always consume
+				clipBoxCount = 0;
+			if (!bitmap_canvas_dirty || retained_canvas_dirty) clipBoxCount = 0;
 
 			// Drawing into an unchanged owned bitmap cannot spill beyond its pixels.
 			// CSS antialiasing guards belong to style/geometry changes, not this damage.
@@ -3278,6 +3289,14 @@ namespace gea::embedded::ui
 					svgExtraCount = 0;
 			}
 #endif
+			// A canvas flushed with nothing drawn: only its pixels were marked and
+			// none changed, so there is nothing to repaint. Without this the
+			// node's whole box would be replayed and sent below.
+			if (n->type == NodeType::Canvas && !canvas_dirty && canvas_surface && !canvas_surface->displayBacked() &&
+			    n->render.canvas_pixels_only_dirty && !n->render.layout_dirty && !n->render.transform_dirty &&
+			    n->layout.x == n->layout.previous_x && n->layout.y == n->layout.previous_y &&
+			    n->layout.width == n->layout.previous_width && n->layout.height == n->layout.previous_height)
+				continue;
 			if (canvas_dirty && !exactCanvasPixelDamage)
 			{
 				// A style/geometry invalidation is not a content-only repaint. Both
@@ -3460,6 +3479,32 @@ namespace gea::embedded::ui
 				dr_y0 = n->layout.y + canvas_y0;
 				dr_x1 = n->layout.x + canvas_x1;
 				dr_y1 = n->layout.y + canvas_y1;
+				// Clip damage: each box, cut to the bitmap's dirty box; the first
+				// takes the node's own rect below, the rest are added here.
+				bool firstClipBox = true;
+				for (int k = 0; k < clipBoxCount; ++k)
+				{
+					const int bx0 = std::max(clipBoxes[k][0], canvas_x0);
+					const int by0 = std::max(clipBoxes[k][1], canvas_y0);
+					const int bx1 = std::min(clipBoxes[k][2], canvas_x1);
+					const int by1 = std::min(clipBoxes[k][3], canvas_y1);
+					if (bx0 > bx1 || by0 > by1)
+						continue;
+					if (firstClipBox)
+					{
+						dr_x0 = n->layout.x + bx0;
+						dr_y0 = n->layout.y + by0;
+						dr_x1 = n->layout.x + bx1;
+						dr_y1 = n->layout.y + by1;
+						firstClipBox = false;
+						continue;
+					}
+					const DirtyRegions::Rect clipRect{n->layout.x + bx0, n->layout.y + by0,
+					                                  n->layout.x + bx1, n->layout.y + by1, i};
+					addDirtyRegion(rects, &rect_count, clipRect, width, height);
+					if (!unifiedRectPath)
+						addDirtyRegion(flush_rects, &flush_rect_count, clipRect, width, height);
+				}
 #if GEA_UI_SVG
 				for (int k = 0; k < svgExtraCount; ++k)
 				{
@@ -4269,6 +4314,18 @@ namespace gea::embedded::ui
 					// would otherwise never update.)
 					CameraRenderer::positionNativeOverlay(*n, cameraProvider);
 					continue; // camera owns its rect; presented directly below
+				}
+				// The usual frame: the retained surface is already blitted at the
+				// node's size, so a new frame changes only its pixels. Repaint it
+				// like a redrawn <canvas>: the node alone is re-recorded (record()
+				// copies the frame in) and only its rect is flushed. The path below
+				// costs a layout pass and a display-list rebuild every frame instead
+				// (16 ms of a 29 ms frame for a 224x168 preview on the ESP32-S31).
+				if (CameraRenderer::hasRetainedSurface(*n))
+				{
+					markCanvasDirty(i);
+					changed = 1;
+					continue;
 				}
 				n->render.dirty = 1;
 				n->render.layout_dirty = 1;

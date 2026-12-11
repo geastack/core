@@ -2584,9 +2584,19 @@ void GEA_VIEW_HOT_SRAM_SECTION("view_renderer_record_box") ViewRenderer::recordB
 					recordTransformedRoundedRectFill(*n, parentAlpha);
 				} else {
 					ViewGeometry::transformCorners(*n, false, xs, ys);
-					appendFillQuadWithAlpha(xs, ys, n->computedStyle().bg_color, n->computedStyle().bg_alpha, parentAlpha,
-					                        bx0, by0, bx1 - bx0 + 1, by1 - by0 + 1,
-					                        x, y, w, h, true);
+					// A translate/scale keeps the box an upright rectangle: fill it as
+					// one, like an image under the same transform (ImageRenderer's
+					// applyAxisAlignedTransform), not through the anti-aliased quad
+					// rasterizer, which costs a cover-flow veil several times more.
+					const bool upright = xs[0] == xs[3] && xs[1] == xs[2] && ys[0] == ys[1] && ys[2] == ys[3] &&
+					                     xs[1] > xs[0] && ys[2] > ys[0];
+					if (upright)
+						appendFillRectWithAlpha(xs[0], ys[0], xs[1] - xs[0], ys[2] - ys[0], n->computedStyle().bg_color,
+						                        n->computedStyle().bg_alpha, parentAlpha, xs[0], ys[0], xs[1] - xs[0], ys[2] - ys[0]);
+					else
+						appendFillQuadWithAlpha(xs, ys, n->computedStyle().bg_color, n->computedStyle().bg_alpha, parentAlpha,
+						                        bx0, by0, bx1 - bx0 + 1, by1 - by0 + 1,
+						                        x, y, w, h, true);
 				}
 			} else {
 				if (hasAnyRadius(*n)) {

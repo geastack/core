@@ -26,6 +26,9 @@ struct MenuBarFacade {
   // The right-click / control-click menu: a `Menu` handle (host/menu.h), or
   // -1 for the built-in "Quit <App>" menu. May be called before install().
   void setMenu(double menu) const;
+  // A top-level menu `title` in the app's own menu bar, before Window. Again
+  // with the same title replaces it; -1 removes it.
+  void setAppMenu(const std::string &title, double menu) const;
 };
 
 inline constexpr MenuBarFacade MenuBar{};
@@ -40,6 +43,7 @@ bool shown();
 void show();
 void hide();
 void setMenu(double menu);
+void setAppMenu(const std::string &title, double menu);
 // The NSMenu a right-click on the icon shows right now (nullptr off-Mac or
 // before install). For the macOS replay harness, which opens it headlessly.
 void *nativeSecondaryMenu();

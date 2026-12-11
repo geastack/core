@@ -17,6 +17,15 @@ struct ChildNodeListIdentity final {};
 
 class ChildNodeListIterator;
 
+// WebIDL unsigned long maps nonfinite values to zero, truncates and wraps.
+inline std::uint32_t collectionItemIndex(double index)
+{
+  const double integer = std::isfinite(index) ? std::trunc(index) : 0.0;
+  constexpr double modulus = 4294967296.0;
+  const double wrapped = std::fmod(integer, modulus);
+  return static_cast<std::uint32_t>(wrapped < 0 ? wrapped + modulus : wrapped);
+}
+
 class ChildNodeList {
 public:
   ChildNodeList() = default;
@@ -38,14 +47,9 @@ public:
     return parent_.childAt(static_cast<int>(index));
   }
 
-  // WebIDL unsigned long converts nonfinite values to 0, truncates toward
-  // zero and wraps modulo 2^32. Conversion is bounded before the integer cast.
   NodeHandle item(double index) const
   {
-    double integer = std::isfinite(index) ? std::trunc(index) : 0.0;
-    double wrapped = std::fmod(integer, 4294967296.0);
-    if (wrapped < 0) wrapped += 4294967296.0;
-    return itemAt(static_cast<std::uint32_t>(wrapped));
+    return itemAt(collectionItemIndex(index));
   }
 
   // Internal absence is explicit. A host adapter must publish undefined for a

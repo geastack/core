@@ -335,6 +335,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           "gea::host::WindowFacade",
           "gea::embedded::ui::NodeHandle",
           "gea::embedded::ui::ChildNodeList",
+          "gea::embedded::ui::ElementTagCollection",
           "gea::framework::events::EventTarget",
           "gea::framework::events::PointerEvent",
         ],
@@ -344,6 +345,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           Document: "gea::host::DocumentFacade",
           Node: "gea::embedded::ui::NodeHandle",
           NodeList: "gea::embedded::ui::ChildNodeList",
+          HTMLCollection: "gea::embedded::ui::ElementTagCollection",
           ChildNode: "gea::embedded::ui::NodeHandle",
           ParentNode: "gea::embedded::ui::NodeHandle",
           Element: "gea::embedded::ui::NodeHandle",
@@ -1721,6 +1723,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             show: "gea::host::MenuBar.show",
             hide: "gea::host::MenuBar.hide",
             setMenu: "gea::host::MenuBar.setMenu",
+            setAppMenu: "gea::host::MenuBar.setAppMenu",
           },
           __gea_MenuBar: {
             supported: "gea::host::MenuBar.supported",
@@ -1730,6 +1733,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             show: "gea::host::MenuBar.show",
             hide: "gea::host::MenuBar.hide",
             setMenu: "gea::host::MenuBar.setMenu",
+            setAppMenu: "gea::host::MenuBar.setAppMenu",
           },
           Haptics: {
             vibrate: "gea::host::Haptics.vibrate",
@@ -2176,6 +2180,11 @@ export function createGeaHostShims(): HostShimDefinitions {
           querySelectorAll: {
             emit: "gea::embedded::ui::Document::instance().querySelectorAll(({arg0}))",
             returnType: "std::vector<gea::embedded::ui::NodeHandle>",
+          },
+          getElementsByTagName: {
+            emit: "gea::embedded::ui::Document::instance().getElementsByTagName(({arg0}))",
+            returnType: "gea::embedded::ui::ElementTagCollection",
+            stringArguments: [0],
           },
           // The compiled-component runtime builds a fragment for batched list /
           // conditional children. Map it to the native embedded Document so it returns
@@ -3160,7 +3169,11 @@ export function createGeaHostShims(): HostShimDefinitions {
             },
           ],
           length: [
-            { emit: "static_cast<double>(({receiver}).length())", returnType: "double", receiverTypes: ["gea::embedded::ui::ChildNodeList", "NodeList"] },
+            {
+              emit: "static_cast<double>(({receiver}).length())",
+              returnType: "double",
+              receiverTypes: ["gea::embedded::ui::ChildNodeList", "NodeList", "gea::embedded::ui::ElementTagCollection", "HTMLCollection"],
+            },
             {
               emit: "({receiver}).getLength()",
               returnType: "double",
@@ -3421,6 +3434,11 @@ export function createGeaHostShims(): HostShimDefinitions {
             "gea_ir::canvasCreatePanelImageData565($receiver, $args)",
           acquirePanelBuffer: "gea_ir::canvasAcquirePanelBuffer($receiver /*$args*/)",
           putImageData: "gea_ir::canvasPutImageData($receiver, $args)",
+          drawImageData: "gea_ir::canvasDrawImageData($receiver, $args)",
+          pushClip: "gea_ir::canvasPushClip($receiver, $args)",
+          popClip: "gea_ir::canvasPopClip($receiver /*$args*/)",
+          storeBackground: "gea_ir::canvasStoreBackground($receiver, $args)",
+          restoreBackground: "gea_ir::canvasRestoreBackground($receiver, $args)",
           flush: "gea_ir::canvasFlush($receiver /*$args*/)",
           beginBatch: "gea_ir::canvasBeginBatch($receiver /*$args*/)",
           endBatch: "gea_ir::canvasEndBatch($receiver /*$args*/)",
@@ -3437,6 +3455,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           "fillCirclesRgb565Uniform",
           "fillTrianglesRgb565Sorted",
           "putImageData",
+          "drawImageData",
           "beginPath",
           "arc",
           "moveTo",
@@ -3444,6 +3463,10 @@ export function createGeaHostShims(): HostShimDefinitions {
           "closePath",
           "fill",
           "stroke",
+          "pushClip",
+          "popClip",
+          "storeBackground",
+          "restoreBackground",
           "flush",
           "beginBatch",
           "endBatch",
@@ -3916,6 +3939,10 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "gea::host::MenuBar.setMenu({args})",
               returnType: "void",
             },
+            setAppMenu: {
+              emit: "gea::host::MenuBar.setAppMenu({args})",
+              returnType: "void",
+            },
           },
           __gea_MenuBar: {
             supported: {
@@ -3944,6 +3971,10 @@ export function createGeaHostShims(): HostShimDefinitions {
             },
             setMenu: {
               emit: "gea::host::MenuBar.setMenu({args})",
+              returnType: "void",
+            },
+            setAppMenu: {
+              emit: "gea::host::MenuBar.setAppMenu({args})",
               returnType: "void",
             },
           },
@@ -4617,7 +4648,17 @@ export function createGeaHostShims(): HostShimDefinitions {
             emit: "static_cast<double>(({receiver}).compareDocumentPosition({arg0}))",
             returnType: "double",
           }],
-          item: [{ emit: "({receiver}).item({arg0})", returnType: "gea::embedded::ui::NodeHandle", receiverTypes: ["gea::embedded::ui::ChildNodeList", "NodeList"] }],
+          item: [{
+            emit: "({receiver}).item({arg0})",
+            returnType: "gea::embedded::ui::NodeHandle",
+            receiverTypes: ["gea::embedded::ui::ChildNodeList", "NodeList", "gea::embedded::ui::ElementTagCollection", "HTMLCollection"],
+          }],
+          namedItem: [{
+            emit: "({receiver}).namedItem({arg0})",
+            returnType: "gea::embedded::ui::NodeHandle",
+            receiverTypes: ["gea::embedded::ui::ElementTagCollection", "HTMLCollection"],
+            stringArguments: [0],
+          }],
           matches: [{ receiverTypes: [...NODE_HANDLE_RECEIVER_TYPES, ...EVENT_TARGET_RECEIVER_TYPES], emit: "gea::embedded::ui::NodeHandle({receiver}).matches({arg0})", returnType: "bool" }],
           closest: [{ receiverTypes: [...NODE_HANDLE_RECEIVER_TYPES, ...EVENT_TARGET_RECEIVER_TYPES], emit: "gea::embedded::ui::NodeHandle({receiver}).closest({arg0})", returnType: "gea::embedded::ui::NodeHandle" }],
           querySelector: [{ receiverTypes: [...NODE_HANDLE_RECEIVER_TYPES, ...EVENT_TARGET_RECEIVER_TYPES], emit: "gea::embedded::ui::NodeHandle({receiver}).querySelector({arg0})", returnType: "gea::embedded::ui::NodeHandle" }],
@@ -4681,42 +4722,24 @@ export function createGeaHostShims(): HostShimDefinitions {
           // `document` identifier. The receiver carrier and operation role are
           // authenticated by host-runtime-v1 before this physical symbol is used.
           addEventListener: [
-            { receiverTypes: ["gea::host::DocumentFacade"], emit: "gea::embedded::ui::Document::instance().addEventListener({args})", returnType: "void" },
-            // The same member on a NODE, which is a different receiver carrier and
-            // therefore a different physical symbol -- `el.addEventListener('touchstart',
-            // handler)` written imperatively on a `Component<GeaCanvasElement>`'s `this.el`,
-            // the mirror of the `onClick={...}` a template states declaratively.
-            //
-            // Registration is the engine's own `NodeHandle::addEventListener`
-            // (`packages/engine/ui/node.h`), reached through the compiler runtime's
-            // adapter rather than named directly, because two facts about a node
-            // listener are not in the call the program wrote:
-            //
-            //   - the engine dispatches a pointer event to the node the hit test
-            //     named and does NOT walk ancestors, so a listener that must fire for
-            //     a descendant hit is registered on `body()` behind a
-            //     `Tree::containsNode` guard, with `currentTarget`/`eventPhase` set
-            //     for the handler's duration -- exactly what `cpp-mounted-lowering.ts`
-            //     emits for a mounted element listener (its `mount_*` output puts
-            //     every click listener on the body, none on a node);
-            //   - `addEventListener` takes `const char *` and a
-            //     `gea::framework::events::EventListener`, and the handler the
-            //     program passes is a compiler-side callable carrier.
-            //
-            // Both are properties of the compiler's own carriers, so the adapter is
-            // where they belong; this table states WHICH adapter, which is the
-            // question a shim table exists to answer. `void`, not the boxed
-            // `gea_cpp_value` the `Document` row above returns: nothing about a node
-            // listener registration is dynamic, and the declaration says `void`.
+            { receiverTypes: ["gea::host::DocumentFacade"], emit: "gea::embedded::ui::Document::instance().addEventListener({args})", returnType: "void", perNativeReceiver: true },
+            // Explicit DOM registration is allocation-owned and preserves the
+            // callback identity and capture options used by removeEventListener.
+            // JSX attribute handlers keep their legacy delegation adapter.
             {
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
-              emit: "gea::jsx::detail::addNodeListener({receiver}, {arg0}, {arg1})",
+              emit: "gea::runtime::host::addDomEventListener({receiver}, {args})",
               returnType: "void",
+              perNativeReceiver: true,
             },
           ],
-          // Options are ordinary configuration properties; callback and event carriers stay typed.
           removeEventListener: [
             { receiverTypes: ["gea::host::DocumentFacade"], emit: "gea::embedded::ui::Document::instance().removeEventListener({args})", returnType: "void" },
+            {
+              receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
+              emit: "gea::runtime::host::removeDomEventListener({receiver}, {args})",
+              returnType: "void",
+            },
           ],
           appendChild: [
             {

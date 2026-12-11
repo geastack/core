@@ -5,6 +5,7 @@
 #include "display.h"
 #include "graphics/font.h"
 #include "pixel.h"
+#include "canvas_hw.h"
 
 #include <algorithm>
 #include <atomic>
@@ -2033,6 +2034,18 @@ void Canvas::fillRect(int x, int y, int w, int h, pixel::native_t color)
 			return;
 		}
 #endif
+#if GEA_CANVAS_HW
+		// A large fill is one PPA job (canvas_hw.h): a DMA write, without the
+		// CPU's cache-line fills of the rows it overwrites.
+		if (regionH_ <= 0 && canvas_hw::worth(count, y1 - y0 + 1)) {
+			const canvas_hw::Picture picture{pixels_, stride_, height_};
+			if (canvas_hw::usable(picture) &&
+			    canvas_hw::fill(picture, x0, rowToPhysical(flipRows_ ? y1 : y0), count, y1 - y0 + 1, c)) {
+				markDirty(x0, y0, x1, y1);
+				return;
+			}
+		}
+#endif
 #if !GEA_PIXEL_STORAGE_PACKED
 		// Entire physical rows are one contiguous span. In particular, an owned
 		// canvas background needs one PIE pattern setup rather than one per row.
@@ -2162,6 +2175,17 @@ void Canvas::fillRect(int x, int y, int w, int h, pixel::native_t color)
 			return;
 		}
 #endif
+#if GEA_CANVAS_HW
+		if (regionH_ <= 0 && canvas_hw::worth(x1 - x0 + 1, y1 - y0 + 1)) {
+			const canvas_hw::Picture picture{pixels_, stride_, height_};
+			if (canvas_hw::usable(picture) &&
+			    canvas_hw::fillBlend(picture, x0, rowToPhysical(flipRows_ ? y1 : y0), x1 - x0 + 1, y1 - y0 + 1, c,
+			                         static_cast<std::uint8_t>(a))) {
+				markDirty(x0, y0, x1, y1);
+				return;
+			}
+		}
+#endif
 #if GEA_CANVAS_CONST_BLEND
 		// Every pixel blends the same colour at the same alpha: one table per call.
 		if ((x1 - x0 + 1) * (y1 - y0 + 1) >= kConstBlendMinSpan) {
@@ -2186,6 +2210,30 @@ void Canvas::fillRect(int x, int y, int w, int h, pixel::native_t color)
 		}
 		markDirty(x0, y0, x1, y1);
 	}
+}
+
+bool Canvas::hwScaledBlit(const pixel::native_t *src, int src_w, int src_h, int dx, int dy, int dst_w, int dst_h)
+{
+#if GEA_CANVAS_HW
+	if (!pixels_ || !src || flipRows_ || regionH_ > 0) return false;
+	// The resampled image is staged whole in scratch: keep that bounded.
+	if (static_cast<long long>(dst_w) * dst_h > 1024LL * 1024) return false;
+	const ClipRect *clip = &clipStack_[clipDepth_];
+	const int x0 = std::max(std::max(dx, 0), clip->x0);
+	const int y0 = std::max(std::max(dy, 0), clip->y0);
+	const int x1 = std::min(std::min(dx + dst_w - 1, width_ - 1), clip->x1);
+	const int y1 = std::min(std::min(dy + dst_h - 1, height_ - 1), clip->y1);
+	if (x0 > x1 || y0 > y1 || !canvas_hw::worth(x1 - x0 + 1, y1 - y0 + 1)) return false;
+	const canvas_hw::Picture picture{pixels_, stride_, height_};
+	if (!canvas_hw::usable(picture) ||
+	    !canvas_hw::scale(picture, x0, rowToPhysical(y0), src, src_w, src_h, dst_w, dst_h, x0 - dx, y0 - dy, x1 - x0 + 1, y1 - y0 + 1))
+		return false;
+	markDirty(x0, y0, x1, y1);
+	return true;
+#else
+	(void)src, (void)src_w, (void)src_h, (void)dx, (void)dy, (void)dst_w, (void)dst_h;
+	return false;
+#endif
 }
 
 void Canvas::fillRectOpaque(int x, int y, int w, int h, pixel::native_t color)
@@ -2220,6 +2268,16 @@ void Canvas::fillRectOpaque(int x, int y, int w, int h, pixel::native_t color)
 #endif
 
 	const int count = x1 - x0 + 1;
+#if GEA_CANVAS_HW
+	if (regionH_ <= 0 && canvas_hw::worth(count, y1 - y0 + 1)) {
+		const canvas_hw::Picture picture{pixels_, stride_, height_};
+		if (canvas_hw::usable(picture) &&
+		    canvas_hw::fill(picture, x0, rowToPhysical(flipRows_ ? y1 : y0), count, y1 - y0 + 1, color)) {
+			markDirty(x0, y0, x1, y1);
+			return;
+		}
+	}
+#endif
 #if !GEA_PIXEL_STORAGE_PACKED
 	const std::size_t fillPixels = static_cast<std::size_t>(count) * (y1 - y0 + 1);
 	if (x0 == 0 && count == stride_ && regionH_ <= 0 &&
@@ -4205,6 +4263,50 @@ void Canvas::fillRoundedRect(int x, int y, int w, int h, int tl, int tr, int br,
 	const float firstOffset = useAntialias ? antialiasOffsetWithKernel(0, aaSamples, kernelWidth) : 0.0f;
 	const float lastOffset = useAntialias ? antialiasOffsetWithKernel(aaSamples - 1, aaSamples, kernelWidth) : 0.0f;
 
+#if GEA_CANVAS_HW
+	// A large box: its interior, where every pixel is fully covered, is one PPA
+	// fill or blend (canvas_hw.h); the shape is then drawn as before, clipped to
+	// the four bands around that interior, so corners and antialiased edges come
+	// out exactly as they always have.
+	{
+		static thread_local bool splitting = false;
+		const int pad = useAntialias ? edgePad + 2 : 0;
+		const ClipRect *outer = &clipStack_[clipDepth_];
+		const int bx0 = std::max(std::max(x + pad, outer->x0), 0);
+		const int bx1 = std::min(std::min(x + w - 1 - pad, outer->x1), width_ - 1);
+		const int by0 = std::max(std::max(y + top_r + pad, outer->y0), 0);
+		const int by1 = std::min(std::min(y + h - 1 - bot_r - pad, outer->y1), height_ - 1);
+		if (!splitting && clipDepth_ < Canvas::kMaxClipDepth - 1 && regionH_ <= 0 && bx0 <= bx1 && by0 <= by1 && canvas_hw::worth(bx1 - bx0 + 1, by1 - by0 + 1)
+#if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+		    && !landscapeRot_
+#endif
+		) {
+			const canvas_hw::Picture picture{pixels_, stride_, height_};
+			const int bw = bx1 - bx0 + 1, bh = by1 - by0 + 1;
+			const int prow = rowToPhysical(flipRows_ ? by1 : by0);
+			if (canvas_hw::usable(picture) &&
+			    (globalAlpha_ >= 255 ? canvas_hw::fill(picture, bx0, prow, bw, bh, color)
+			                         : canvas_hw::fillBlend(picture, bx0, prow, bw, bh, color, globalAlpha_))) {
+				markDirty(bx0, by0, bx1, by1);
+				splitting = true;
+				const int big = 1 << 20;
+				const int bands[4][4] = {
+					{-big, -big, 2 * big, by0 + big},          // above the interior
+					{-big, by1 + 1, 2 * big, big},             // below it
+					{-big, by0, bx0 + big, bh},                // left of it
+					{bx1 + 1, by0, big, bh}};                  // right of it
+				for (const auto &b : bands) {
+					pushClip(b[0], b[1], b[2], b[3]);
+					fillRoundedRect(x, y, w, h, tl, tr, br, bl, color);
+					popClip();
+				}
+				splitting = false;
+				return;
+			}
+		}
+	}
+#endif
+
 	const ClipRect *clip = &clipStack_[clipDepth_];
 	int row0 = y;
 	int row1 = y + h - 1;
@@ -4818,6 +4920,21 @@ void Canvas::drawImage(
 	std::uint8_t global_alpha = globalAlpha_;
 	if (global_alpha == 0) return;
 
+#if GEA_CANVAS_HW
+	// A large opaque image, copied or faded in, is one PPA job (canvas_hw.h).
+	if (!alpha && !flipRows_ && regionH_ <= 0 && canvas_hw::worth(row_w, sy1 - sy0 + 1)) {
+		const canvas_hw::Picture picture{pixels_, stride_, height_};
+		if (canvas_hw::usable(picture) &&
+		    (global_alpha == 255
+		         ? canvas_hw::copy(picture, dst_x, rowToPhysical(dy + sy0), row_w, sy1 - sy0 + 1, src, src_w, src_h, sx0, sy0)
+		         : canvas_hw::blendImage(picture, dst_x, rowToPhysical(dy + sy0), row_w, sy1 - sy0 + 1, src, src_w, src_h, sx0, sy0,
+		                                 global_alpha))) {
+			markDirty(dst_x, dy + sy0, dx + sx1, dy + sy1);
+			return;
+		}
+	}
+#endif
+
 	// Fast path: fully opaque drawImage (no per-pixel mask, no global alpha) -
 	// becomes a row-level memcpy, dropping the per-pixel function-call and
 	// clip-check overhead that dominated when many small tiles were drawn.
@@ -4972,6 +5089,13 @@ void Canvas::drawImage(
 		drawImage(src, alpha, src_w, src_h, dx, dy);
 		return;
 	}
+
+#if GEA_CANVAS_HW
+	// An opaque image resampled by the PPA (canvas_hw.h): its scaler filters, so
+	// a magnified image comes back smooth at the cost of DMA instead of the
+	// bilinear loop below.
+	if (!alpha && globalAlpha_ == 255 && hwScaledBlit(src, src_w, src_h, dx, dy, dst_w, dst_h)) return;
+#endif
 
 	// Opaque nearest-neighbor fast path: map tiles (and other photos) load
 	// opaque with no alpha buffer, and mid-gesture scaling doesn't need
@@ -5321,6 +5445,55 @@ void Canvas::drawImageRounded(
 	const int x1 = std::min(std::min(dx + dst_w - 1, width_ - 1), clip->x1);
 	const int y1 = std::min(std::min(dy + dst_h - 1, height_ - 1), clip->y1);
 	if (x0 > x1 || y0 > y1) return;
+
+#if GEA_CANVAS_HW
+	// The PPA resamples the whole rectangle; the pixels it lays over the four
+	// corners outside the rounding are put back from a copy taken first. Only a
+	// magnification can go to it (canvas_hw::scale).
+	if (!alpha && globalAlpha_ == 255 && dst_w > src_w && dst_h > src_h) {
+		const int rtl = clampedCornerRadius(tl, dst_w, dst_h), rtr = clampedCornerRadius(tr, dst_w, dst_h);
+		const int rbr = clampedCornerRadius(br, dst_w, dst_h), rbl = clampedCornerRadius(bl, dst_w, dst_h);
+		struct Corner { int lx, ly, size; } corners[4] = {
+			{0, 0, rtl}, {dst_w - rtr, 0, rtr}, {dst_w - rbr, dst_h - rbr, rbr}, {0, dst_h - rbl, rbl}};
+		std::size_t saved = 0;
+		for (const Corner &k : corners) saved += static_cast<std::size_t>(k.size) * k.size;
+		if (saved * 4 <= static_cast<std::size_t>(dst_w) * dst_h) {
+			pixel::native_t *keep = canvas_hw::cornerBuffer(saved);
+			if (keep) {
+				// Visible part of each corner square, in canvas coordinates.
+				auto span = [&](const Corner &k, int *cx0, int *cy0, int *cx1, int *cy1) {
+					*cx0 = std::max(x0, dx + k.lx);
+					*cy0 = std::max(y0, dy + k.ly);
+					*cx1 = std::min(x1, dx + k.lx + k.size - 1);
+					*cy1 = std::min(y1, dy + k.ly + k.size - 1);
+					return k.size > 0 && *cx0 <= *cx1 && *cy0 <= *cy1;
+				};
+				pixel::native_t *w = keep;
+				for (const Corner &k : corners) {
+					int cx0, cy0, cx1, cy1;
+					if (!span(k, &cx0, &cy0, &cx1, &cy1)) continue;
+					for (int py = cy0; py <= cy1; py++) {
+						std::memcpy(w, &pixels_[rowToPhysical(py) * stride_ + cx0], static_cast<std::size_t>(cx1 - cx0 + 1) * sizeof(pixel::native_t));
+						w += cx1 - cx0 + 1;
+					}
+				}
+				if (hwScaledBlit(src, src_w, src_h, dx, dy, dst_w, dst_h)) {
+					const pixel::native_t *r = keep;
+					for (const Corner &k : corners) {
+						int cx0, cy0, cx1, cy1;
+						if (!span(k, &cx0, &cy0, &cx1, &cy1)) continue;
+						for (int py = cy0; py <= cy1; py++) {
+							pixel::native_t *row = &pixels_[rowToPhysical(py) * stride_];
+							for (int px = cx0; px <= cx1; px++, r++)
+								if (!insideRoundedImageRect(px - dx, py - dy, dst_w, dst_h, tl, tr, br, bl)) row[px] = *r;
+						}
+					}
+					return;
+				}
+			}
+		}
+	}
+#endif
 
 	// CIRCLE fast path. A square destination of odd side 2r+1 with all four
 	// radii at r is exactly the disc (lx-r)^2 + (ly-r)^2 <= r^2 -- identical to

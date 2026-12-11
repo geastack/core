@@ -4703,7 +4703,10 @@ if (reactApp && (projectOption || fs.existsSync(path.join(appDir, 'tsconfig.json
   projectOption = path.join(outDir, 'gea-react.tsconfig.json')
   writeFileIfChanged(projectOption, JSON.stringify({
     extends: baseProject,
-    compilerOptions: { jsx: 'react', jsxFactory: 'createElement' },
+    // Vite has already lowered the React entry and its JSX modules. An
+    // automatic TypeScript mode would add an implicit runtime lookup to
+    // unrelated JavaScript modules outside the bundler's resolver map.
+    compilerOptions: { jsx: 'preserve' },
   }, null, 2) + '\n')
 }
 if (projectOption) {

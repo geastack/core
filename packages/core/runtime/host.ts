@@ -486,6 +486,7 @@ declare const __gea_MenuBar: {
   show(): void
   hide(): void
   setMenu(menu: number): void
+  setAppMenu(title: string, menu: number): void
 }
 declare const __gea_Haptics: {
   vibrate(durationMs: number, strength: number): boolean
@@ -1492,6 +1493,10 @@ export const MenuBar = {
   /** The right-click menu; null restores the built-in "Quit <App>" menu. */
   setMenu(menu: Menu | null): void {
     __gea_MenuBar.setMenu(menu === null ? -1 : menu.nativeHandle())
+  },
+  /** A top-level menu `title` in the app's own menu bar (before Window); null removes it. */
+  setAppMenu(title: string, menu: Menu | null): void {
+    __gea_MenuBar.setAppMenu(title, menu === null ? -1 : menu.nativeHandle())
   },
 }
 export const Haptics = {

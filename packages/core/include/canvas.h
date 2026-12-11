@@ -320,6 +320,10 @@ private:
 	void markDirtyClipped(int x0, int y0, int x1, int y1);
 	void addDirtyRect(int x0, int y0, int x1, int y1);
 	bool fillCircleNoDirty(int cx, int cy, int r, pixel::native_t color);
+	// An opaque image resampled to dst_w x dst_h by the 2D hardware, when the
+	// target has one and the job suits it (engine/canvas_hw.h); false otherwise,
+	// with nothing drawn.
+	bool hwScaledBlit(const pixel::native_t *src, int src_w, int src_h, int dx, int dy, int dst_w, int dst_h);
 	void fillQuarterCircle(int cx, int cy, int r, int quadrant, pixel::native_t color);
 	void fillCircleBox(int x, int y, int size, pixel::native_t color);
 	void drawRasterizedText(const char *text, int x, int y, pixel::native_t color, const RasterizedFont &font);

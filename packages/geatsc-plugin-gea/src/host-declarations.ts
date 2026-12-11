@@ -228,6 +228,7 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ['gea::host::MenuBar.show', geaHostDeclarations],
       ['gea::host::MenuBar.hide', geaHostDeclarations],
       ['gea::host::MenuBar.setMenu', geaHostDeclarations],
+      ['gea::host::MenuBar.setAppMenu', geaHostDeclarations],
       ['gea::host::Haptics.vibrate', geaHostDeclarations],
       ['gea::host::BackgroundSession.start', geaHostDeclarations],
       ['gea::host::BackgroundSession.stop', geaHostDeclarations],
