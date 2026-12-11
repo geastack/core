@@ -170,6 +170,8 @@ export interface GeaWindow {
   getSelection(this: GeaWindow): GeaDocumentSelection
   /** The native window does not provide the browser ErrorEvent constructor. */
   readonly ErrorEvent?: undefined
+  readonly AnimationEvent?: undefined
+  readonly TransitionEvent?: undefined
   readonly HTMLIFrameElement: GeaHTMLIFrameElementInterface
   readonly attachEvent?: undefined
   readonly detachEvent?: undefined
@@ -303,7 +305,10 @@ declare global {
   function setTimeout(callback: (value: undefined) => void, delayMs?: number): number
   /** @gea-host-inert */
   function clearTimeout(id?: number): void
-  /** @gea-host-no-property-writes */
+  /**
+   * @gea-host-no-property-writes
+   * @gea-host-deferred-callback
+   */
   function setInterval(callback: () => void, delayMs?: number): number
   /** @gea-host-no-property-writes */
   function clearInterval(id: number): void
@@ -346,6 +351,18 @@ declare global {
     // fillText anchors the top of the line box, which carries ascender and
     // descender the glyphs do not fill, so subtracting half the font size sags.
     measureTextInkCenter(text: string): number
+    // Clips every draw that follows to the rectangle (intersected with any clip
+    // already pushed) until the matching popClip. flush() drops clips still pushed.
+    // A draw under a clip never stands in for the display's backdrop prefill, so a
+    // canvas repainted in clipped regions keeps exactly the pixels it left there.
+    pushClip(x: number, y: number, width: number, height: number): void
+    popClip(): void
+    // A second copy of the canvas's pixels, for a picture drawn in layers:
+    // storeBackground copies the rectangle (under any clip) into it, and
+    // restoreBackground copies it back over the canvas, so a region can be
+    // repainted from the layers below without redrawing them.
+    storeBackground(x: number, y: number, width: number, height: number): void
+    restoreBackground(x: number, y: number, width: number, height: number): void
     drawImageCircle(
       image: GeaEmbeddedImage,
       dx: number,
@@ -537,6 +554,14 @@ export interface EventTarget {
 export interface NodeList {
   readonly length: number
   item(index: number): Node | null
+}
+
+/** Live view of matching elements in document tree order. */
+export interface HTMLCollection {
+  readonly length: number
+  readonly [index: number]: Element | undefined
+  item(index: number): Element | null
+  namedItem(name: string): Element | null
 }
 
 export interface Node extends EventTarget {
@@ -765,6 +790,8 @@ export interface Document {
   querySelector(selector: string): Element | null
   /** @gea-host-fresh-ordinary-result */
   querySelectorAll(selector: string): readonly Element[]
+  /** @gea-host-fresh-ordinary-result */
+  getElementsByTagName(qualifiedName: string): HTMLCollection
   /**
    * @gea-host-fresh-ordinary-result
    * @gea-host-fresh-result-no-enumerable-own-properties
@@ -817,6 +844,7 @@ export interface Document {
   /**
    * @gea-host-fresh-ordinary-result
    * @gea-host-string-coercion-only
+   * @gea-host-fresh-result-absent-property Symbol.toStringTag
    */
   createTextNode(text: string): Node
   /** @gea-host-fresh-ordinary-result */
@@ -1766,6 +1794,18 @@ export interface CanvasRenderingContext2D {
   // fillText anchors the top of the line box, which carries ascender and
   // descender the glyphs do not fill, so subtracting half the font size sags.
   measureTextInkCenter(text: string): number
+  // Clips every draw that follows to the rectangle (intersected with any clip
+  // already pushed) until the matching popClip. flush() drops clips still pushed.
+  // A draw under a clip never stands in for the display's backdrop prefill, so a
+  // canvas repainted in clipped regions keeps exactly the pixels it left there.
+  pushClip(x: number, y: number, width: number, height: number): void
+  popClip(): void
+  // A second copy of the canvas's pixels, for a picture drawn in layers:
+  // storeBackground copies the rectangle (under any clip) into it, and
+  // restoreBackground copies it back over the canvas, so a region can be
+  // repainted from the layers below without redrawing them.
+  storeBackground(x: number, y: number, width: number, height: number): void
+  restoreBackground(x: number, y: number, width: number, height: number): void
   drawImage(image: GeaEmbeddedImage, dx: number, dy: number): void
   drawImage(image: GeaEmbeddedImage, dx: number, dy: number, width: number, height: number): void
   // Draw an image masked to a circle inscribed in the destination box. Lets an
@@ -1813,6 +1853,13 @@ export interface CanvasRenderingContext2D {
   acquirePanelBuffer(): number
   /** Draw an `ImageData565` with its top-left corner at (dx, dy): one blit. */
   putImageData(image: ImageData565, dx: number, dy: number): void
+  /**
+   * Draw a whole `ImageData565` scaled into the (dx, dy, width, height) box,
+   * opaque like `putImageData`. On a board with a pixel-processing accelerator
+   * (the ESP32-P4 / S31 PPA) the scale is done in hardware, so an app can
+   * render at a low resolution and present it full size for free.
+   */
+  drawImageData(image: ImageData565, dx: number, dy: number, width: number, height: number): void
   /** Draw only the dirty rectangle of an `ImageData565`, at (dx + dirtyX, dy + dirtyY). */
   putImageData(
     image: ImageData565,
@@ -2448,6 +2495,12 @@ export interface MenuBarController {
    * A left click keeps toggling the panel.
    */
   setMenu(menu: Menu | null): void
+  /**
+   * A top-level menu `title` in the app's own menu bar (macOS), before the
+   * Window menu. Calling it again with the same title replaces it; null
+   * removes it. Works in a normal windowed app; `install()` is not needed.
+   */
+  setAppMenu(title: string, menu: Menu | null): void
 }
 
 export declare const MenuBar: MenuBarController

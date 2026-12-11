@@ -128,6 +128,7 @@ void resetNodeSlot(TreeState &state, int id)
 	releaseRareStyle(state.nodes[id].mutableStyle().rare_style);  // frees the cold-style block
 #endif
 	state.classLists[id].clear();
+	CanvasRenderingContext2D::releaseBackground(id);
 	state.canvases.remove(id);
 #if GEA_UI_SVG
 	svg::releaseNode(id);
@@ -395,6 +396,28 @@ int Tree::createAudio()
 }
 int Tree::createVirtualList() { return createNode(NodeType::VirtualList); }
 
+// Bumped by every Tree::refresh. A canvas's binding (owned bitmap or the
+// display framebuffer) is decided against the laid-out tree, so between two
+// refreshes it stands; see the cache in ensureCanvas.
+unsigned gTreeRefreshSerial = 0;
+
+namespace {
+// ensureCanvas is called for every draw (the context looks its surface up
+// each time), and deciding the binding scans every node. One canvas drawn
+// many times a frame (Nimbus: hundreds of small draws) paid ~60 us a draw
+// for it. Within a refresh the answer is the same; the slot's live surface
+// is still compared, so a rebind, a removed node or a resize misses.
+struct EnsureCanvasCache {
+	int id = -1;
+	int width = 0;
+	int height = 0;
+	int nodeCount = 0;
+	unsigned serial = 0;
+	const gea::framework::graphics::Canvas *canvas = nullptr;
+};
+EnsureCanvasCache gEnsureCanvasCache;
+}  // namespace
+
 gea::framework::graphics::Canvas *Tree::ensureCanvas(int id, int width, int height)
 {
 	CanvasRenderingContext2D::materializeRetainedCanvas(id);
@@ -426,6 +449,10 @@ gea::framework::graphics::Canvas *Tree::ensureCanvas(int id, int width, int heig
 
 	auto *slot = state.canvases.ensure(id);
 	if (!slot) return nullptr;
+	auto &cache = gEnsureCanvasCache;
+	if (cache.canvas && cache.id == id && cache.width == width && cache.height == height &&
+	    cache.nodeCount == state.nodeCount && cache.serial == gTreeRefreshSerial && slot->canvas() == cache.canvas)
+		return slot->canvas();
 	const auto previousMode = slot->mode;
 	const auto *previousCanvas = slot->canvas();
 	const int previousWidth = slot->width;
@@ -449,6 +476,7 @@ gea::framework::graphics::Canvas *Tree::ensureCanvas(int id, int width, int heig
 		markNodeDisplayCommandsDirty(id);
 	}
 
+	cache = EnsureCanvasCache{id, width, height, state.nodeCount, gTreeRefreshSerial, canvas};
 	return canvas;
 }
 

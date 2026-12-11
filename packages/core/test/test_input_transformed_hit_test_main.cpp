@@ -172,5 +172,29 @@ int main() {
     return 1;
   }
 
+  // A node created before the app mounts (a detached probe, an Image) takes
+  // id 0 and the mounted root a later id. Pointer input walks from the mounted
+  // root: walking from node 0 found that detached node and nothing on screen,
+  // so every tap in such an app went nowhere.
+  tree.clear();
+  const int detachedId = tree.createView();
+  const int laterRootId = tree.createView();
+  const int laterButtonId = tree.createButton();
+  NodeHandle(laterRootId).appendChild(NodeHandle(laterButtonId));
+  tree.mount(laterRootId, 120, 120);
+  assert(detachedId == 0 && tree.mountedRoot() == laterRootId);
+  Node &laterButton = tree.node(laterButtonId);
+  laterButton.layout.x = 10;
+  laterButton.layout.y = 10;
+  laterButton.layout.width = 40;
+  laterButton.layout.height = 40;
+  if (tree.hitTestNode(20, 20) != laterButtonId) {
+    std::fprintf(stderr,
+                 "[test_input_transformed_hit_test] expected a hit inside a "
+                 "root mounted after a detached node, got %d\n",
+                 tree.hitTestNode(20, 20));
+    return 1;
+  }
+
   return 0;
 }

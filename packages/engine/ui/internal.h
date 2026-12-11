@@ -689,6 +689,10 @@ void rootScrollImageHoldTick();
 	public:
 		static void record(const Node &node);
 		static void positionNativeOverlay(const Node &node, CameraSurfaceProvider *provider);
+		// Whether the node's retained surface already exists at the node's size
+		// in framebuffer mode: a new frame then changes only those pixels, and
+		// the node can repaint like a redrawn <canvas> (pixels-only).
+		static bool hasRetainedSurface(const Node &node);
 	};
 
 	// Plays a <lottie> leaf: loads its compiled program from `src`, advances it

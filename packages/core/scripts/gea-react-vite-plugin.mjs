@@ -26,38 +26,30 @@ export function reactViteConfig({ appDir, entry, baseConfigPath }) {
       if (id !== entryFile && (file.startsWith('..') || file.split(sep).includes('node_modules') || !/\.[jt]sx$/.test(file))) return
       const program = parseTsx(code).program
       const imports = program.body.filter((statement) => statement.type === 'ImportDeclaration' && statement.importKind !== 'type')
-      const reactImport = imports.find((statement) => statement.source.value === 'react' &&
-        statement.specifiers.some((binding) => binding.type === 'ImportSpecifier'))
-      const factory = reactImport?.specifiers.find((binding) =>
-        binding.type === 'ImportSpecifier' && binding.importKind !== 'type' && binding.imported.name === 'createElement'
-      )
-      const factoryName = factory?.local.name ?? 'createElement'
       const edits = []
       const insert = (index, text) => edits.push({ start: index, end: index, text })
-      if (!factory) {
-        const firstNamed = reactImport?.specifiers.find((binding) => binding.type === 'ImportSpecifier')
-        if (firstNamed) insert(firstNamed.start, 'createElement, ')
-        else insert(0, "import { createElement } from 'react'\n")
-      }
       if (id === entryFile && !imports.some((statement) => statement.source.value === 'react-dom/client' || statement.source.value === 'react-dom')) {
         const exported = program.body.find((statement) => statement.type === 'ExportDefaultDeclaration')
         const component = exported?.declaration
         if (component?.type !== 'FunctionDeclaration' || !component.id)
           this.error('The React entry must default-export a named component function or mount itself with React DOM.')
+        let mountFactory = '__geaReactMount'
+        while (code.includes(mountFactory)) mountFactory += '$'
         edits.push({ start: exported.start, end: component.start, text: '' })
-        insert(reactImport?.end ?? 0, "\nimport { createRoot } from 'react-dom/client'\n")
         insert(code.length, `
+import { createRoot } from 'react-dom/client'
+import { jsx as ${mountFactory} } from 'react/jsx-runtime'
 const appRoot = document.getElementById('app')
 if (appRoot === null) throw new Error('Missing native app root')
 const container = document.createElement('div')
 appRoot.appendChild(container)
-createRoot(container).render(${factoryName}(${component.id.name}))
+createRoot(container).render(${mountFactory}(${component.id.name}, {}))
 `)
       }
       for (const edit of edits.sort((left, right) => right.start - left.start || right.end - left.end))
         code = code.slice(0, edit.start) + edit.text + code.slice(edit.end)
       const result = await transformWithOxc(code, id, {
-        jsx: { runtime: 'classic', pragma: factoryName },
+        jsx: { runtime: 'automatic', importSource: 'react' },
         target: 'es2022'
       })
       lowered.add(id)
@@ -72,6 +64,7 @@ createRoot(container).render(${factoryName}(${component.id.name}))
       resolve: {
         alias: [
           { find: /^react$/, replacement: production('react', 'react.production.js') },
+          { find: /^react\/jsx-runtime$/, replacement: production('react/jsx-runtime', 'react-jsx-runtime.production.js') },
           { find: /^react-dom$/, replacement: production('react-dom', 'react-dom.production.js') },
           { find: /^react-dom\/client$/, replacement: production('react-dom/client', 'react-dom-client.production.js') },
           { find: /^scheduler$/, replacement: production('scheduler', 'scheduler.production.js') },

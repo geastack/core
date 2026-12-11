@@ -173,6 +173,18 @@ extern "C" __attribute__((weak)) void gea_render_parallel_merge_dirty() {}
 // so the two band-replay cores don't share single-threaded static buffers. Weak
 // default 0 on single-core/native targets.
 extern "C" __attribute__((weak)) int gea_current_render_core() { return 0; }
+// Scratch banks for drawers that keep tables or row buffers across calls: a full-
+// screen replay splits into a top and bottom band on two cores, and both draw the
+// same gradient at once. One shared row buffer let each core blit rows the other
+// was filling; one shared dither table let one core read entries the other was
+// rebuilding for a different gradient (Sonora's album glow, drawn half-wide and
+// streaked on the first frame of every background fade).
+constexpr int kRenderScratchBanks = 2;
+static inline int renderScratchBank()
+{
+	const int core = gea_current_render_core();
+	return core > 0 ? core % kRenderScratchBanks : 0;
+}
 
 
 // SRAM-staged dirty-region replay. On boards whose framebuffer raster is bus-bound
@@ -6209,14 +6221,21 @@ int gLastScrollUiFrame = -1000;
 					std::uint8_t keyA[4];
 					std::uint32_t lastUse;
 				};
+				const int scratchBank = renderScratchBank();
 #if GEA_EMBEDDED_LAZY_GRADIENT_LUTS
-				static auto lutStorage = std::make_unique<std::array<LutSlot, GEA_EMBEDDED_GRADIENT_LUT_SLOTS>>();
+				static std::unique_ptr<std::array<LutSlot, GEA_EMBEDDED_GRADIENT_LUT_SLOTS>> lutStorageByBank[kRenderScratchBanks];
+				auto &lutStorage = lutStorageByBank[scratchBank];
+				if (!lutStorage)
+					lutStorage = std::make_unique<std::array<LutSlot, GEA_EMBEDDED_GRADIENT_LUT_SLOTS>>();
 				auto &lutSlots = *lutStorage;
 #else
-				static LutSlot lutSlots[GEA_EMBEDDED_GRADIENT_LUT_SLOTS] = {};
+				static LutSlot lutSlotsByBank[kRenderScratchBanks][GEA_EMBEDDED_GRADIENT_LUT_SLOTS] = {};
+				auto &lutSlots = lutSlotsByBank[scratchBank];
 #endif
-				static bool lutInit = false;
-				static std::uint32_t lutUseCounter = 0;
+				static bool lutInitByBank[kRenderScratchBanks] = {};
+				static std::uint32_t lutUseCounterByBank[kRenderScratchBanks] = {};
+				bool &lutInit = lutInitByBank[scratchBank];
+				std::uint32_t &lutUseCounter = lutUseCounterByBank[scratchBank];
 				if (!lutInit)
 				{
 					for (auto &slot : lutSlots)
@@ -6301,13 +6320,14 @@ int gLastScrollUiFrame = -1000;
 				const float fMinProjection = static_cast<float>(minProjection);
 				const float invSpanPermille = 1000.0f / static_cast<float>(projectionSpan);
 #if GEA_EMBEDDED_RENDERER_LINEAR_GRADIENTS
-				static
-#endif
+				static gea::framework::graphics::pixel::native_t rowColorByBank[kRenderScratchBanks][gea::platform::display::kWidth];
+				static uint8_t rowAlphaByBank[kRenderScratchBanks][gea::platform::display::kWidth];
+				gea::framework::graphics::pixel::native_t *const rowColor = rowColorByBank[scratchBank];
+				uint8_t *const rowAlpha = rowAlphaByBank[scratchBank];
+#else
 				gea::framework::graphics::pixel::native_t rowColor[gea::platform::display::kWidth];
-#if GEA_EMBEDDED_RENDERER_LINEAR_GRADIENTS
-				static
-#endif
 				uint8_t rowAlpha[gea::platform::display::kWidth];
+#endif
 				for (int y = y0; y <= y1; y++)
 				{
 					int rowX0 = x0;
@@ -6380,8 +6400,10 @@ int gLastScrollUiFrame = -1000;
 				// Once the gradient has been identical for 2 frames, render it in full into
 				// the cache buffer (reusing the LUT/projection just computed); subsequent
 				// frames hit the blit fast-path above. One-time ~full-screen render; writes
-				// only into bgBuf (no framebuffer/dirty side effects).
-				if (bgCacheable)
+				// only into bgBuf (no framebuffer/dirty side effects). The first render
+				// core bakes alone: the other band's core may be blitting this cache, and
+				// this and the translucent cache below are shared, not banked.
+				if (bgCacheable && scratchBank == 0)
 				{
 					if (std::memcmp(bgKeyNow, bgLastKey, sizeof bgKeyNow) == 0)
 					{
@@ -6450,7 +6472,7 @@ int gLastScrollUiFrame = -1000;
 
 				// Bake the translucent static gradient into the alpha-capable cache once its
 				// parameters have been stable for 2 frames.
-				if (transCacheable)
+				if (transCacheable && scratchBank == 0)
 				{
 					// Row filler: vertical gradients fill the constant-permille 4-pattern
 					// at store speed; other angles keep the closed-form per-pixel math the
@@ -6641,15 +6663,28 @@ int gLastScrollUiFrame = -1000;
 				// calls keyed by the color stops (mirrors LinearGradientDrawer). The per-pixel
 				// dither becomes a table read + 3 threshold compares — no divides.
 #if GEA_EMBEDDED_RENDERER_RADIAL_GRADIENTS
+				const int scratchBank = renderScratchBank();
 #if GEA_EMBEDDED_LAZY_GRADIENT_LUTS
-				static auto lutStorage = std::make_unique<std::array<LinearGradientDrawer::DitherStop, 1001>>();
+				static std::unique_ptr<std::array<LinearGradientDrawer::DitherStop, 1001>> lutStorageByBank[kRenderScratchBanks];
+				auto &lutStorage = lutStorageByBank[scratchBank];
+				if (!lutStorage)
+					lutStorage = std::make_unique<std::array<LinearGradientDrawer::DitherStop, 1001>>();
 				auto &lut = *lutStorage;
 #else
-				static LinearGradientDrawer::DitherStop lut[1001];
+				static LinearGradientDrawer::DitherStop lutByBank[kRenderScratchBanks][1001];
+				auto &lut = lutByBank[scratchBank];
 #endif
-				static style_color_t lutKeyFrom = 0xFFFF, lutKeyTo = 0;
-				static uint8_t lutKeyFromA = 0xFF, lutKeyToA = 0;
-				static uint16_t lutKeyStop = 0xFFFF, lutKeyFromStop = 0xFFFF;
+				struct RadialLutKey
+				{
+					style_color_t from = 0xFFFF, to = 0;
+					uint8_t fromA = 0xFF, toA = 0;
+					uint16_t stop = 0xFFFF, fromStop = 0xFFFF;
+				};
+				static RadialLutKey lutKeyByBank[kRenderScratchBanks];
+				RadialLutKey &lutKeyNow = lutKeyByBank[scratchBank];
+				style_color_t &lutKeyFrom = lutKeyNow.from, &lutKeyTo = lutKeyNow.to;
+				uint8_t &lutKeyFromA = lutKeyNow.fromA, &lutKeyToA = lutKeyNow.toA;
+				uint16_t &lutKeyStop = lutKeyNow.stop, &lutKeyFromStop = lutKeyNow.fromStop;
 				if (lutKeyFrom != c.radialGradient.fromColor || lutKeyTo != c.radialGradient.toColor ||
 						lutKeyFromA != c.radialGradient.fromAlpha || lutKeyToA != c.radialGradient.toAlpha ||
 						lutKeyStop != c.radialGradient.stopPermille || lutKeyFromStop != c.radialGradient.fromPermille)
@@ -6688,13 +6723,14 @@ int gLastScrollUiFrame = -1000;
 				// scan) — the radial's real cost, just like the linear drawer. blitImage clips
 				// and marks dirty once per row. (baseAlpha is read from Display::alpha() inside.)
 #if GEA_EMBEDDED_RENDERER_RADIAL_GRADIENTS
-				static
-#endif
+				static gea::framework::graphics::pixel::native_t rowColorByBank[kRenderScratchBanks][gea::platform::display::kWidth];
+				static uint8_t rowAlphaByBank[kRenderScratchBanks][gea::platform::display::kWidth];
+				gea::framework::graphics::pixel::native_t *const rowColor = rowColorByBank[scratchBank];
+				uint8_t *const rowAlpha = rowAlphaByBank[scratchBank];
+#else
 				gea::framework::graphics::pixel::native_t rowColor[gea::platform::display::kWidth];
-#if GEA_EMBEDDED_RENDERER_RADIAL_GRADIENTS
-				static
-#endif
 				uint8_t rowAlpha[gea::platform::display::kWidth];
+#endif
 				// Mirror gate: a pixel xx and its mirror (mirrorSum - xx) have dx values
 				// that are exact float negations of each other when 2*centerX lands on an
 				// integer grid (e.g. the shell glow's `at 50%`), so dx*dx — and therefore
@@ -6705,9 +6741,11 @@ int gLastScrollUiFrame = -1000;
 				const int mirrorSum = static_cast<int>(mirrorSumF);
 				const bool mirrorable = mirrorSumF == static_cast<float>(mirrorSum);
 #if GEA_EMBEDDED_RENDERER_RADIAL_GRADIENTS
-				static
-#endif
+				static std::uint16_t rowPermilleByBank[kRenderScratchBanks][gea::platform::display::kWidth];
+				std::uint16_t *const rowPermille = rowPermilleByBank[scratchBank];
+#else
 				std::uint16_t rowPermille[gea::platform::display::kWidth];
+#endif
 				for (int y = y0; y <= y1; ++y)
 				{
 					int rowX0 = x0;
@@ -6757,7 +6795,9 @@ int gLastScrollUiFrame = -1000;
 
 #if GEA_EMBEDDED_RENDERER_RADIAL_GRADIENTS
 				// Bake the full box into the cache once params are stable for 2 frames.
-				if (cacheable)
+				// Only the first render core bakes: the shared cache may be blitted by
+				// the other band's core at the same moment.
+				if (cacheable && scratchBank == 0)
 				{
 					cache.bake(keyNow, 18, c.radialGradient.x, c.radialGradient.y, c.radialGradient.w, c.radialGradient.h, scrW, scrH, span,
 										 [&](int x, int y, gea::framework::graphics::pixel::native_t *col, std::uint8_t *alp)
@@ -11152,6 +11192,9 @@ int gLastScrollUiFrame = -1000;
 			const int end = state.nodeDrawEnd[id];
 			if (start < 0 || end <= start)
 				continue;
+			bool moving = false;
+			for (int a = id; a >= 0 && a < nodeCount; a = nodes[a].parent)
+				if (nodes[a].render.transform_dirty) { moving = true; break; }
 			for (int ci = start; ci < end && ci < state.commandCount; ci++)
 			{
 				const DisplayCommandType t = state.commands[ci].type;
@@ -11160,8 +11203,16 @@ int gLastScrollUiFrame = -1000;
 				// commands carry a local rect and can be reprojected below. The other
 				// transformed types we can patch (gradient, rounded rect, projected text)
 				// and every axis-aligned type are fine.
+				// A command recorded in screen space (an upright fill or blit under a
+				// translate/scale, a plain text run) is where its node's OLD transform put
+				// it: inside the moving subtree it would stay behind.
+				const bool screenSpace = t == DisplayCommandType::FillRect || t == DisplayCommandType::FillRoundedRect ||
+				    t == DisplayCommandType::FillCircle || t == DisplayCommandType::BlitImage ||
+				    t == DisplayCommandType::BlitImageScaled || t == DisplayCommandType::DrawText ||
+				    t == DisplayCommandType::StrokeRect || t == DisplayCommandType::StrokeRoundedRect ||
+				    t == DisplayCommandType::FillLinearGradient || t == DisplayCommandType::FillRadialGradient;
 				if ((t == DisplayCommandType::FillQuad && state.commands[ci].quad.reprojectMode == 0) ||
-						t == DisplayCommandType::DrawLine)
+						t == DisplayCommandType::DrawLine || (moving && screenSpace))
 				{
 #if GEA_RP2350_REPROJECT_DEBUG
 					logReprojectReject("command-type", id, ci, static_cast<int>(state.commandCount), t);
@@ -11965,7 +12016,14 @@ int gLastScrollUiFrame = -1000;
 		// of fully-static subtrees (they replay via the backdrop blit, not the
 		// list), so an empty/cleared range does not mean "culled" here.
 		if (staticBackdropActive())
-			return false;
+		{
+			// Except the changed node itself: one with no commands that now paints
+			// (an image whose opacity left 0) only a full record can show.
+			const Node &changed = nodes[node];
+			return state.hasNodeScratchFor(node) && state.nodeDrawStart[node] < 0 &&
+			       changed.computedStyle().display != 1 && changed.computedStyle().opacity > 0 &&
+			       (changed.type == NodeType::Image || changed.type == NodeType::Text);
+		}
 		for (int id = 0; id < tree.nodeCount(); id++)
 		{
 			// Nodes with recorded commands translated correctly. Text/Image/Canvas
@@ -14380,6 +14438,8 @@ int gLastScrollUiFrame = -1000;
 		replayScrollbarThumbsInRegion(x0, y0, x1, y1);
 	}
 
+	static constexpr int kBackdropSettleFrames = 24;
+
 	void DisplayList::maybeBakeStaticBackdrop(int width, int height, bool stableThisFrame, bool directReplay,
 																						bool bakeEligibleThisFrame)
 	{
@@ -14417,8 +14477,14 @@ int gLastScrollUiFrame = -1000;
 			return;
 		if (gBackdropStableFrames < 1000)
 			gBackdropStableFrames++;
-		// Bake once the static set has been stable for a couple frames (layout settled).
-		if (!gBackdropCacheValid && gBackdropStableFrames >= 2 && width > 0 && height > 0)
+		// Bake only once one root has been the sole mover for ~half a second. The
+		// bake costs a full-screen render (~37 ms at 480x480) and freezes everything
+		// else; a short UI transition (a carousel snapping its last card into place)
+		// passes through a frame or two where one card is the only mover, and a bake
+		// there captures covers, glows and backgrounds that change the very next
+		// frame -- they then flash stale before the drop. Long-running animations
+		// (a spinning cube) still bake, just a few hundred ms later.
+		if (!gBackdropCacheValid && gBackdropStableFrames >= kBackdropSettleFrames && width > 0 && height > 0)
 			DisplayCommandReplayer::bakeStaticBackdrop(width, height);
 	}
 

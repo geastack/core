@@ -14,6 +14,7 @@ bool MenuBarFacade::shown() const { return menu_bar_platform::shown(); }
 void MenuBarFacade::show() const { menu_bar_platform::show(); }
 void MenuBarFacade::hide() const { menu_bar_platform::hide(); }
 void MenuBarFacade::setMenu(double menu) const { menu_bar_platform::setMenu(menu); }
+void MenuBarFacade::setAppMenu(const std::string &title, double menu) const { menu_bar_platform::setAppMenu(title, menu); }
 
 namespace menu_bar_platform {
 
@@ -25,6 +26,7 @@ __attribute__((weak)) bool shown() { return true; }
 __attribute__((weak)) void show() {}
 __attribute__((weak)) void hide() {}
 __attribute__((weak)) void setMenu(double) {}
+__attribute__((weak)) void setAppMenu(const std::string &, double) {}
 __attribute__((weak)) void *nativeSecondaryMenu() { return nullptr; }
 
 }  // namespace menu_bar_platform

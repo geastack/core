@@ -310,6 +310,8 @@ public:
 	void drawImage(int imageId, int dx, int dy);
 	// drawImage at full opacity whatever globalAlpha is: putImageData.
 	void putImage(int imageId, int dx, int dy);
+	// putImage scaled into (dx, dy, dw, dh): drawImageData.
+	void putImage(int imageId, int dx, int dy, int dw, int dh);
 	// Draws `height` rows of `width` opaque pixels, row r read from
 	// `pixels + r * stride`, at (dx, dy). The rows must stay valid until the
 	// frame is presented: they are recorded, not copied. This is a sub-rectangle
@@ -336,6 +338,25 @@ public:
 	void drawImageCircle(int imageId, double dx, double dy, double dw, double dh);
 	void drawImageTiledX(int imageId, int dx, int dy, int width);
 	void drawImageTiledX(int imageId, double dx, double dy, double width);
+	// Clips the draws that follow to the rectangle, inside any clip already
+	// pushed, until popClip; flush() pops what is left. A clipped draw never
+	// counts as the display's backdrop (see drawImage).
+	void pushClip(int x, int y, int w, int h);
+	void popClip();
+	// A canvas repainted only under clips: its outermost clips since the last
+	// call are its exact damage, up to kClipDamageBoxes (the dirty-region
+	// limit; more merge into the last). False, with no boxes, when it drew
+	// without a clip or pushed none;
+	// the tree then uses the bitmap's dirty box. Always consumes.
+	static constexpr int kClipDamageBoxes = 32;
+	static bool takeClipDamage(int nodeId, int boxes[][4], int *count);
+	// A second copy of the canvas's pixels (allocated on first use, one canvas
+	// at a time): store copies a rectangle into it, restore copies it back
+	// and counts as a draw. Both keep to the current clip.
+	void storeBackground(int x, int y, int w, int h);
+	void restoreBackground(int x, int y, int w, int h);
+	// Frees a canvas node's background copy (the node is going away).
+	static void releaseBackground(int nodeId);
 	void flush();
 	void beginBatch();
 	void endBatch();

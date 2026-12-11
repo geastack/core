@@ -37,6 +37,23 @@
 #include "esp_jpeg_dec.h"
 #endif
 
+// The JPEG codec of the ESP32-P4 / ESP32-S31 decodes baseline JPEGs in hardware
+// straight to native RGB565, in either byte order. Anything it refuses
+// (progressive, odd sampling) falls through to the software decoders below.
+#if !defined(GEA_EMBEDDED_HW_JPEG) && defined(ESP_PLATFORM) && GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565 && \
+    __has_include("driver/jpeg_decode.h")
+#include "soc/soc_caps.h"
+#if defined(SOC_JPEG_DECODE_SUPPORTED) && SOC_JPEG_DECODE_SUPPORTED
+#define GEA_EMBEDDED_HW_JPEG 1
+#endif
+#endif
+#if defined(GEA_EMBEDDED_HW_JPEG) && GEA_EMBEDDED_HW_JPEG
+#include "driver/jpeg_decode.h"
+#include "esp_timer.h"
+#include <atomic>
+#include <cstdio>
+#endif
+
 // PNGs can stream through the S3 ROM's inflater straight into native pixels,
 // so a decode needs the result plus ~45 KB rather than stb's whole inflated
 // image and an RGBA copy (3.4 MB for an 800x480 picture).
@@ -450,6 +467,97 @@ int ImageStore::decodeGif(ImageSlot &image, const std::uint8_t *data, int length
 	image = ImageSlot{};
 	return -1;
 }
+
+#if defined(GEA_EMBEDDED_HW_JPEG) && GEA_EMBEDDED_HW_JPEG
+namespace {
+// One decoder engine for the process, created on first use.
+jpeg_decoder_handle_t hardwareJpegDecoder()
+{
+	static jpeg_decoder_handle_t engine = nullptr;
+	static bool failed = false;
+	if (!engine && !failed) {
+		jpeg_decode_engine_cfg_t config{};
+		config.timeout_ms = 500;
+		if (jpeg_new_decoder_engine(&config, &engine) != ESP_OK) {
+			engine = nullptr;
+			failed = true;
+		}
+	}
+	return engine;
+}
+
+int decodeJpegHardware(ImageSlot &image, const std::uint8_t *data, int length)
+{
+	static std::atomic<bool> busy{false};
+	// One engine, one picture at a time; a concurrent load takes the software path.
+	if (length <= 0 || busy.exchange(true)) return -1;
+	struct Release {
+		std::atomic<bool> &flag;
+		~Release() { flag.store(false); }
+	} release{busy};
+	jpeg_decoder_handle_t engine = hardwareJpegDecoder();
+	if (!engine) return -1;
+	jpeg_decode_picture_info_t info{};
+	if (jpeg_decoder_get_info(data, static_cast<std::uint32_t>(length), &info) != ESP_OK || !info.width || !info.height ||
+	    info.width > 4096 || info.height > 4096)
+		return -1;
+	// The engine writes whole MCUs: the output is padded to the block grid of
+	// the picture's chroma sampling.
+	int padX = 8, padY = 8;
+	if (info.sample_method == JPEG_DOWN_SAMPLING_YUV420) padX = padY = 16;
+	else if (info.sample_method == JPEG_DOWN_SAMPLING_YUV422) padX = 16;
+	const int width = static_cast<int>(info.width), height = static_cast<int>(info.height);
+	const int outW = (width + padX - 1) / padX * padX, outH = (height + padY - 1) / padY * padY;
+	const std::size_t outBytes = (static_cast<std::size_t>(outW) * outH * sizeof(pixel::native_t) + 127) & ~static_cast<std::size_t>(127);
+	const std::int64_t started = esp_timer_get_time();
+	// The engine reads its input by DMA: give it an aligned copy.
+	auto *input = ImageMemory::allocate<std::uint8_t>((static_cast<std::size_t>(length) + 127) & ~static_cast<std::size_t>(127));
+	auto *pixels = ImageMemory::allocate<pixel::native_t>(outBytes / sizeof(pixel::native_t));
+	if (!input || !pixels) {
+		ImageMemory::release(input);
+		ImageMemory::release(pixels);
+		return -1;
+	}
+	std::memcpy(input, data, static_cast<std::size_t>(length));
+	jpeg_decode_cfg_t config{};
+	config.output_format = JPEG_DECODE_OUT_FORMAT_RGB565;
+#if GEA_EMBEDDED_PIXEL_PANEL_ENDIAN
+	config.rgb_order = JPEG_DEC_RGB_ELEMENT_ORDER_RGB;
+#else
+	config.rgb_order = JPEG_DEC_RGB_ELEMENT_ORDER_BGR;
+#endif
+	config.conv_std = JPEG_YUV_RGB_CONV_STD_BT601;
+	std::uint32_t written = 0;
+	const esp_err_t rc = jpeg_decoder_process(engine, &config, input, static_cast<std::uint32_t>(length),
+	                                          reinterpret_cast<std::uint8_t *>(pixels), static_cast<std::uint32_t>(outBytes), &written);
+	ImageMemory::release(input);
+	if (rc != ESP_OK || written < static_cast<std::uint32_t>(outW) * outH * sizeof(pixel::native_t)) {
+		ImageMemory::release(pixels);
+		return -1;
+	}
+	// Drop the padding columns: rows move down to the visible width in place.
+	if (outW != width)
+		for (int y = 1; y < height; y++)
+			std::memmove(pixels + static_cast<std::size_t>(y) * width, pixels + static_cast<std::size_t>(y) * outW,
+			             static_cast<std::size_t>(width) * sizeof(pixel::native_t));
+#if GEA_EMBEDDED_PERF
+	std::printf("[jpeg-hw] %dx%d sampling=%d bytes=%d us=%lld\n", width, height, static_cast<int>(info.sample_method), length,
+	            static_cast<long long>(esp_timer_get_time() - started));
+#else
+	(void)started;
+#endif
+	image.width = width;
+	image.height = height;
+	image.frameCount = 1;
+	image.pixels = pixels;
+	image.ownsPixels = true;
+	image.alpha = nullptr;
+	image.loopCount = 0;
+	image.playing = false;
+	return 0;
+}
+}  // namespace
+#endif
 
 #if defined(GEA_EMBEDDED_ESP_JPEG) && GEA_EMBEDDED_ESP_JPEG && GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565
 int ImageStore::decodeJpegEsp(ImageSlot &image, const std::uint8_t *data, int length)
@@ -940,6 +1048,11 @@ int ImageStore::decodeStatic(ImageSlot &image, const std::uint8_t *data, int len
 		return 0;
 	}
 
+#if defined(GEA_EMBEDDED_HW_JPEG) && GEA_EMBEDDED_HW_JPEG
+	if (detectFormat(data, length) == ImageFormat::Jpeg) {
+		if (decodeJpegHardware(image, data, length) == 0) return 0;
+	}
+#endif
 #if defined(GEA_EMBEDDED_ESP_JPEG) && GEA_EMBEDDED_ESP_JPEG && GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565
 	if (detectFormat(data, length) == ImageFormat::Jpeg) {
 		if (decodeJpegEsp(image, data, length) == 0) return 0;

@@ -81,11 +81,22 @@ public:
 		return controller;
 	}
 
+	// Where every pointer walk starts: the mounted root, which is what is on
+	// screen. Node 0 is only the first node created, and an element an app
+	// creates before it mounts (a detached probe, an Image) takes it, leaving
+	// the root at a later id: walking from 0 then hits that detached node and
+	// nothing the user sees.
+	static int inputRoot(const Tree &tree)
+	{
+		const int root = tree.mountedRoot();
+		return root >= 0 && root < tree.nodeCount() ? root : 0;
+	}
+
 	int hitTest(int x, int y)
 	{
 		Tree &tree = Tree::instance();
 		if (tree.nodeCount() == 0) return -1;
-		const int nodeId = hitTestNodeId(0, x, y);
+		const int nodeId = hitTestNodeId(inputRoot(tree), x, y);
 		return pressTargetForNode(nodeId);
 	}
 
@@ -93,7 +104,7 @@ public:
 	{
 		Tree &tree = Tree::instance();
 		if (tree.nodeCount() == 0) return -1;
-		return hitTestNodeId(0, x, y);
+		return hitTestNodeId(inputRoot(tree), x, y);
 	}
 
 	void pointerDown(int x, int y)
@@ -109,7 +120,7 @@ public:
 		carryOverAxis_ = momentumAxis_;
 		cancelMomentum();
 		pointerDownMs_ = gea::framework::services::FrameScheduler::nowMs();
-		activeScrollNode_ = tree.nodeCount() == 0 ? -1 : findScrollNodeId(0, x, y);
+		activeScrollNode_ = tree.nodeCount() == 0 ? -1 : findScrollNodeId(inputRoot(tree), x, y);
 		activeScrollOwner_=NodeHandle(activeScrollNode_);
 		snapAccumDy_ = 0;
 		downX_ = x;
@@ -128,7 +139,7 @@ public:
 			return;
 		}
 
-		const int nodeId = hitTestNodeId(0, x, y);
+		const int nodeId = hitTestNodeId(inputRoot(tree), x, y);
 		if (nodeId < 0) {
 			return;
 		}

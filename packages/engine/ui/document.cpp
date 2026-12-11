@@ -329,6 +329,95 @@ std::vector<NodeHandle> Document::querySelectorAll(const char *s) const
  auto descendants=root.querySelectorAll(s);out.insert(out.end(),descendants.begin(),descendants.end());return out;
 }
 
+struct ElementTagCollection::Filter {
+	explicit Filter(const std::string &name) : qualifiedName(name), htmlName(name)
+	{
+		for (char &ch : htmlName)
+			if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + ('a' - 'A'));
+	}
+
+	static bool isHtml(const NodeHandle &node)
+	{
+		const auto *uri = node.namespaceURI();
+		return uri && *uri == "http://www.w3.org/1999/xhtml";
+	}
+
+	bool matches(const NodeHandle &node) const
+	{
+		if (node.nodeType != 1) return false;
+		if (qualifiedName == "*") return true;
+		const auto &name = isHtml(node) ? htmlName : qualifiedName;
+		const auto *prefix = node.namespacePrefix();
+		return prefix ? name == *prefix + ':' + node.tagName() : name == node.tagName();
+	}
+
+	template <typename Select>
+	NodeHandle find(Select select) const
+	{
+		const NodeHandle root(Tree::instance().mountedRoot());
+		for (auto node = root; node;) {
+			if (matches(node) && select(node)) return node;
+			if (auto child = node.firstChildHandle()) {
+				node = child;
+				continue;
+			}
+			NodeHandle next;
+			while (node && node.identity() != root.identity()) {
+				next = node.nextSiblingHandle();
+				if (next) break;
+				node = node.parentHandle();
+			}
+			node = next;
+		}
+		return {};
+	}
+
+	std::string qualifiedName;
+	std::string htmlName;
+};
+
+ElementTagCollection::ElementTagCollection(const std::string &qualifiedName)
+	: filter_(std::make_shared<Filter>(qualifiedName))
+{
+}
+
+std::uint32_t ElementTagCollection::length() const
+{
+	std::uint32_t count = 0;
+	if (filter_) filter_->find([&count](const NodeHandle &) { ++count; return false; });
+	return count;
+}
+
+std::optional<NodeHandle> ElementTagCollection::indexed(std::uint32_t index) const
+{
+	if (!filter_) return std::nullopt;
+	auto element = filter_->find([&index](const NodeHandle &) {
+		if (index == 0) return true;
+		--index;
+		return false;
+	});
+	if (!element) return std::nullopt;
+	return element;
+}
+
+NodeHandle ElementTagCollection::item(double index) const
+{
+	return indexed(collectionItemIndex(index)).value_or(NodeHandle{});
+}
+
+NodeHandle ElementTagCollection::namedItem(const std::string &name) const
+{
+	if (!filter_ || name.empty()) return {};
+	return filter_->find([&name](const NodeHandle &node) {
+		return name == node.getAttribute("id") || (Filter::isHtml(node) && name == node.getAttribute("name"));
+	});
+}
+
+ElementTagCollection Document::getElementsByTagName(const std::string &qualifiedName) const
+{
+	return ElementTagCollection(qualifiedName);
+}
+
 namespace {
 // Preferred mount size, set by platform targets via Application::init.
 // ensureAppRoot reads this when creating the implicit #app root so
