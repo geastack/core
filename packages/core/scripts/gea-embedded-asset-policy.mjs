@@ -21,7 +21,9 @@ export function compileTimeOnlyAssetPaths(manifest) {
       entry.length === 0 ||
       entry.includes("\\") ||
       path.posix.isAbsolute(entry) ||
+      // `dir/` names a folder: normalize keeps the trailing slash.
       path.posix.normalize(entry) !== entry ||
+      entry === "/" ||
       entry === "." ||
       entry === ".." ||
       entry.startsWith("../")

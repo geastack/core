@@ -54,9 +54,14 @@ const compileTimeOnly = compileTimeOnlyAssetPaths(
   fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : {},
 )
 
+// An entry ending in `/` is a folder none of whose files is embedded.
+const compileTimeOnlyDirs = new Set()
 for (const relative of compileTimeOnly) {
   const file = path.join(appDir, relative)
-  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
+  if (relative.endsWith('/')) {
+    if (!fs.existsSync(file) || !fs.statSync(file).isDirectory()) fail(`compile-time-only folder is not a folder: ${relative}`)
+    compileTimeOnlyDirs.add(relative.slice(0, -1))
+  } else if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
     fail(`compile-time-only asset is not a file: ${relative}`)
   }
 }
@@ -97,7 +102,7 @@ function collectAssets(dir) {
       const full = path.join(current, entry.name)
       if (entry.isDirectory()) {
         const rel = path.relative(appDir, full).split(path.sep).join('/')
-        if (!PRUNE_DIRS.has(entry.name) && !entry.name.startsWith('.') && rel !== 'icons') walk(full)
+        if (!PRUNE_DIRS.has(entry.name) && !entry.name.startsWith('.') && rel !== 'icons' && !compileTimeOnlyDirs.has(rel)) walk(full)
       } else if (entry.isFile() && ASSET_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
         if (!compileTimeOnly.has(relPath(full))) {
           found.push(full)

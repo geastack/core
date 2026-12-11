@@ -170,6 +170,24 @@ Scan results stay one entry per peripheral (`scanIdAt`, `scanNameAt`,
 `navigator.platform` names the host a build runs on: `"macos"`, `"ios"`,
 `"web"`, `"windows"`, `"linux"` or `"embedded"`.
 
+## Assets a native build leaves out
+
+A native build embeds every image, font and WAV file in the app folder, apart
+from hidden folders, `node_modules`, `dist`, `build` and `icons`. List what it
+should leave out, such as art only the web build loads, under
+`gea.embeddedAssets.compileTimeOnly`: a file by its app-relative path, or a
+whole folder with a trailing slash.
+
+```json
+{
+  "gea": {
+    "embeddedAssets": {
+      "compileTimeOnly": ["hd/", "assets/print-only.png"]
+    }
+  }
+}
+```
+
 ## File-backed native assets
 
 Native apps can keep images and baked font atlases on a mounted volume instead

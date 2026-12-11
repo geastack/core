@@ -2644,20 +2644,11 @@ void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy, int dw, in
 	if (!pixels || srcW <= 0 || srcH <= 0) { gTotalDrawImageNullPixels++; return; }
 	const std::int64_t started = nowUs();
 	gCanvasPerfStats.drawImageCalls++;
-	// TEMP PPA probe: which way a scaled draw goes.
-	static unsigned probeBatch = 0, probeBitmap = 0;
-	static std::int64_t probeAt = 0;
-	if (started - probeAt > 3000000) {
-		std::printf("GEAPROBE drawImageScaled batch=%u bitmap=%u\n", probeBatch, probeBitmap);
-		probeAt = started;
-	}
 	if (recordingPresentBatch()) {
-		probeBatch++;
 		appendPresentDrawImageScaled(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, dw, dh);
 		gCanvasPerfStats.drawImageUs += nowUs() - started;
 		return;
 	}
-	probeBitmap++;
 	auto *surface = drawingCanvas();
 	if (!surface) return;
 	applyDrawState(*surface);
