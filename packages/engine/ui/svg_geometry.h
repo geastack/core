@@ -64,7 +64,12 @@ struct InternalAllocator {
 	T *allocate(std::size_t n)
 	{
 #if defined(ESP_PLATFORM)
-		if (void *p = heap_caps_malloc(n * sizeof(T), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)) return static_cast<T *>(p);
+		// INTERNAL alone can hand out the P4's and S31's LP RAM (registered as
+		// internal), which is slower than PSRAM for this; DMA-capable internal
+		// RAM is main SRAM only. Failing that, PSRAM beats LP RAM.
+		if (void *p = heap_caps_malloc(n * sizeof(T), MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT))
+			return static_cast<T *>(p);
+		if (void *p = heap_caps_malloc(n * sizeof(T), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) return static_cast<T *>(p);
 		if (void *p = heap_caps_malloc(n * sizeof(T), MALLOC_CAP_8BIT)) return static_cast<T *>(p);
 		throw std::bad_alloc();
 #else
@@ -133,15 +138,21 @@ struct ExternalAllocator {
 // at that moment (during boot, say), and a vector never moves on its own, so
 // one that landed outside retries now and then and moves back in once a block
 // is free. Capacity is reserved up front so the usual sizes never reallocate.
+#if defined(ESP_PLATFORM)
+// Main SRAM: internal and DMA-capable. LP RAM passes esp_ptr_internal() but
+// not this, and is the slow place a hot buffer must not stay.
+inline bool inFastInternal(const void *p) { return esp_ptr_internal(p) && esp_ptr_dma_capable(p); }
+#endif
+
 template <typename V>
 inline void growInternalZeroed(V &v, std::size_t need, std::size_t reserve, int &retry)
 {
 #if defined(ESP_PLATFORM)
-	const bool inside = v.capacity() == 0 || esp_ptr_internal(v.data());
+	const bool inside = v.capacity() == 0 || inFastInternal(v.data());
 	if (v.size() >= need && (inside || (++retry & 63) != 0)) return;
 	V fresh;
 	fresh.reserve(std::max(need, reserve));
-	if (v.size() >= need && !esp_ptr_internal(fresh.data())) return;  // no better block yet
+	if (v.size() >= need && !inFastInternal(fresh.data())) return;  // no better block yet
 	fresh.resize(std::max(need, v.size()), 0);
 	v.swap(fresh);
 #else
