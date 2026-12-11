@@ -1,6 +1,6 @@
 {
   "name": "@geastack/engine",
-  "version": "0.1.51",
+  "version": "0.1.52",
   "description": "GeaStack rendering engine, intrinsic JSX primitives, and native engine backends.",
   "license": "Apache-2.0",
   "repository": {
@@ -47,6 +47,9 @@
     "components",
     "css",
     "image_store.cpp",
+    "lottie_program.h",
+    "lottie_raster.cpp",
+    "lottie_raster.h",
     "rasterized_font.cpp",
     "touch_runtime.cpp",
     "ui",
