@@ -103,9 +103,26 @@ Player *loadedPlayer(int node)
 	return player && player->program.valid() ? player : nullptr;
 }
 
+// Plays toward the segment's start: reverse direction, or a negative speed
+// (lottie-web plays backward at setSpeed(-1)); both together play forward.
+bool backward(const Player &p)
+{
+	return p.reverse != (p.speed < 0);
+}
+
 int frameNow(const Player &p)
 {
-	return p.reverse ? p.segment.to - p.index : p.segment.from + p.index;
+	return backward(p) ? p.segment.to - p.index : p.segment.from + p.index;
+}
+
+// Changes direction or speed keeping the frame on screen: the index counts
+// from the other end of the segment once playback turns around.
+void turn(Player &p, bool reverse, double speed)
+{
+	const bool was = backward(p);
+	p.reverse = reverse;
+	p.speed = speed;
+	if (backward(p) != was) p.index = p.segment.length() - 1 - p.index;
 }
 
 void raise(int node, const char *type, std::string detail = {})
@@ -150,6 +167,19 @@ int playsOf(const char *value)
 	return std::max(0, std::atoi(value)) + 1;
 }
 
+// The node's content box, node-local: the animation draws inside padding and
+// borders, as an <img> does.
+struct ContentBox {
+	int x, y, w, h;
+};
+
+ContentBox contentOf(const Node &n)
+{
+	const auto &style = n.computedStyle();
+	return {boxInset(style, 3), boxInset(style, 0), std::max(0, n.layout.width - boxInsets(style, true)),
+	        std::max(0, n.layout.height - boxInsets(style, false))};
+}
+
 struct Fit {
 	float x, y, scale;
 };
@@ -160,15 +190,17 @@ Fit fitOf(const Program &program, int width, int height)
 	return {(width - program.width() * scale) / 2, (height - program.height() * scale) / 2, scale};
 }
 
-Box boxOf(const Player &p, int frame, int width, int height)
+// Node-local pixels the frame paints, within the content box.
+Box boxOf(const Player &p, int frame, const Node &n)
 {
 	const auto box = p.program.frame(static_cast<std::uint16_t>(frame)).box;
-	if (box.empty() || width <= 0 || height <= 0) return {};
-	const Fit fit = fitOf(p.program, width, height);
-	return {std::max(0, static_cast<int>(std::floor(fit.x + box.x0 * fit.scale))),
-	        std::max(0, static_cast<int>(std::floor(fit.y + box.y0 * fit.scale))),
-	        std::min(width - 1, static_cast<int>(std::ceil(fit.x + box.x1 * fit.scale)) - 1),
-	        std::min(height - 1, static_cast<int>(std::ceil(fit.y + box.y1 * fit.scale)) - 1)};
+	const ContentBox content = contentOf(n);
+	if (box.empty() || content.w <= 0 || content.h <= 0) return {};
+	const Fit fit = fitOf(p.program, content.w, content.h);
+	return {content.x + std::max(0, static_cast<int>(std::floor(fit.x + box.x0 * fit.scale))),
+	        content.y + std::max(0, static_cast<int>(std::floor(fit.y + box.y0 * fit.scale))),
+	        content.x + std::min(content.w - 1, static_cast<int>(std::ceil(fit.x + box.x1 * fit.scale)) - 1),
+	        content.y + std::min(content.h - 1, static_cast<int>(std::ceil(fit.y + box.y1 * fit.scale)) - 1)};
 }
 
 // Repaints the node when the frame now due draws differently from the one on
@@ -177,8 +209,7 @@ bool redraw(int node, Player &p)
 {
 	const int frame = frameNow(p);
 	if (p.program.resolve(static_cast<std::uint16_t>(frame)) == p.drawn) return false;
-	const Node &n = Tree::instance().node(node);
-	const Box box = boxOf(p, frame, n.layout.width, n.layout.height);
+	const Box box = boxOf(p, frame, Tree::instance().node(node));
 	p.damage = p.damage.join(p.drawnBox).join(box);
 	p.drawnBox = box;
 	p.drawn = p.program.resolve(static_cast<std::uint16_t>(frame));
@@ -245,7 +276,7 @@ void step(int node, Player &p)
 void advance(int node, Player &p, int timestampMs)
 {
 	if (p.lastMs < 0) p.lastMs = timestampMs;
-	p.phase += (timestampMs - p.lastMs) / 1000.0 * p.program.fps() * p.speed;
+	p.phase += (timestampMs - p.lastMs) / 1000.0 * p.program.fps() * std::fabs(p.speed);
 	p.lastMs = timestampMs;
 	const int frames = static_cast<int>(p.phase);
 	p.phase -= frames;
@@ -273,6 +304,9 @@ void load(int node, Player &p, const char *src)
 	p.reverse = std::strcmp(tree.getAttribute(node, "direction"), "reverse") == 0;
 	p.autoplay = enabled(attribute("autoplay"));
 	p.segment = baseSegment(node, p);
+	// The first frame shows without a `frame` event; lottie-web raises
+	// enterFrame only once playback or a seek moves it.
+	p.shownFrame = frameNow(p);
 	raise(node, "ready");
 	// Reduced motion holds autoplay; the first frame still shows.
 	if (p.autoplay && !gea::platform::display::Display::prefersReducedMotion()) start(node, p, p.segment);
@@ -318,8 +352,8 @@ void LottieRenderer::configureAttribute(int node, const char *name, const char *
 	Player *p = loadedPlayer(node);
 	if (!p) return;
 	if (std::strcmp(name, "loop") == 0) p->plays = playsOf(value);
-	else if (std::strcmp(name, "speed") == 0) p->speed = value ? std::atof(value) : 1;
-	else if (std::strcmp(name, "direction") == 0) p->reverse = value && std::strcmp(value, "reverse") == 0;
+	else if (std::strcmp(name, "speed") == 0) turn(*p, p->reverse, value ? std::atof(value) : 1);
+	else if (std::strcmp(name, "direction") == 0) turn(*p, value && std::strcmp(value, "reverse") == 0, p->speed);
 	else if (std::strcmp(name, "segment-from") == 0 || std::strcmp(name, "segment-to") == 0) {
 		p->segment = baseSegment(node, *p);
 		p->index = std::min(p->index, p->segment.length() - 1);
@@ -350,6 +384,8 @@ void LottieRenderer::record(const Node &node)
 	const int id = static_cast<int>(&node - Tree::instance().nodes());
 	Player *p = loadedPlayer(id);
 	if (!p || node.layout.width <= 0 || node.layout.height <= 0) return;
+	const ContentBox content = contentOf(node);
+	if (content.w <= 0 || content.h <= 0) return;
 	DisplayCommand *cmd = DisplayList::instance().append();
 	if (!cmd) return;
 	cmd->type = DisplayCommandType::DrawLottie;
@@ -357,10 +393,12 @@ void LottieRenderer::record(const Node &node)
 	cmd->by = node.layout.y;
 	cmd->bw = node.layout.width;
 	cmd->bh = node.layout.height;
-	cmd->lottie = {static_cast<std::int16_t>(id), node.layout.x, node.layout.y, node.layout.width, node.layout.height};
+	cmd->lottie = {static_cast<std::int16_t>(id), static_cast<std::int16_t>(node.layout.x + content.x),
+	               static_cast<std::int16_t>(node.layout.y + content.y), static_cast<std::int16_t>(content.w),
+	               static_cast<std::int16_t>(content.h)};
 	const int frame = frameNow(*p);
 	p->drawn = p->program.resolve(static_cast<std::uint16_t>(frame));
-	p->drawnBox = boxOf(*p, frame, node.layout.width, node.layout.height);
+	p->drawnBox = boxOf(*p, frame, node);
 }
 
 void LottieRenderer::paint(const DisplayCommand &c)
@@ -464,7 +502,7 @@ void LottieElement::seek(double frame) const
 	// Counts from the start of the current segment, as lottie-web's goToAndStop.
 	const int target = std::clamp(p->segment.from + static_cast<int>(std::lround(frame)), p->segment.from, p->segment.to);
 	p->queue.clear();
-	p->index = p->reverse ? p->segment.to - target : target - p->segment.from;
+	p->index = backward(*p) ? p->segment.to - target : target - p->segment.from;
 	p->phase = 0;
 	if (p->state == State::Playing) raise(id(), "pause");
 	p->state = State::Paused;
@@ -502,17 +540,12 @@ void LottieElement::playFrames(const std::vector<double> &frames, bool queue) co
 
 void LottieElement::setSpeed(double speed) const
 {
-	if (Player *p = loadedPlayer(id())) p->speed = speed;
+	if (Player *p = loadedPlayer(id())) turn(*p, p->reverse, speed);
 }
 
 void LottieElement::setDirection(const std::string &direction) const
 {
-	Player *p = loadedPlayer(id());
-	const bool reverse = direction == "reverse";
-	if (!p || p->reverse == reverse) return;
-	// Keep the frame on screen: count from the other end of the segment.
-	p->index = p->segment.length() - 1 - p->index;
-	p->reverse = reverse;
+	if (Player *p = loadedPlayer(id())) turn(*p, direction == "reverse", p->speed);
 }
 
 void LottieElement::setLoop(bool loop) const

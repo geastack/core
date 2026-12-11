@@ -64,6 +64,19 @@ int main(int argc, char **argv) {
 	std::copy(bytes.begin(), bytes.end(), shifted.begin() + 1);
 	assert(!heart.load(shifted.data() + 1, static_cast<std::uint32_t>(bytes.size())));  // misaligned
 
+	// Headers playback cannot use: no frames, a zero size, a section past the end.
+	const auto rejects = [&](std::size_t at, std::vector<std::uint8_t> value) {
+		std::vector<std::uint8_t> broken = bytes;
+		std::copy(value.begin(), value.end(), broken.begin() + at);
+		return !heart.load(broken.data(), static_cast<std::uint32_t>(broken.size()));
+	};
+	assert(rejects(6, {0, 0}));                // frame count
+	assert(rejects(8, {0, 0, 0, 0}));          // fps
+	assert(rejects(12, {0, 0}));               // width
+	assert(rejects(14, {0, 0}));               // height
+	assert(rejects(36, {0xff, 0xff, 0, 0}));   // frames offset
+	assert(heart.load(bytes.data(), static_cast<std::uint32_t>(bytes.size())));
+
 	bytes[4] = 9;  // wrong version
 	assert(!heart.load(bytes.data(), static_cast<std::uint32_t>(bytes.size())));
 	return 0;

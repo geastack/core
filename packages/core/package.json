@@ -56,7 +56,9 @@
   "publishConfig": {
     "access": "public"
   },
-  "sideEffects": false,
+  "sideEffects": [
+    "./runtime/lottie-web.ts"
+  ],
   "optionalDependencies": {
     "sharp": "^0.35.0",
     "jsdom": "^26.1.0",

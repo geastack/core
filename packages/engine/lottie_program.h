@@ -64,10 +64,15 @@ public:
 
 	Program() = default;
 
-	// Returns false when the bytes are not a version 1 program, or not 4-byte
-	// aligned (points and ops are read as floats and u16 in place).
+	// Returns false when the bytes are not a version 1 program, not 4-byte
+	// aligned (points and ops are read as floats and u16 in place), or describe
+	// no frames, a zero size or a section past the end.
 	bool load(const std::uint8_t *data, std::uint32_t size) {
 		if (!data || reinterpret_cast<std::uintptr_t>(data) % 4 != 0 || size < 48 || u32(data, 0) != kMagic || u16(data, 4) != kVersion || u32(data, 44) != size) return false;
+		// Playback divides by the size and clamps into [0, frameCount - 1].
+		if (u16(data, 6) == 0 || u16(data, 12) == 0 || u16(data, 14) == 0 || !(f32(data, 8) > 0)) return false;
+		for (std::uint32_t at = 24; at < 44; at += 4)
+			if (u32(data, at) > size) return false;
 		data_ = data;
 		return true;
 	}

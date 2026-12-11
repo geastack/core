@@ -17,6 +17,8 @@ const COMMANDS = { M: 0, L: 1, C: 2, Z: 3 }
 const CAPS = { butt: 0, round: 1, square: 2 }
 const JOINS = { miter: 0, round: 1, bevel: 2 }
 const SAME = 0xffff
+// A marker record holds 28 bytes of name including its NUL.
+const MARKER_NAME_BYTES = 27
 
 class LottieCompileError extends Error {}
 
@@ -25,7 +27,13 @@ function fail(message) {
 }
 
 function loadLottieWeb() {
-  const { JSDOM } = require('jsdom')
+  let JSDOM
+  try {
+    ;({ JSDOM } = require('jsdom'))
+    require.resolve('lottie-web/build/player/lottie_light_canvas.js')
+  } catch {
+    fail('needs the optional dependencies lottie-web and jsdom of @geastack/core: npm install lottie-web jsdom')
+  }
   const dom = new JSDOM('<!doctype html><body></body>', { pretendToBeVisual: true })
   globalThis.window = dom.window
   globalThis.document = dom.window.document
@@ -260,7 +268,14 @@ function encode(data, recorded) {
     frames[f].repeats = frames[f - 1].repeats ?? f - 1
   }
 
-  const markers = (data.markers || []).map((m) => ({ name: m.cm, from: Math.round(m.tm), to: Math.round(m.tm + m.dr) }))
+  const markers = (data.markers || []).map((m) => {
+    const name = String(m.cm ?? '')
+    // seek(name) compares the whole name, so a shortened one would never match.
+    if (Buffer.byteLength(name, 'utf8') > MARKER_NAME_BYTES) {
+      fail(`marker "${name}" is longer than ${MARKER_NAME_BYTES} bytes; rename it in the animation`)
+    }
+    return { name, from: Math.round(m.tm), to: Math.round(m.tm + m.dr) }
+  })
   return { ...tables, frames, markers }
 }
 
@@ -374,7 +389,7 @@ function writeBinary(data, program) {
   for (const { name, from, to } of program.markers) {
     w.u16(from)
     w.u16(to)
-    const bytes = Buffer.from(name, 'utf8').subarray(0, 27)
+    const bytes = Buffer.from(name, 'utf8')
     for (let i = 0; i < 28; i++) w.u8(i < bytes.length ? bytes[i] : 0)
   }
 

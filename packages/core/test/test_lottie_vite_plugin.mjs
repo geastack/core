@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { build, createServer } from 'vite'
 
 import { compileLottieFile, geaLottieVitePlugin, rewriteLottieSources } from '../scripts/gea-vite-lottie-plugin.mjs'
+import { transformGeaEmbeddedCompatSource } from '../scripts/gea-embedded-compat-transform.mjs'
 import { geaModuleGraphPlugins } from '../scripts/gea-vite-module-graph-plugin.mjs'
 
 const core = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -31,6 +32,7 @@ fs.rmSync(scratch, { recursive: true, force: true })
 try {
   writeApp()
   testRewrite()
+  testDomLowering()
   testNativeLowering()
   testErrors()
   testCache()
@@ -57,11 +59,39 @@ function testRewrite() {
   const code = rewriteLottieSources(APP, appFile)
   assert.match(code, /import heart from "\.\.\/animations\/heart\.json\?lottie"/)
   assert.match(code, /import _geaLottie from "\.\.\/public\/check\.json\?lottie"/)
-  assert.match(code, /<Lottie src=\{_geaLottie\} \/>/)
+  assert.match(code, /<gea-lottie src=\{_geaLottie\} \/>/, 'the web build lowers <Lottie> to <gea-lottie>')
+  assert.match(code, /^import "@geastack\/core\/runtime\/lottie-web";/, 'and imports the element')
+  assert.doesNotMatch(code, /import \{ Lottie \}/, 'the Lottie import is gone')
   assert.equal(rewriteLottieSources(code, appFile), code, 'the rewrite is idempotent')
 
   const unrelated = "import data from './data.json'\nexport const x = data.a\n"
   assert.equal(rewriteLottieSources(unrelated, appFile), unrelated, 'other JSON imports are untouched')
+
+  // The same import also read as data keeps its JSON; `src` gets its own `?lottie` import.
+  const shared = rewriteLottieSources(
+    "import { Lottie } from '@geastack/core'\nimport heart from '../animations/heart.json'\nexport const fps = heart.fr\nexport const a = <Lottie src={heart} />\n",
+    appFile
+  )
+  assert.match(shared, /import heart from '\.\.\/animations\/heart\.json'/)
+  assert.match(shared, /import _geaLottie from "\.\.\/animations\/heart\.json\?lottie"/)
+  assert.match(shared, /<gea-lottie src=\{_geaLottie\} \/>/)
+  assert.match(shared, /fps = heart\.fr/)
+  assert.equal(rewriteLottieSources(shared, appFile), shared, 'the shared rewrite is idempotent')
+}
+
+// The simulator's DOM build: no Vite plugin, so the program is written in place.
+function testDomLowering() {
+  const code = rewriteLottieSources(APP, appFile, { target: 'dom', cacheDir: path.join(scratch, 'dom-cache') })
+  assert.match(code, /^import "@geastack\/core\/runtime\/lottie-web";/)
+  assert.doesNotMatch(code, /\?lottie/, 'no ?lottie import is left for a plugin to load')
+  const urls = [...code.matchAll(/const (\w+) = "data:application\/octet-stream;base64,([^"]+)"/g)]
+  assert.equal(urls.length, 2)
+  const programs = Object.fromEntries(urls.map(([, name, data]) => [name, Buffer.from(data, 'base64')]))
+  assert.ok(programs.heart.equals(golden('heart')) && programs._geaLottie.equals(golden('check')), 'the data URLs carry the programs')
+  assert.match(code, /<gea-lottie src=\{heart\} loop \/>/)
+
+  const compat = transformGeaEmbeddedCompatSource(APP, appFile)
+  assert.match(compat, /<gea-lottie src=\{heart\}/, 'the DOM compat transform lowers <Lottie>')
 }
 
 function testNativeLowering() {
@@ -109,8 +139,9 @@ function testNativeLowering() {
   assert.doesNotMatch(staged, /\?lottie/)
   assert.deepEqual(fs.readdirSync(assetDir).map((f) => f.replace(/-[0-9a-f]{16}/, '')), ['check.bin', 'heart.bin'])
 
+  assert.doesNotMatch(staged, /lottie-web/, 'native never imports the DOM element')
   const web = rewriteLottieSources(APP, appFile, { target: 'web' })
-  assert.match(web, /<Lottie src=\{heart\} loop \/>/, 'the web target keeps <Lottie>')
+  assert.match(web, /<gea-lottie src=\{heart\} loop \/>/, 'the web target lowers to <gea-lottie>')
 }
 
 function testErrors() {
@@ -166,7 +197,7 @@ async function buildApp(plugins, outDir) {
       rollupOptions: {
         input: appFile,
         preserveEntrySignatures: 'strict',
-        external: ['@geastack/core', /^react/],
+        external: ['@geastack/core', /^@geastack\/core\//, /^react/],
         output: { entryFileNames: 'index.js' }
       }
     }
@@ -194,7 +225,7 @@ async function testDevServer() {
     configFile: false,
     logLevel: 'silent',
     plugins: [geaLottieVitePlugin()],
-    resolve: { alias: [{ find: /^(@geastack\/core|react\/jsx-runtime)$/, replacement: stub }] },
+    resolve: { alias: [{ find: /^(@geastack\/core|@geastack\/core\/runtime\/lottie-web|react\/jsx-runtime)$/, replacement: stub }] },
     server: { middlewareMode: true, ws: false, watch: null },
     optimizeDeps: { noDiscovery: true }
   })
@@ -248,6 +279,13 @@ async function testNativeEmbedding() {
 }
 
 async function testCompileError() {
+  // seek(name) matches whole names: one that does not fit the record is refused, not cut short.
+  const longMarker = JSON.parse(fs.readFileSync(path.join(fixtures, 'heart.json'), 'utf8'))
+  longMarker.markers[0].cm = 'a-marker-name-of-thirty-bytes'
+  const longFile = path.join(appDir, 'animations/long-marker.json')
+  fs.writeFileSync(longFile, JSON.stringify(longMarker))
+  assert.throws(() => compileLottieFile(longFile, appDir, path.join(scratch, 'long-cache')), /marker "a-marker-name-of-thirty-bytes" is longer than 27 bytes/)
+
   const bad = JSON.parse(fs.readFileSync(path.join(fixtures, 'heart.json'), 'utf8'))
   bad.layers[0] = { ...bad.layers[0], ty: 5, nm: 'Caption' }
   fs.writeFileSync(path.join(appDir, 'animations/heart.json'), JSON.stringify(bad))

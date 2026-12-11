@@ -15,9 +15,9 @@ namespace {
 namespace svg = gea::embedded::ui::svg;
 using svg::Point;
 
-// Largest distance, in device pixels, between a cubic and its chords. Chosen
-// against the lottie-web reference frames in run-lottie-raster.sh: at 0.25 px
-// the check animation fails, at 0.1 px it passes by a hair.
+// Largest distance, in device pixels, between a cubic and its chords. Checked
+// against lottie-web's own frames in run-lottie-raster.sh (rendered at test
+// time by lottie-reference-frames.mjs).
 constexpr float kTolerance = 0.05f;
 
 // Geometry is written and read in order, so it lives in PSRAM; the raster strip

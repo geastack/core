@@ -1236,7 +1236,11 @@ export interface LottieHandle extends GeaElement {
   readonly playableDuration: number
 }
 
-/** lottie-react's `<Lottie>`. On native builds the Lottie Vite plugin turns it into `<lottie>`. */
+/**
+ * lottie-react's `<Lottie>`. It exists only at build time: the Lottie rewrite
+ * turns it into `<lottie>` on native builds and `<gea-lottie>` on web builds
+ * (docs/lottie-format.md), so nothing named `Lottie` is called at run time.
+ */
 export interface LottieProps extends DataAttributes {
   src: string | object
   autoplay?: boolean

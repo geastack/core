@@ -2,9 +2,16 @@
 // docs/lottie-format.md at build time. One source pass marks which JSON is
 // Lottie (`./x.json?lottie`), so every other JSON import keeps its usual meaning.
 //
+// Every `<Lottie>` becomes an element that plays the program:
+//   native      `<lottie>` (engine/ui/lottie_element.cpp)
+//   web, dom    `<gea-lottie>` (runtime/lottie-web.ts, imported where used)
+//
 // A `?lottie` import evaluates to a URL string:
 //   web build   the emitted, hashed .bin asset ('/assets/heart-1a2b3c.bin')
 //   vite dev    a base64 data URL of the .bin
+//   dom         a base64 data URL, written in place by rewriteLottieSources: the
+//               simulator's DOM build reaches core only through the compat
+//               transform, so no Vite plugin is there to load the import
 //   native      'gea-asset://sha256/<hash>/<name>.bin'; the build passes the same
 //               assetDir to generate-gea-embedded-assets.mjs --lottie-dir, which
 //               embeds the .bin and resolves that URL in gea_embedded_asset_lookup
@@ -33,12 +40,13 @@ const UNSUPPORTED_PROPS = {
   rendererSettings: '`rendererSettings` is not supported; remove it',
   assetsPath: '`assetsPath` is not supported; remove it'
 }
+const WEB_ELEMENT_MODULE = '@geastack/core/runtime/lottie-web'
 const LOTTIE_EVENTS = ['ready', 'error', 'complete', 'loopCompleted', 'frame', 'play', 'pause', 'stop', 'marker']
 const DETAIL_EVENTS = new Set(['marker', 'error'])
 
 // target 'native' writes programs to `assetDir` for the embedded-asset generator
 // (the caller clears it before each build) and lowers `<Lottie>` to `<lottie>`;
-// 'web' emits them as assets and keeps the `<Lottie>` component. `cacheDir`
+// 'web' emits them as assets and lowers it to `<gea-lottie>`. `cacheDir`
 // defaults to Vite's; a native build stages its sources fresh each time, so it
 // passes one that outlives the staged tree.
 export function geaLottieVitePlugin({ target = 'web', assetDir, cacheDir } = {}) {
@@ -87,13 +95,33 @@ export function geaLottieVitePlugin({ target = 'web', assetDir, cacheDir } = {})
 
 export default geaLottieVitePlugin
 
+// lottie-web and jsdom are optional dependencies (only an app that uses Lottie
+// needs them); without them the build stops here with what to install.
+function compilerDependencyVersions() {
+  const versions = []
+  const missing = []
+  for (const name of ['lottie-web', 'jsdom']) {
+    try {
+      versions.push(`${name}@${require(`${name}/package.json`).version}`)
+    } catch {
+      missing.push(name)
+    }
+  }
+  if (missing.length) {
+    throw new Error(
+      `<Lottie> needs the optional dependencies ${missing.join(' and ')} of @geastack/core, which are not installed ` +
+        `(were optional dependencies omitted?). Install them: npm install ${missing.join(' ')}`
+    )
+  }
+  return versions.join(' ')
+}
+
 // Compiles in a child process because lottie-compile.mjs replaces the window and
-// document globals. The cache key includes the compiler and lottie-web, so a fix
-// to either recompiles every animation.
+// document globals. The cache key includes the compiler, lottie-web and jsdom,
+// so a change to any of them recompiles every animation.
 export function compileLottieFile(file, root, cacheDir) {
   const json = fs.readFileSync(file)
-  const lottieWeb = require('lottie-web/package.json').version
-  const key = createHash('sha256').update(fs.readFileSync(COMPILER)).update(lottieWeb).update(json).digest('hex')
+  const key = createHash('sha256').update(fs.readFileSync(COMPILER)).update(compilerDependencyVersions()).update(json).digest('hex')
   const cached = path.join(cacheDir, `${key}.bin`)
   if (fs.existsSync(cached)) return fs.readFileSync(cached)
 
@@ -124,13 +152,14 @@ function writeNativeProgram(file, root, assetDir, cacheDir) {
 }
 
 // Rewrites every `<Lottie src>` (Lottie imported from '@geastack/core') to a
-// `?lottie` import. Idempotent, so the staged native sources can be rewritten
+// `?lottie` import and lowers each `<Lottie>` to its element: `<lottie>` for
+// 'native' (the native inliner is file-local, so a `lottieRef` passed through
+// an imported component would never reach the app's field), `<gea-lottie>` for
+// 'web' and 'dom'. Idempotent, so the staged native sources can be rewritten
 // before Vite and pass through the plugin's own transform unchanged.
 //
-// For target 'native' it also lowers each `<Lottie>` to the `<lottie>` element:
-// the native inliner is file-local, so a `lottieRef` passed through an imported
-// component would never reach the app's field. Given `assetDir`, it also
-// compiles each `?lottie` import and replaces it with the program's URL.
+// Given `assetDir` ('native') or for 'dom', it also compiles each `?lottie`
+// import and replaces it with the program's URL.
 export function rewriteLottieSources(code, filename, { target = 'web', assetDir, cacheDir } = {}) {
   if (!code.includes('Lottie')) return code
 
@@ -166,23 +195,30 @@ export function rewriteLottieSources(code, filename, { target = 'web', assetDir,
 
         const prop = attribute.name.name
         if (UNSUPPORTED_PROPS[prop]) fail(attribute, `<Lottie> ${UNSUPPORTED_PROPS[prop]}`)
-        if (prop === 'src' && rewriteSrc(attribute, elementPath, ast, filename, fail)) changed = true
+        if (prop === 'src' && rewriteSrc(attribute, elementPath, ast, filename, fail, lottieNames)) changed = true
       }
 
-      if (target === 'native') {
-        lowerToElement(elementPath)
-        changed = true
-      }
+      lowerToElement(elementPath, target === 'native' ? 'lottie' : 'gea-lottie')
+      changed = true
     }
   })
   if (!changed) return code
 
-  if (target === 'native') dropUnusedImports(ast, lottieNames)
-  if (target === 'native' && assetDir) inlinePrograms(ast, filename, assetDir, cacheDir)
+  dropUnusedImports(ast, lottieNames)
+  if (target === 'native' && assetDir) inlinePrograms(ast, filename, (file, root) => writeNativeProgram(file, root, assetDir, cacheDir))
+  if (target === 'dom') {
+    inlinePrograms(ast, filename, (file, root) => {
+      const program = compileLottieFile(file, root, cacheDir ?? path.join(root, '.gea/build/web/lottie-cache'))
+      return `data:application/octet-stream;base64,${program.toString('base64')}`
+    })
+  }
+  if (target !== 'native' && !ast.program.body.some((node) => t.isImportDeclaration(node) && node.source.value === WEB_ELEMENT_MODULE)) {
+    ast.program.body.unshift(t.importDeclaration([], t.stringLiteral(WEB_ELEMENT_MODULE)))
+  }
   return generate(ast, { retainLines: true }, code).code
 }
 
-function rewriteSrc(attribute, elementPath, ast, filename, fail) {
+function rewriteSrc(attribute, elementPath, ast, filename, fail, lottieNames) {
   const value = t.isJSXExpressionContainer(attribute.value) ? attribute.value.expression : attribute.value
   if (t.isStringLiteral(value)) {
     const local = elementPath.scope.generateUidIdentifier('geaLottie')
@@ -200,28 +236,52 @@ function rewriteSrc(attribute, elementPath, ast, filename, fail) {
   }
   if (!source.endsWith('.json')) return false
 
+  // The import also feeds code that reads the animation as data: keep it, and
+  // give `src` an import of its own, so that code never receives a URL.
+  if (binding.referencePaths.some((reference) => !isLottieSrc(reference, lottieNames))) {
+    const local = elementPath.scope.generateUidIdentifier('geaLottie')
+    ast.program.body.unshift(t.importDeclaration([t.importDefaultSpecifier(local)], t.stringLiteral(`${source}${QUERY}`)))
+    attribute.value = t.jsxExpressionContainer(t.identifier(local.name))
+    return true
+  }
+
   declaration.source = t.stringLiteral(`${source}${QUERY}`)
   return true
+}
+
+// Whether `reference` is the whole `src={...}` of a `<Lottie>`.
+function isLottieSrc(reference, lottieNames) {
+  const container = reference.parentPath
+  const attribute = container?.parentPath
+  const opening = attribute?.parentPath
+  return (
+    container?.isJSXExpressionContainer() &&
+    attribute.isJSXAttribute() &&
+    attribute.node.name.name === 'src' &&
+    opening.isJSXOpeningElement() &&
+    t.isJSXIdentifier(opening.node.name) &&
+    lottieNames.has(opening.node.name.name)
+  )
 }
 
 // Staged native sources need the URL in place: once the component transform
 // consumes the binding, Vite tree-shakes the `?lottie` module, so its load()
 // never runs and the device compiler finds no module for the import.
-function inlinePrograms(ast, filename, assetDir, cacheDir) {
+function inlinePrograms(ast, filename, urlOf) {
   const root = appRoot(filename)
   ast.program.body = ast.program.body.map((node) => {
     if (!t.isImportDeclaration(node) || !node.source.value.endsWith(QUERY)) return node
 
     const file = fs.realpathSync(path.resolve(path.dirname(filename), node.source.value.slice(0, -QUERY.length)))
-    const url = writeNativeProgram(file, root, assetDir, cacheDir)
+    const url = urlOf(file, root)
     return t.variableDeclaration('const', [t.variableDeclarator(t.identifier(node.specifiers[0].local.name), t.stringLiteral(url))])
   })
 }
 
-function lowerToElement(elementPath) {
-  elementPath.node.name = t.jsxIdentifier('lottie')
+function lowerToElement(elementPath, tag) {
+  elementPath.node.name = t.jsxIdentifier(tag)
   const closing = elementPath.parent.closingElement
-  if (closing) closing.name = t.jsxIdentifier('lottie')
+  if (closing) closing.name = t.jsxIdentifier(tag)
 
   elementPath.node.attributes = elementPath.node.attributes.flatMap((attribute) => {
     if (!t.isJSXAttribute(attribute) || !t.isJSXExpressionContainer(attribute.value)) return [attribute]

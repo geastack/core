@@ -1,6 +1,6 @@
 # Compiled Lottie format, version 1
 
-`packages/core/scripts/lottie-compile.mjs` turns a Lottie JSON file into this binary at build time. The device reads it in place from flash (`packages/engine/lottie_program.h`); the web runtime reads the same bytes with a `DataView`. No Lottie runtime ships to either.
+`packages/core/scripts/lottie-compile.mjs` turns a Lottie JSON file into this binary at build time. The device reads it in place from flash (`packages/engine/lottie_program.h`); in the browser `<gea-lottie>` (`packages/core/runtime/lottie-web.ts`) reads the same bytes with a `DataView` and draws them on a 2D canvas. No Lottie runtime ships to either.
 
 Every frame is self-contained: drawing frame N needs nothing from frame N-1.
 
@@ -78,9 +78,16 @@ An op's alpha multiplies the paint colour's alpha. Ops draw in order, source-ove
 | u16 | end frame (exclusive), like lottie-web segments |
 | char[28] | name, NUL-terminated, UTF-8 |
 
+A name longer than 27 bytes fails the build: `seek(name)` compares whole names, so a shortened one could never match.
+
 ## `<lottie>` element attributes
 
-On native builds the Lottie Vite plugin rewrites `<Lottie>` into `<lottie>` with these attributes (`lottieRef` becomes `ref`, subscriptions become `on<name>` handlers). The web runtime keeps a `Lottie` component and reads the same values from its props.
+`<Lottie>` exists only at build time. The rewrite in `packages/core/scripts/gea-vite-lottie-plugin.mjs` turns it into an element with these attributes (`lottieRef` becomes `ref`, subscriptions become `on<name>` handlers):
+
+- native builds: `<lottie>`, the engine element (`packages/engine/ui/lottie_element.cpp`);
+- web builds: `<gea-lottie>`, a custom element registered by `@geastack/core/runtime/lottie-web`, which the rewrite imports. The simulator's DOM build applies the rewrite through the compat transform and writes each program in place as a data URL; a Vite build with the plugin emits it as a hashed `.bin` asset.
+
+Both draw inside the element's content box, scaled to fit and centred; with no CSS size the content box is the composition's size.
 
 | Attribute | Values |
 |---|---|
@@ -94,6 +101,7 @@ On native builds the Lottie Vite plugin rewrites `<Lottie>` into `<lottie>` with
 ## Playback rules (same on device and web, taken from lottie-web)
 
 - A segment `[a, b]` plays frames `a` to `b - 1`; markers are `[tm, tm + dr]` segments.
+- A negative speed plays backward, as `direction="reverse"` does; both together play forward. Turning around keeps the frame on screen.
 - `seek(frame)` stops playback; the frame counts from the start of the current segment. `seek({ seconds })` and `seek(markerName)` do the same.
 - `playSegments(s, { queue: true })` starts at once when nothing is playing.
 - `marker` fires when playback enters a marker's range.

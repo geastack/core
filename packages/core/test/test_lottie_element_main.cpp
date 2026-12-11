@@ -59,7 +59,8 @@ static double g_lastFrame = -1;
 static std::vector<std::string> g_markers;
 static int g_now = 0;
 
-static LottieElement mountLottie(const char *src, std::vector<std::pair<const char *, const char *>> attributes)
+static LottieElement mountLottie(const char *src, std::vector<std::pair<const char *, const char *>> attributes,
+                                 const char *padding = nullptr)
 {
 	resetNativeHost();
 	setNativeDisplaySize(200, 200);
@@ -77,6 +78,7 @@ static LottieElement mountLottie(const char *src, std::vector<std::pair<const ch
 	// the animation needs an opaque backdrop to erase its previous frame.
 	root.style().backgroundColor(gea::framework::graphics::pixel::nativeColor(20, 20, 40));
 	LottieElement node(document.createElement("lottie"));
+	if (padding) node.style().setProperty("padding", padding);
 	for (const auto &[name, value] : attributes) node.setAttribute(name, value);
 	node.setAttribute("src", src);
 	for (const char *type : {"ready", "error", "complete", "loopcompleted", "frame", "play", "pause", "stop", "marker"}) {
@@ -258,6 +260,69 @@ static void testDamage()
 	std::puts("damage: ok");
 }
 
+// The animation draws inside padding, at the program's own size, as an <img> does.
+static void testPadding()
+{
+	auto node = mountLottie("heart.bin", {}, "10px");
+	node.seek(13);
+	advance(50);
+	const Node &n = Tree::instance().node(node.id());
+	assert(n.layout.width == 180 && n.layout.height == 180);
+	const auto backdrop = displayPixelAt(195, 195);
+	int inkInPadding = 0, inkInside = 0;
+	for (int y = 0; y < 180; y++)
+		for (int x = 0; x < 180; x++) {
+			const bool inside = x >= 10 && x < 170 && y >= 10 && y < 170;
+			if (displayPixelAt(x, y) == backdrop) continue;
+			(inside ? inkInside : inkInPadding)++;
+		}
+	assert(inkInside > 0 && inkInPadding == 0);
+
+	// Matches the unpadded frame shifted by the padding.
+	const auto padded = [&] {
+		std::vector<gea::framework::graphics::pixel::native_t> pixels;
+		for (int y = 10; y < 170; y++)
+			for (int x = 10; x < 170; x++) pixels.push_back(displayPixelAt(x, y));
+		return pixels;
+	}();
+	node = mountLottie("heart.bin", {});
+	node.seek(13);
+	advance(50);
+	assert(snapshot() == padded);
+	std::puts("padding: ok");
+}
+
+// A negative speed plays backward, as lottie-web's setSpeed(-1).
+static void testNegativeSpeed()
+{
+	auto node = mountLottie("heart.bin", {{"autoplay", "true"}, {"speed", "-1"}});
+	advance(100);
+	assert(g_lastFrame > 40);
+	advance(1700);
+	assert(node.state() == "completed" && g_lastFrame == 0);
+
+	// Turning around mid-play keeps the frame on screen.
+	node = mountLottie("heart.bin", {{"autoplay", "true"}});
+	advance(500);
+	const double at = g_lastFrame;
+	node.setSpeed(-1);
+	advance(200);
+	assert(g_lastFrame < at && g_lastFrame > at - 10);
+	std::puts("negative speed: ok");
+}
+
+// A stopped animation shows its first frame without a `frame` event.
+static void testNoFrameEventUntilPlayback()
+{
+	auto node = mountLottie("heart.bin", {});
+	advance(200);
+	assert(node.state() == "stopped" && g_events["frame"] == 0);
+	node.seek(5);
+	advance(16);
+	assert(g_events["frame"] == 1 && g_lastFrame == 5);
+	std::puts("no frame event until playback: ok");
+}
+
 int main(int argc, char **argv)
 {
 	g_fixtures = argc > 1 ? argv[1] : "fixtures/lottie";
@@ -268,5 +333,8 @@ int main(int argc, char **argv)
 	testLiveAttributes();
 	testErrorAndNoListeners();
 	testDamage();
+	testPadding();
+	testNegativeSpeed();
+	testNoFrameEventUntilPlayback();
 	return 0;
 }

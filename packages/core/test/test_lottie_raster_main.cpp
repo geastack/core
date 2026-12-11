@@ -1,9 +1,14 @@
-// Draws Lottie frames with lottie_raster.cpp and checks placement, clip,
-// alpha, bands, dirty marking and allocation failure. Given a fixture name it instead draws that
+// Draws every Lottie fixture frame with lottie_raster.cpp and compares it with
+// lottie-web's own frame (rendered into the output dir by
+// lottie-reference-frames.mjs), then checks placement, clip, alpha, dirty
+// marking and allocation failure. Given a fixture name it instead draws that
 // fixture full screen and prints its scratch memory and time per frame.
 #include "canvas.h"
 #include "lottie_raster.h"
 #include "ui/svg_geometry.h"
+
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
 
 #include <algorithm>
 #include <chrono>
@@ -43,6 +48,7 @@ namespace lottie = gea::framework::lottie;
 namespace {
 
 std::string g_fixtures;
+std::string g_out;
 
 struct Rgb {
 	int r, g, b;  // RGB565 channel values
@@ -92,6 +98,39 @@ bool differs(Rgb a, Rgb b)
 	return std::abs(a.r - b.r) > 2 || std::abs(a.g - b.g) > 2 || std::abs(a.b - b.b) > 2;
 }
 
+// The reference PNG composited over black, in RGB565 channel values.
+std::vector<Rgb> loadReference(const std::string &path, int width, int height)
+{
+	int w, h, n;
+	unsigned char *rgba = stbi_load(path.c_str(), &w, &h, &n, 4);
+	if (!rgba || w != width || h != height) fail(("bad reference " + path).c_str());
+	std::vector<Rgb> out(static_cast<std::size_t>(w) * h);
+	for (std::size_t i = 0; i < out.size(); i++) {
+		const unsigned char *p = rgba + i * 4;
+		const int a = p[3];
+		out[i] = {(p[0] * a + 127) / 255 >> 3, (p[1] * a + 127) / 255 >> 2, (p[2] * a + 127) / 255 >> 3};
+	}
+	stbi_image_free(rgba);
+	return out;
+}
+
+// Ours on the left, the reference on the right, for eyeballing.
+void writeComparison(const std::string &path, const Image &ours, const std::vector<Rgb> &reference)
+{
+	FILE *file = std::fopen(path.c_str(), "wb");
+	if (!file) return;
+	std::fprintf(file, "P6\n%d %d\n255\n", ours.width * 2, ours.height);
+	for (int y = 0; y < ours.height; y++) {
+		for (int x = 0; x < ours.width * 2; x++) {
+			const Rgb c = x < ours.width ? ours.at(x, y) : reference[static_cast<std::size_t>(y) * ours.width + x - ours.width];
+			const unsigned char bytes[3] = {static_cast<unsigned char>(c.r << 3), static_cast<unsigned char>(c.g << 2),
+			                                static_cast<unsigned char>(c.b << 3)};
+			std::fwrite(bytes, 1, 3, file);
+		}
+	}
+	std::fclose(file);
+}
+
 Box inkBox(const Image &image, std::uint16_t background = 0)
 {
 	Box box;
@@ -118,6 +157,34 @@ struct Fixture {
 		if (!program.load(bytes.data(), static_cast<std::uint32_t>(bytes.size()))) fail("cannot load fixture");
 	}
 };
+
+void compareGolden(const char *name)
+{
+	Fixture fixture(name);
+	const Program &program = fixture.program;
+	const int w = program.width(), h = program.height();
+	double total = 0.0, worst = 0.0;
+	int worstFrame = 0;
+	for (std::uint16_t f = 0; f < program.frameCount(); f++) {
+		Image ours(w, h);
+		lottie::drawFrame(ours.canvas, program, f, 0.0f, 0.0f, 1.0f);
+		char file[32];
+		std::snprintf(file, sizeof file, "/%03d.png", f);
+		const std::vector<Rgb> reference = loadReference(g_out + "/reference/" + name + file, w, h);
+
+		int different = 0;
+		for (int y = 0; y < h; y++)
+			for (int x = 0; x < w; x++) different += differs(ours.at(x, y), reference[static_cast<std::size_t>(y) * w + x]);
+		const double share = 100.0 * different / (w * h);
+		total += share;
+		if (share > worst) worst = share, worstFrame = f;
+		if (f % 15 == 0) writeComparison(g_out + "/" + name + "-" + std::to_string(f) + ".ppm", ours, reference);
+	}
+	const double mean = total / program.frameCount();
+	std::printf("%s: %d frames, mean %.3f%% differing pixels, worst %.3f%% (frame %d)\n", name, program.frameCount(), mean,
+	            worst, worstFrame);
+	if (mean > 1.0 || worst > 4.0) fail("golden frames differ from lottie-web");
+}
 
 // Scale 2 at an offset lands on twice the scale-1 ink box, shifted; offsets alone shift pixels exactly.
 void checkPlacement(const Program &program, std::uint16_t frame)
@@ -269,15 +336,18 @@ void timeHeaviestFrame(const char *name)
 
 int main(int argc, char **argv)
 {
-	if (argc < 2) fail("usage: lottie-raster-test <fixtures dir> [fixture]");
+	if (argc < 3) fail("usage: lottie-raster-test <fixtures dir> <output dir> [fixture]");
 	g_fixtures = argv[1];
-	if (argc > 2) {
-		measureFullScreen(argv[2]);
+	g_out = argv[2];
+	if (argc > 3) {
+		measureFullScreen(argv[3]);
 		return 0;
 	}
 
 	Fixture check("check");
 	checkAllocationFailure(check.program, 30);
+
+	for (const char *name : {"loader", "heart", "check"}) compareGolden(name);
 
 	// Solid shapes only: heart's sub-pixel dots leave ink at scale 2 but not at scale 1.
 	checkPlacement(check.program, 30);
