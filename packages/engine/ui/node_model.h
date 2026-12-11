@@ -184,7 +184,8 @@ enum class NodeType : uint8_t {
 	Camera = 6,
 	Audio = 7,
 	Comment = 8,
-	DocumentFragment = 9
+	DocumentFragment = 9,
+	Lottie = 10
 };
 
 inline bool isStructuralNodeType(NodeType type)

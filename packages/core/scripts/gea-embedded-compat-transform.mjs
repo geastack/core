@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { rewriteLottieSources } from './gea-vite-lottie-plugin.mjs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 
@@ -213,6 +214,9 @@ function transformTopLevelStatement(stmt) {
 }
 
 export function transformGeaEmbeddedCompatSource(code, filename, onSourceMap) {
+  // `<Lottie>` on the DOM target. The native build lowers it to `<lottie>`
+  // before this transform runs, so a `<Lottie>` still here is the DOM build's.
+  code = rewriteLottieSources(code, filename, { target: 'dom' })
   if ((!code.includes('<') || !code.includes('>')) && !code.includes('@geastack/core') && !code.includes('@geajs/core')) return code
 
   const ast = parser.parse(code, {

@@ -1,3 +1,4 @@
+import { extendLottieShims } from "./lottie-shims.js";
 import { extendRtcShims } from "./rtc-shims.js";
 import { extendWorkerShims } from "./worker-shims.js";
 import { extendAudioWorkletShims } from "./audio-worklet-shims.js";
@@ -306,7 +307,7 @@ const HOST_NATIVE_CALLABLE_SIDECARS: NonNullable<
 export function createGeaHostShims(): HostShimDefinitions {
   return extendAudioWorkletShims(
     extendWorkerShims(
-      extendRtcShims({
+      extendLottieShims(extendRtcShims({
         commonJsGlobals: Object.fromEntries(
           (["require", "exports", "module"] as const).map((global) => [
             global,
@@ -5294,7 +5295,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             wrapper: "gea::host::RTCPeerConnection",
           },
         },
-      }),
+      })),
     ),
   );
 }

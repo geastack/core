@@ -46,6 +46,9 @@ function fail(message) {
 
 const appDir = path.resolve(readOption('--app-dir') ?? fail('missing --app-dir <dir>'))
 const outCpp = path.resolve(readOption('--out-cpp') ?? fail('missing --out-cpp <file>'))
+// Compiled Lottie programs (gea-vite-lottie-plugin.mjs). They live outside the
+// app, so each is named `lottie/<file>`; the file name carries its hash.
+const lottieDir = readOption('--lottie-dir')
 const manifestPath = path.join(appDir, 'package.json')
 const compileTimeOnly = compileTimeOnlyAssetPaths(
   fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : {},
@@ -109,6 +112,15 @@ function collectAssets(dir) {
 
 function relPath(full) {
   return path.relative(appDir, full).split(path.sep).join('/')
+}
+
+function collectLottiePrograms(dir) {
+  if (!dir || !fs.existsSync(dir)) return []
+  return fs
+    .readdirSync(dir)
+    .filter((name) => name.endsWith('.bin'))
+    .sort()
+    .map((name) => ({ file: path.join(dir, name), rel: `lottie/${name}` }))
 }
 
 function byteArrayBody(buffer) {
@@ -230,10 +242,10 @@ function writeFileIfChanged(filePath, contents) {
   return changed
 }
 
-const assets = collectAssets(appDir)
+const assets = [...collectAssets(appDir).map((file) => ({ file, rel: relPath(file) })), ...collectLottiePrograms(lottieDir)]
 const bundleEntries = new Map()
-for (const file of assets) {
-  const symbol = assetSymbol(relPath(file))
+for (const { file, rel } of assets) {
+  const symbol = assetSymbol(rel)
   if (!bundleEntries.has(symbol)) bundleEntries.set(symbol, { symbol, data: fs.readFileSync(file) })
 }
 const bundle = fileAssetBundle(appDir, outCpp, 'images', [...bundleEntries.values()])
@@ -282,8 +294,7 @@ if (assets.length === 0) {
   // reference). `weak` lets duplicate asset filenames across bundled apps (the
   // shared binary) link without a duplicate-definition error.
   const seen = new Set()
-  for (const file of assets) {
-    const rel = relPath(file)
+  for (const { file, rel } of assets) {
     const sym = assetSymbol(rel)
     if (seen.has(sym)) {
       process.stderr.write(`generate-gea-embedded-assets: WARNING duplicate asset symbol ${sym} for ${rel}; skipping\n`)
@@ -297,10 +308,11 @@ if (assets.length === 0) {
     // rejects `weak` on an internal const. `extern "C"` + initializer = a weak
     // definition with external, unmangled (namespace-independent) linkage,
     // which both GCC and Clang accept.
+    // 4-byte aligned: compiled Lottie programs are read as floats in place, and Xtensa faults on unaligned loads.
     if (bundle) {
-      parts.push(`extern "C" { __attribute__((weak)) GEA_FILE_ASSET_BUFFER unsigned char ${sym}[${Math.max(1, buffer.length)}]; }`)
+      parts.push(`extern "C" { __attribute__((weak)) __attribute__((aligned(4))) GEA_FILE_ASSET_BUFFER unsigned char ${sym}[${Math.max(1, buffer.length)}]; }`)
     } else {
-      parts.push(`extern "C" __attribute__((weak)) const unsigned char ${sym}[] = {`)
+      parts.push(`extern "C" __attribute__((weak, aligned(4))) const unsigned char ${sym}[] = {`)
       parts.push(byteArrayBody(buffer))
       parts.push('};')
     }
@@ -314,8 +326,7 @@ if (assets.length === 0) {
   parts.push('extern "C" __attribute__((weak)) bool gea_embedded_asset_lookup(const char *path, const unsigned char **data, unsigned long *length) {')
   parts.push('  if (!path || !data || !length) return false;')
   if (bundle) parts.push('  if (!prepareImageAssets()) return false;')
-  for (const file of assets) {
-    const rel = relPath(file)
+  for (const { file, rel } of assets) {
     const sym = assetSymbol(rel)
     const aliases = [rel, describeStaticAsset(file).url]
     if (rel.startsWith('public/')) aliases.push(rel.slice('public/'.length))

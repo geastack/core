@@ -113,10 +113,10 @@ struct NodeEventListenerEntry {
 struct NodeEventListeners {
 #if GEA_UI_NODE_LISTENERS
 	std::vector<NodeEventListenerEntry> entries;
-	std::uint16_t types = 0;
+	std::uint32_t types = 0;
 #else
 	inline static constexpr std::array<NodeEventListenerEntry, 0> entries{};
-	static constexpr std::uint16_t types = 0;
+	static constexpr std::uint32_t types = 0;
 #endif
 
 	void clear();

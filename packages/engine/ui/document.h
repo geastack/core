@@ -10,6 +10,7 @@
 #include "image.h"
 #include "canvas_element.h"
 #include "camera_element.h"
+#include "lottie_element.h"
 #include "node.h"
 #include "text.h"
 #include "view.h"
@@ -60,6 +61,7 @@ public:
 	// idempotent getter instead of rebuilding the document on every call.
 	int mountedCanvasNode() const;
 	CameraElement createCamera() const;
+	LottieElement createLottie() const;
 	NodeHandle createAudio() const;
 	NodeHandle createComment(const char *text = "") const;
 	NodeHandle createComment(const std::string &text) const { return createComment(text.c_str()); }

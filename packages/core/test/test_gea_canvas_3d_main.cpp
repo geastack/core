@@ -203,6 +203,11 @@ extern "C" double gea_host_image_load_asset_path(const char * /*path*/) {
 }
 
 namespace gea::host {
+// <lottie> reads its program through the host's asset lookup; this app has none.
+bool programAssetLookup(const char *, const unsigned char **, unsigned long *) {
+  return false;
+}
+
 AudioDestinationProperty::operator AudioDestinationNode() const {
   return AudioDestinationNode(1.0);
 }
