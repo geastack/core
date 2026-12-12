@@ -8,6 +8,7 @@
 #include "host/audio.h"
 #include "tree_internal.h"
 #include "input_retirement.h"
+#include "virtual_keyboard.h"
 
 #include <algorithm>
 #include <cstring>
@@ -288,6 +289,10 @@ void NodeHandle::focus() const
  if(requestNativeFocus(*this,true)==NativeFocusResult::refused)return;
  // A native responder callback may retire this allocation synchronously.
  if(valid()&&isConnected())Tree::instance().setActiveInput(id());
+ // A focus from code raises the on-screen keyboard as a tap on the input
+ // does: touch_runtime syncs it only after a tap, so element.focus() left the
+ // input focused with no keyboard to type into.
+ gea::embedded::ui::VirtualKeyboard::instance().sync();
 }
 
 void NodeHandle::blur() const
@@ -298,7 +303,10 @@ void NodeHandle::blur() const
   if(native.node.valid()&&native.node.identity()!=identity())return;
   if(native.node.valid()&&requestNativeFocus(*this,false)==NativeFocusResult::refused)return;
  }
- if(valid()&&Tree::instance().activeInputId()==id())Tree::instance().setActiveInput(-1);
+ if(valid()&&Tree::instance().activeInputId()==id()){
+  Tree::instance().setActiveInput(-1);
+  gea::embedded::ui::VirtualKeyboard::instance().sync();
+ }
 }
 
 bool NodeHandle::play() const

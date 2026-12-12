@@ -2215,19 +2215,36 @@ void Canvas::fillRect(int x, int y, int w, int h, pixel::native_t color)
 bool Canvas::hwScaledBlit(const pixel::native_t *src, int src_w, int src_h, int dx, int dy, int dst_w, int dst_h)
 {
 #if GEA_CANVAS_HW
-	if (!pixels_ || !src || flipRows_ || regionH_ > 0) return false;
+	// A scale the hardware turns down falls back to the CPU without a sign, so
+	// the first of each says so once (and the first success, with its time).
+	static bool toldRefused = false, toldDone = false;
+	const auto refused = [&](const char *why) {
+		if (!toldRefused) {
+			toldRefused = true;
+			std::printf("[canvas_hw] scale %dx%d -> %dx%d left to the CPU: %s\n", src_w, src_h, dst_w, dst_h, why);
+		}
+		return false;
+	};
+	if (!pixels_ || !src || flipRows_ || regionH_ > 0) return refused("no picture, flipped rows or a region");
 	// The resampled image is staged whole in scratch: keep that bounded.
-	if (static_cast<long long>(dst_w) * dst_h > 1024LL * 1024) return false;
+	if (static_cast<long long>(dst_w) * dst_h > 1024LL * 1024) return refused("larger than the scratch");
 	const ClipRect *clip = &clipStack_[clipDepth_];
 	const int x0 = std::max(std::max(dx, 0), clip->x0);
 	const int y0 = std::max(std::max(dy, 0), clip->y0);
 	const int x1 = std::min(std::min(dx + dst_w - 1, width_ - 1), clip->x1);
 	const int y1 = std::min(std::min(dy + dst_h - 1, height_ - 1), clip->y1);
-	if (x0 > x1 || y0 > y1 || !canvas_hw::worth(x1 - x0 + 1, y1 - y0 + 1)) return false;
+	if (x0 > x1 || y0 > y1) return false;
+	if (!canvas_hw::worth(x1 - x0 + 1, y1 - y0 + 1)) return refused("too small to repay a job");
 	const canvas_hw::Picture picture{pixels_, stride_, height_};
-	if (!canvas_hw::usable(picture) ||
-	    !canvas_hw::scale(picture, x0, rowToPhysical(y0), src, src_w, src_h, dst_w, dst_h, x0 - dx, y0 - dy, x1 - x0 + 1, y1 - y0 + 1))
-		return false;
+	if (!canvas_hw::usable(picture)) return refused("picture not cache-line aligned");
+	const std::int64_t t0 = esp_timer_get_time();
+	if (!canvas_hw::scale(picture, x0, rowToPhysical(y0), src, src_w, src_h, dst_w, dst_h, x0 - dx, y0 - dy, x1 - x0 + 1, y1 - y0 + 1))
+		return refused("ratio out of reach or the PPA failed");
+	if (!toldDone) {
+		toldDone = true;
+		std::printf("[canvas_hw] PPA scale %dx%d -> %dx%d: %d us\n", src_w, src_h, dst_w, dst_h,
+		            static_cast<int>(esp_timer_get_time() - t0));
+	}
 	markDirty(x0, y0, x1, y1);
 	return true;
 #else

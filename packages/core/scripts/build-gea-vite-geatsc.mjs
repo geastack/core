@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs'
 import path from 'node:path'
+import { compileTimeOnlyAssetPaths } from './gea-embedded-asset-policy.mjs'
 import process from 'node:process'
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -246,9 +247,26 @@ function copyAssetAtomically(srcAsset, dstAsset) {
   }
 }
 
+// The app's compile-time-only paths (package.json gea.embeddedAssets.
+// compileTimeOnly), as a test of a staged file's app-relative posix path. Such
+// files are staged as links: the build may still read them, but they can be
+// hundreds of megabytes (an app's high-resolution art) and copying them on every
+// build cost that much disk and time for files the firmware never holds.
+function compileTimeOnlyTest(appDir) {
+  const manifestPath = path.join(appDir, 'package.json')
+  const paths = compileTimeOnlyAssetPaths(fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : {})
+  if (paths.size === 0) return () => false
+  return (rel) => {
+    for (const entry of paths) if (entry.endsWith('/') ? rel.startsWith(entry) : rel === entry) return true
+    return false
+  }
+}
+
 // Stages one source tree into the compat dir; the caller clears the compat
 // dir first (an app plus its escaped shared trees stage as multiple calls).
-function copyCompatSourceTree(srcDir, dstDir, envDefines = {}) {
+// `linkOnly(rel)` names the files (app-relative posix paths) staged as links
+// to their sources instead of copies; sources the build rewrites are copied.
+function copyCompatSourceTree(srcDir, dstDir, envDefines = {}, linkOnly = () => false) {
   fs.mkdirSync(dstDir, { recursive: true })
   const transformable = new Set(['.js', '.jsx', '.ts', '.tsx'])
   const dstRoot = path.resolve(dstDir)
@@ -297,6 +315,8 @@ function copyCompatSourceTree(srcDir, dstDir, envDefines = {}) {
             unmappedTransforms: preparedSource !== code || transformed !== inlineProcessEnv(transformed, envDefines)
           }))
         }
+      } else if (linkOnly(childRel.split(path.sep).join('/'))) {
+        fs.symlinkSync(path.resolve(src), dst)
       } else {
         fs.copyFileSync(src, dst)
         if (path.extname(entry.name) === '.css') copyCssUrlAssets(src, dst)
@@ -4522,10 +4542,10 @@ if (geaEmbeddedCompat) {
   let compatEntry = entry
   let stagingRoot = appDir
   if (escapedDirs.length === 0) {
-    copyCompatSourceTree(appDir, compatSrcDir, envDefines)
+    copyCompatSourceTree(appDir, compatSrcDir, envDefines, compileTimeOnlyTest(appDir))
   } else {
     stagingRoot = commonAncestorDir([appDir, ...escapedDirs])
-    copyCompatSourceTree(appDir, path.join(compatSrcDir, path.relative(stagingRoot, appDir)), envDefines)
+    copyCompatSourceTree(appDir, path.join(compatSrcDir, path.relative(stagingRoot, appDir)), envDefines, compileTimeOnlyTest(appDir))
     for (const dir of escapedDirs) copyCompatSourceTree(dir, path.join(compatSrcDir, path.relative(stagingRoot, dir)), envDefines)
     compatEntry = path.join(path.relative(stagingRoot, appDir), entry)
   }

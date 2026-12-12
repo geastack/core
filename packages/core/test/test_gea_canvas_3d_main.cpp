@@ -202,6 +202,12 @@ extern "C" double gea_host_image_load_asset_path(const char * /*path*/) {
   return -1.0;
 }
 
+// This display-only harness has no image store and cannot transfer a pin.
+extern "C" double gea_host_image_acquire_asset_path(const char *path, bool *owned) {
+  if (owned) *owned = false;
+  return gea_host_image_load_asset_path(path);
+}
+
 namespace gea::host {
 // <lottie> reads its program through the host's asset lookup; this app has none.
 bool programAssetLookup(const char *, const unsigned char **, unsigned long *) {
