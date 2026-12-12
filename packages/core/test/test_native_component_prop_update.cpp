@@ -1,3 +1,4 @@
+#include "native_test_harness.h"
 #include "ui/document.h"
 #include "ui/tree_internal.h"
 #include "ui/tree_events.h"
@@ -37,9 +38,8 @@ static void click(int node) {
 	event.targetId = node;
 	event.button = 0;
 	Tree::instance().dispatchEvent(event);
+	gea::embedded::test::refresh();
 }
-
-static void settle(int root) { Tree::instance().refresh(root, 320, 240); }
 
 int main() {
 	auto &t = Tree::instance();
@@ -65,7 +65,6 @@ int main() {
 
 	for (int step = 1; step <= 3; ++step) {
 		click(advance);
-		settle(body.id());
 		const std::string expected = "PAUSE " + std::to_string(step);
 		fprintf(stderr, "step %d label='%s' button=%d label=%d\n", step, textUnder(label).c_str(), byId("prop-button"), byId("prop-label"));
 		assert(byId("prop-button") == button && "the button kept its node across a prop change");
@@ -76,7 +75,6 @@ int main() {
 	}
 
 	click(button);
-	settle(body.id());
 	fprintf(stderr, "picks='%s'\n", textUnder(picks).c_str());
 	assert(textUnder(picks) == "1" && "the click listener installed at mount still fires after prop changes");
 

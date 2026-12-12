@@ -1,3 +1,4 @@
+#include "native_test_harness.h"
 #include "ui/document.h"
 #include "ui/tree_internal.h"
 #include "ui/tree_events.h"
@@ -7,7 +8,6 @@
 #include <string>
 #include <vector>
 namespace gea::framework::graphics::generated {void ensureLinked(){}}
-namespace gea::framework::app::generated { void drainMicrotasks(); }
 extern void __gea_top_level();
 using namespace gea::embedded::ui;
 using namespace gea::framework::events;
@@ -59,10 +59,8 @@ static void click(int node) {
 	event.targetId = node;
 	event.button = 0;
 	Tree::instance().dispatchEvent(event);
-	gea::framework::app::generated::drainMicrotasks();
+	gea::embedded::test::refresh();
 }
-
-static void settle(int root) { Tree::instance().refresh(root, 320, 240); }
 
 int main() {
 	auto &t = Tree::instance();
@@ -84,7 +82,6 @@ int main() {
 
 	for (int word = 1; word <= 3; ++word) {
 		click(byId("list-write"));
-		settle(body.id());
 		const std::vector<int> rows = rowsOf(list);
 		fprintf(stderr, "write %d: rows=%zu row0=%d text='%s'\n", word, rows.size(), rows.empty() ? -1 : rows[0], rows.empty() ? "" : textUnder(rows[0]).c_str());
 		assert(rows == first && kept(rows[0]) && kept(rows[1]) && "a word written into one turn keeps every row's node");
@@ -92,7 +89,6 @@ int main() {
 	}
 
 	click(byId("list-add"));
-	settle(body.id());
 	const std::vector<int> added = rowsOf(list);
 	assert(added.size() == 3);
 	assert(added[0] == first[0] && added[1] == first[1] && "an appended turn keeps the rows already listed");
@@ -101,7 +97,6 @@ int main() {
 	mark(added);
 
 	click(byId("list-insert"));
-	settle(body.id());
 	const std::vector<int> inserted = rowsOf(list);
 	assert(inserted.size() == 4);
 	assert(inserted[0] == first[0] && inserted[2] == first[1] && inserted[3] == added[2] && "a spliced-in turn keeps every other row");
@@ -110,7 +105,6 @@ int main() {
 	mark(inserted);
 
 	click(byId("list-drop"));
-	settle(body.id());
 	const std::vector<int> dropped = rowsOf(list);
 	fprintf(stderr, "drop: rows=%zu\n", dropped.size());
 	assert(dropped.size() == 3);
@@ -119,11 +113,9 @@ int main() {
 	assert(textUnder(dropped[0]) == "M" && textUnder(dropped[1]) == "B" && textUnder(dropped[2]) == "C1");
 
 	click(byId("list-write"));
-	settle(body.id());
 	assert(rowsOf(list) == dropped && textUnder(dropped[0]) == "Mx" && "the row at the front follows the turn now at the front");
 
 	click(byId("list-replace"));
-	settle(body.id());
 	const std::vector<int> replaced = rowsOf(list);
 	assert(replaced.size() == 2);
 	assert(textUnder(replaced[0]) == "B" && textUnder(replaced[1]) == "C1" && "a reassigned array renders its turns");
@@ -131,7 +123,6 @@ int main() {
 	mark(replaced);
 
 	click(byId("list-add"));
-	settle(body.id());
 	const std::vector<int> after = rowsOf(list);
 	assert(after.size() == 3 && kept(after[0]) && kept(after[1]) && !kept(after[2]) && after[0] == replaced[0] && after[1] == replaced[1] && textUnder(after[2]) == "C2" && "the rebuilt list follows the new array");
 
