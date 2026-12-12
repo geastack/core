@@ -76,9 +76,11 @@ namespace gea::framework::graphics::canvas_hw {
 // switch before its first pixel, and the caller waits for it: below ~40k pixels
 // the CPU is as fast or faster. Scaling down is the CPU's (it samples; the PPA
 // filters every source pixel through two or three passes), and so is a very
-// large magnification, whose passes outgrow the saving.
+// large magnification, whose passes outgrow the saving. What decides that is
+// the ratio, not the size: up to 2x on each axis the hardware wins at any size
+// (a 320x200 frame shown at 480x362 is one pass), past it the CPU does.
 constexpr int kMinPixels = 40000;
-constexpr int kMaxScaledPixels = 120000;
+constexpr int kMaxMagnification = 2;
 constexpr bool kSwap = GEA_EMBEDDED_PIXEL_PANEL_ENDIAN != 0;
 constexpr int kCores = 2;
 
@@ -568,7 +570,7 @@ inline Resampled scaled(const pixel::native_t *src, int srcW, int srcH, int dstW
 inline bool scale(const Picture &p, int x, int row0, const pixel::native_t *src, int srcW, int srcH, int dstW, int dstH, int vx, int vy,
                   int w, int h)
 {
-	if (dstW <= srcW || dstH <= srcH || static_cast<long long>(dstW) * dstH > kMaxScaledPixels) return false;
+	if (dstW <= srcW || dstH <= srcH || dstW > srcW * kMaxMagnification || dstH > srcH * kMaxMagnification) return false;
 	const std::int64_t t0 = esp_timer_get_time();
 	const Resampled img = scaled(src, srcW, srcH, dstW, dstH);
 	if (!img.pixels) return false;
