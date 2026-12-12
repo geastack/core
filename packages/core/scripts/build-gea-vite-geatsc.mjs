@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resolveAppGeaVitePlugin } from './gea-vite-plugin-resolution.mjs'
+import { resolveGeaBuildTarget } from './gea-build-target.mjs'
 import { inlineJsonImports, transformGeaEmbeddedCompatSource } from './gea-embedded-compat-transform.mjs'
 import { rewriteLottieSources } from './gea-vite-lottie-plugin.mjs'
 import { normalizeEmbeddedJsxOptions, shouldIgnoreCompatStagingDirectory } from './gea-embedded-compat-staging.mjs'
@@ -83,9 +84,15 @@ const traverseModule = requireFromLib('@babel/traverse')
 const t = requireFromLib('@babel/types')
 const traverse = traverseModule.default || traverseModule
 const buildConfigPath = readOption('--build-config') ?? process.env.GEA_BUILD_CONFIG_JSON
-const nativeBuildSettings = buildConfigPath
-  ? JSON.parse(fs.readFileSync(path.resolve(buildConfigPath), 'utf8')).settings || {}
+const nativeBuildConfig = buildConfigPath
+  ? JSON.parse(fs.readFileSync(path.resolve(buildConfigPath), 'utf8'))
   : {}
+const nativeBuildSettings = nativeBuildConfig.settings || {}
+const applePlatform = readOption('--apple-platform') ?? ''
+const geaTarget = resolveGeaBuildTarget({
+  configuredPlatform: nativeBuildConfig.platform,
+  applePlatform,
+})
 const compilerSettings = nativeBuildSettings.compiler || {}
 for (const name of ['GEA_STATIC_CSS_RULES', 'GEA_STATIC_CSS_TAPE', 'GEA_STATIC_CSS_TAPE_MIN_CHUNK', 'GEA_CPP_TRANSLATION_UNITS', 'GEA_PER_FILE_UNITS', 'GEA_SKIP_STORE_RELOWER', 'GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT', 'GEA_EMBEDDED_NUMBER_F32']) {
   if (process.env[name] !== undefined) fail(`${name} is no longer a build override; declare compiler settings in package.json and build through gea`)
@@ -4462,7 +4469,6 @@ const effectiveFontSupersample = readOption('--font-supersample')
 const effectiveFontAtlasBits = readOption('--font-atlas-bits')
 const geaEmbeddedCompat = hasFlag('--gea-embedded-compat') || usesGeaEmbeddedCompat(appDir)
 const appleNative = !hasFlag('--no-apple-native') && (hasFlag('--apple-native') || usesAppleNative(appDir))
-const applePlatform = readOption('--apple-platform') ?? ''
 const reactApp = !geaEmbeddedCompat && !appleNative && isReactApp(appDir)
 const moduleGraphCompile = !moduleGraphCompileDisabled && (moduleGraphCompileRequested || geaEmbeddedCompat || appleNative || reactApp)
 const moduleGraphEnabled = moduleGraphOnly || moduleGraphCompile || !!moduleGraphOutOption
@@ -4686,6 +4692,7 @@ const geatscArgs = [
   '--plugin-option',
   `gea.native-signature-host-root=${process.env.GEA_HOST_DIR || path.resolve(coreRoot, '..', 'host')}`,
 ]
+if (geaTarget) geatscArgs.push('--plugin-option', `gea.target=${geaTarget}`)
 if (!moduleGraphCompile) {
   // The bundled JavaScript already includes the app's implementation files.
   // Keep the project's options and ambient declarations without compiling a
@@ -4763,7 +4770,13 @@ const geatscHeapMiB = (() => {
   return value
 })()
 const geatscNodeArgs = ['--stack_size=8192', `--max-old-space-size=${geatscHeapMiB}`]
-run('node', [...geatscNodeArgs, ...geatscArgs])
+// Plugins that need compatibility with older build drivers can read the same
+// CLI-generated target config. Keep the path available in the compiler process
+// as well as resolving the target above for the canonical gea.target option.
+const geatscEnv = buildConfigPath
+  ? { ...process.env, GEA_BUILD_CONFIG_JSON: path.resolve(buildConfigPath) }
+  : process.env
+run('node', [...geatscNodeArgs, ...geatscArgs], { env: geatscEnv })
 
 if (nativeModules.size) {
   const nativeSources = []
