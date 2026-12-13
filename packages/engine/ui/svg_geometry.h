@@ -18,10 +18,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <climits>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <type_traits>
 #include <memory>
 #include <new>
 #include <vector>
@@ -643,6 +645,18 @@ public:
 	PathBuilder(Path &out, const Matrix &toDevice, float tolerance = 0.2f)
 	    : out_(out), m_(toDevice), tol_(std::max(0.01f, tolerance)) {}
 
+	// Compiled paths already supply device coordinates. Recycle contours across
+	// draws and retain every vertex, including coincident trim endpoints.
+	void reuseDeviceContours(std::vector<Contour> &pool)
+	{
+		pool_ = &pool;
+		pool.reserve(pool.size() + out_.contours.size());
+		// Pop in original order so one large contour doesn't grow every buffer.
+		for (auto it = out_.contours.rbegin(); it != out_.contours.rend(); ++it)
+			pool.push_back(std::move(*it));
+		out_.clear();
+	}
+
 	Point current() const { return cur_; }
 	Point start() const { return start_; }
 
@@ -650,7 +664,16 @@ public:
 	{
 		finishOpen();
 		cur_ = start_ = p;
-		out_.contours.push_back(Contour{m_.apply(p)});
+		if (pool_) {
+			if (pool_->empty()) out_.contours.emplace_back();
+			else {
+				out_.contours.push_back(std::move(pool_->back()));
+				pool_->pop_back();
+			}
+			auto &c = out_.contours.back();
+			c.clear();
+			c.push_back(p);
+		} else out_.contours.push_back(Contour{m_.apply(p)});
 		out_.closed.push_back(0);
 		open_ = true;
 	}
@@ -663,7 +686,7 @@ public:
 	void cubicTo(Point c1, Point c2, Point p)
 	{
 		if (!open_) moveTo(cur_);
-		const int n = cubicSegments(m_.apply(cur_), m_.apply(c1), m_.apply(c2), m_.apply(p), tol_);
+		const int n = pool_ ? cubicSegments(cur_, c1, c2, p, tol_) : cubicSegments(m_.apply(cur_), m_.apply(c1), m_.apply(c2), m_.apply(p), tol_);
 		const Point p0 = cur_;
 		for (int i = 1; i <= n; ++i) {
 			const float t = static_cast<float>(i) / n, u = 1 - t;
@@ -774,6 +797,7 @@ public:
 private:
 	void emit(Point userPoint)
 	{
+		if (pool_) { out_.contours.back().push_back(userPoint); return; }
 		const Point d = m_.apply(userPoint);
 		Contour &c = out_.contours.back();
 		const Point &last = c.back();
@@ -791,6 +815,7 @@ private:
 	}
 
 	Path &out_;
+	std::vector<Contour> *pool_ = nullptr;
 	Matrix m_;
 	float tol_;
 	Point cur_, start_;
@@ -1335,7 +1360,6 @@ inline float distanceToPath(const Path &path, Point p)
 // a tall edge crosses many strips, and each strip re-clips it.
 struct Edge {
 	Point a, b;
-	float top, bottom;
 	float dxdy, dydx;  // dydx is 0 for a vertical edge (never used then)
 	float dir;
 };
@@ -1343,7 +1367,7 @@ using EdgeList = std::vector<Edge, ExternalAllocator<Edge>>;
 
 // Collects polygon edges and writes them out sorted by top. Edges are built
 // in scratch (internal by default) and ordered by sorting 8-byte keys (top,
-// index), then written out once, in order: sorting the 36-byte edges
+// index), then written out once, in order: sorting the original 36-byte edges
 // themselves in place, in PSRAM, cost ~700 cycles per edge on an ESP32-S3.
 template <template <typename> class Alloc = InternalAllocator>
 class BasicEdgeBuilder {
@@ -1367,12 +1391,18 @@ public:
 			std::memcpy(&bits, &a.y, sizeof bits);
 			bits ^= (bits >> 31) ? 0xffffffffu : 0x80000000u;
 			keys_.push_back(static_cast<std::uint64_t>(bits) << 32 | built_.size());
-			built_.push_back({a, b, a.y, b.y, dx / dy, dx != 0.0f ? dy / dx : 0.0f, dir});
+			built_.push_back({a, b, dx / dy, dx != 0.0f ? dy / dx : 0.0f, dir});
 		}
 	}
 	void finish(EdgeList &edges)
 	{
 		std::sort(keys_.begin(), keys_.end());
+		// Retained scratch otherwise doubles when the next path barely exceeds
+		// the previous maximum. Keep geometric growth for very large paths.
+		if constexpr (std::is_same_v<Alloc<Edge>, ExternalAllocator<Edge>>) {
+			if (built_.size() > edges.capacity() && built_.size() <= 1024)
+				edges.reserve(((built_.size() + 63) / 64) * 64);
+		}
 		edges.resize(built_.size());
 		for (std::size_t i = 0; i < keys_.size(); ++i) edges[i] = built_[static_cast<std::uint32_t>(keys_[i])];
 	}
@@ -1389,35 +1419,61 @@ private:
 };
 using EdgeBuilder = BasicEdgeBuilder<>;
 
-inline void buildEdges(const std::vector<Contour> &contours, EdgeList &edges)
+template <class Builder>
+inline void buildEdges(const std::vector<Contour> &contours, EdgeList &edges, Builder &builder)
 {
 	edges.clear();
 	std::size_t total = 0;
 	for (const auto &c : contours)
 		if (c.size() >= 2) total += c.size();
 	if (!total) return;
-	EdgeBuilder builder;
+	builder.clear();
 	builder.reserve(total);
 	for (const auto &c : contours)
 		if (c.size() >= 2) builder.add(c.data(), static_cast<int>(c.size()));
 	builder.finish(edges);
 }
 
+inline void buildEdges(const std::vector<Contour> &contours, EdgeList &edges)
+{
+	EdgeBuilder builder;
+	buildEdges(contours, edges, builder);
+}
+
 // A path's stroke outline straight to edges (what strokePath + buildEdges
 // make, without the per-piece polygons), and the outline's bounds.
-inline void strokePathEdges(const Path &path, const StrokeStyle &style, EdgeList &edges, Bounds &bounds)
+template <class Builder, class Scratch, class Trim>
+inline void strokePathEdges(const Path &path, const StrokeStyle &style, EdgeList &edges, Bounds &bounds,
+                            Builder &builder, Scratch &scratch, Trim &&trim)
 {
 	edges.clear();
-	EdgeBuilder builder;
+	builder.clear();
 	std::size_t points = 0;
 	for (const auto &c : path.contours) points += c.size();
-	builder.reserve(points * 8 + 16);
+	if constexpr (std::is_same_v<Builder, EdgeBuilder>) builder.reserve(points * 8 + 16);
 	auto sink = [&](const Point *p, int n, bool reversed) {
 		for (int i = 0; i < n; ++i) bounds.add(p[i]);
 		builder.add(p, n, reversed);
 	};
-	for (std::size_t i = 0; i < path.contours.size(); ++i) strokeContour(path.contours[i], path.closed[i] != 0, style, sink);
+	for (std::size_t i = 0; i < path.contours.size(); ++i) {
+		const auto &c = path.contours[i];
+		if (c.size() < 2) continue;
+		trim(c.data(), c.size(), path.closed[i] != 0, [&](const Point *p, std::size_t n, bool closed) {
+			strokeContour(p, n, closed, style, scratch, sink);
+		});
+	}
 	builder.finish(edges);
+}
+
+struct WholePath {
+	template <class Emit> void operator()(const Point *p, std::size_t n, bool closed, Emit emit) const { emit(p, n, closed); }
+};
+
+inline void strokePathEdges(const Path &path, const StrokeStyle &style, EdgeList &edges, Bounds &bounds)
+{
+	EdgeBuilder builder;
+	StrokeScratch<> scratch;
+	strokePathEdges(path, style, edges, bounds, builder, scratch, WholePath{});
 }
 
 class Rasterizer {
@@ -1458,8 +1514,8 @@ public:
 		if (!edges_) return;
 		const float top = static_cast<float>(y0_), bottom = static_cast<float>(y0_ + h_);
 		for (const Edge &e : *edges_) {
-			if (e.top >= bottom) break;
-			if (e.bottom <= top) continue;
+			if (e.a.y >= bottom) break;
+			if (e.b.y <= top) continue;
 			addStoredEdge(e);
 		}
 	}
@@ -1479,10 +1535,10 @@ public:
 		const EdgeList &edges = *edges_;
 		std::size_t kept = 0;
 		for (std::size_t i = 0; i < active_.size(); ++i)
-			if (edges[active_[i]].bottom > top) active_[kept++] = active_[i];
+			if (edges[active_[i]].b.y > top) active_[kept++] = active_[i];
 		active_.resize(kept);
-		while (nextEdge_ < edges.size() && edges[nextEdge_].top < bottom) {
-			if (edges[nextEdge_].bottom > top) active_.push_back(static_cast<std::uint32_t>(nextEdge_));
+		while (nextEdge_ < edges.size() && edges[nextEdge_].a.y < bottom) {
+			if (edges[nextEdge_].b.y > top) active_.push_back(static_cast<std::uint32_t>(nextEdge_));
 			++nextEdge_;
 		}
 		for (std::uint32_t i : active_) addStoredEdge(edges[i]);
@@ -1784,7 +1840,8 @@ private:
 // anti-aliased runs between them.
 template <typename Emit, typename Span>
 GEA_SVG_HOT inline void fillCoverage(Rasterizer &r, ScratchVector<std::uint8_t> &rowBuf, const EdgeList &edges,
-                         int x0, int y0, int x1, int y1, bool evenOdd, float alpha, Emit &&emit, Span &&span)
+                         int x0, int y0, int x1, int y1, bool evenOdd, float alpha, Emit &&emit, Span &&span,
+                         int clipTop = INT_MIN, int clipBottom = INT_MAX)
 {
 	if (x1 <= x0 || y1 <= y0 || alpha <= 0 || edges.empty()) return;
 	const int width = x1 - x0;
@@ -1793,16 +1850,20 @@ GEA_SVG_HOT inline void fillCoverage(Rasterizer &r, ScratchVector<std::uint8_t> 
 	rowBuf.resize(static_cast<std::size_t>(width));
 	r.useEdges(edges);
 	r.beginEdgeWalk();
-	for (int sy = y0; sy < y1; sy += stripRows) {
+	// Preserve the full shape's strip boundaries. Moving the origin of a
+	// clipped edge changes floating point rounding at antialiased pixels.
+	const int first = clipTop > y0 ? y0 + (clipTop - y0) / stripRows * stripRows : y0;
+	for (int sy = first; sy < y1 && sy < clipBottom; sy += stripRows) {
 		const int rows = std::min(stripRows, y1 - sy);
 		r.reset(x0, sy, width, rows);
 		r.addActiveEdges();
+		// Drain all rows of a partial strip to clear the accumulator.
 		for (int row = 0; row < rows; ++row) {
 			const int y = sy + row;
 			r.row(
 			    row, rowBuf.data(), evenOdd, alpha,
-			    [&](int x, const std::uint8_t *cov, int count) { emit(y, x0 + x, cov, count); },
-			    [&](int x, int count, std::uint8_t cov) { span(y, x0 + x, count, cov); });
+			    [&](int x, const std::uint8_t *cov, int count) { if (y >= clipTop && y < clipBottom) emit(y, x0 + x, cov, count); },
+			    [&](int x, int count, std::uint8_t cov) { if (y >= clipTop && y < clipBottom) span(y, x0 + x, count, cov); });
 		}
 	}
 }

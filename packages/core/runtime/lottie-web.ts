@@ -5,7 +5,7 @@
  * every `<Lottie>` into `<gea-lottie>` with the same attributes the native
  * element reads, and imports this module, which registers the element. It
  * plays the compiled program of docs/lottie-format.md, read with a DataView
- * and drawn on a 2D canvas: no Lottie runtime ships to the browser either.
+ * and drawn as inline SVG: no Lottie runtime ships to the browser either.
  *
  * Playback follows engine/ui/lottie_element.cpp rule for rule (segments with
  * exclusive ends, loop counts repeats, seek stops, queued segments, events),
@@ -22,56 +22,30 @@ declare const customElements: {
 }
 declare const document: {
   createElement(tag: string): DomElement
+  createElementNS(namespace: string, tag: string): DomElement
   head: DomElement
   querySelector(selector: string): unknown
 }
 declare const window: {
-  devicePixelRatio?: number
   matchMedia?(query: string): { matches: boolean }
 }
 declare function requestAnimationFrame(callback: (time: number) => void): number
 declare function cancelAnimationFrame(handle: number): void
 declare function queueMicrotask(callback: () => void): void
 declare function fetch(url: string): Promise<{ ok: boolean; status: number; arrayBuffer(): Promise<ArrayBuffer> }>
-declare const ResizeObserver: { new (callback: () => void): { observe(target: unknown): void; disconnect(): void } }
 declare const CustomEvent: { new (type: string, init: { bubbles: boolean; detail?: string }): DomEvent }
-declare const Path2D: { new (): DomPath }
-
 interface DomEvent {
   readonly type: string
-}
-interface DomPath {
-  moveTo(x: number, y: number): void
-  lineTo(x: number, y: number): void
-  bezierCurveTo(a: number, b: number, c: number, d: number, e: number, f: number): void
-  closePath(): void
-}
-interface Context2D {
-  setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void
-  clearRect(x: number, y: number, w: number, h: number): void
-  fill(path: DomPath, rule: string): void
-  stroke(path: DomPath): void
-  fillStyle: string
-  strokeStyle: string
-  globalAlpha: number
-  lineWidth: number
-  lineCap: string
-  lineJoin: string
-  miterLimit: number
 }
 interface DomElement {
   style: { setProperty(name: string, value: string): void; cssText: string }
   textContent: string | null
-  width: number
-  height: number
-  clientWidth: number
-  clientHeight: number
   appendChild(child: DomElement): void
   getAttribute(name: string): string | null
   hasAttribute(name: string): boolean
   setAttribute(name: string, value: string): void
   dispatchEvent(event: DomEvent): boolean
-  getContext(kind: '2d'): Context2D | null
+  replaceChildren(...children: DomElement[]): void
 }
 
 const MAGIC = 0x544f4c47
@@ -90,7 +64,10 @@ interface Segment {
 // Read-only view over a compiled program, as engine/lottie_program.h.
 class Program {
   private readonly view: DataView
-  private readonly paths = new Map<number, DomPath>()
+  private readonly nodes: DomElement[] = []
+  private readonly paths = new Map<number, string>()
+  private readonly tracks: ((frame: number) => number)[] = []
+  private readonly values: number[] = []
 
   constructor(buffer: ArrayBuffer) {
     const view = new DataView(buffer)
@@ -98,17 +75,21 @@ class Program {
     const ok =
       size >= 48 &&
       view.getUint32(0, true) === MAGIC &&
-      view.getUint16(4, true) === 1 &&
+      [1, 2].includes(view.getUint16(4, true)) &&
       view.getUint32(44, true) === size &&
       view.getUint16(6, true) > 0 &&
       view.getUint16(12, true) > 0 &&
       view.getUint16(14, true) > 0 &&
       view.getFloat32(8, true) > 0
-    if (!ok) throw new Error('not a version 1 Lottie program')
+    if (!ok) throw new Error('invalid Lottie program')
     for (let at = 24; at < 44; at += 4) if (view.getUint32(at, true) > size) throw new Error('truncated Lottie program')
     this.view = view
+    if (view.getUint16(4, true) === 2) this.readScene()
   }
 
+  get interpolates(): boolean {
+    return this.u(4) === 2 && this.fps >= 30
+  }
   get frameCount(): number {
     return this.view.getUint16(6, true)
   }
@@ -135,65 +116,215 @@ class Program {
     return out
   }
 
-  // The stored frame `index` draws; equal results draw the same pixels.
-  resolve(index: number): number {
-    const v = this.view
-    const record = v.getUint32(v.getUint32(36, true) + index * 4, true)
-    return v.getUint16(record, true) === SAME ? v.getUint16(record + 2, true) : index
+  private u(at: number) {
+    return this.view.getUint16(at, true)
+  }
+  private offset(at: number) {
+    return this.view.getUint32(at, true)
+  }
+  private float(at: number) {
+    return this.view.getFloat32(at, true)
   }
 
-  draw(ctx: Context2D, index: number, x: number, y: number, scale: number): void {
-    const v = this.view
-    const record = v.getUint32(v.getUint32(36, true) + this.resolve(index) * 4, true)
-    const count = v.getUint16(record, true)
-    for (let i = 0; i < count; i++) {
-      const op = record + 12 + i * 8
-      const paintAt = v.getUint32(28, true) + v.getUint16(op + 2, true) * 16
-      const matrixAt = v.getUint32(32, true) + v.getUint16(op + 4, true) * 24
-      const alpha = (v.getUint8(paintAt + 7) * v.getUint8(op + 6)) / (255 * 255)
-      if (alpha <= 0) continue
-      const m = [0, 1, 2, 3, 4, 5].map((k) => v.getFloat32(matrixAt + k * 4, true))
-      ctx.setTransform(m[0] * scale, m[1] * scale, m[2] * scale, m[3] * scale, m[4] * scale + x, m[5] * scale + y)
-      ctx.globalAlpha = alpha
-      const color = `rgb(${v.getUint8(paintAt + 4)},${v.getUint8(paintAt + 5)},${v.getUint8(paintAt + 6)})`
-      const path = this.path(v.getUint16(op, true))
-      if (v.getUint8(paintAt) === 0) {
-        ctx.fillStyle = color
-        ctx.fill(path, v.getUint8(paintAt + 1) === 1 ? 'evenodd' : 'nonzero')
-      } else {
-        ctx.strokeStyle = color
-        ctx.lineWidth = v.getFloat32(paintAt + 8, true)
-        ctx.lineCap = CAPS[v.getUint8(paintAt + 1)] ?? 'butt'
-        ctx.lineJoin = JOINS[v.getUint8(paintAt + 2)] ?? 'miter'
-        ctx.miterLimit = v.getFloat32(paintAt + 12, true)
-        ctx.stroke(path)
+  private readScene() {
+    const n = this.u(18)
+    const validTrack = (at: number) => {
+      if (this.u(at) >= n) throw new Error('invalid track reference')
+    }
+    for (let i = 0; i < this.u(16); i++) {
+      const tagged = this.offset(this.offset(24) + 4 * i),
+        literal = tagged % 2,
+        path = tagged - literal,
+        commands = this.u(path)
+      let points = 0
+      for (let j = 0; j < commands; j++) {
+        const cmd = this.view.getUint8(path + 4 + j)
+        if (cmd > 3 || (!j && cmd !== 0)) throw new Error('invalid path command')
+        points += cmd === 3 ? 0 : cmd === 2 ? 3 : 1
+      }
+      const pos = path + ((commands + 7) & ~3)
+      if (
+        path % 4 ||
+        path < this.offset(24) + 4 * this.u(16) ||
+        !commands ||
+        points !== this.u(path + 2) ||
+        pos + (literal ? 8 : 4) * points > this.offset(28)
+      )
+        throw new Error('invalid path')
+      for (let j = 0; j < 2 * points; j++) {
+        if (!literal) validTrack(pos + j * 2)
+        else if (!Number.isFinite(this.float(pos + 4 * j))) throw new Error('invalid path coordinate')
       }
     }
+    for (let i = 0; i < n; ++i) {
+      const base = this.offset(this.offset(28) + i * 4),
+        count = this.offset(base)
+      if (count > 65535 || base + 4 + Math.max(4, 24 * count) > this.offset(32)) throw new Error('invalid animation track')
+      if (!count) {
+        this.values[i] = this.float(base + 4)
+        continue
+      }
+      const keys = Array.from({ length: count }, (_, j) => {
+        const at = base + 4 + j * 24
+        return {
+          t: this.float(at),
+          value: this.float(at + 4),
+          x1: this.float(at + 8),
+          y1: this.float(at + 12),
+          x2: this.float(at + 16),
+          y2: this.float(at + 20)
+        }
+      })
+      this.tracks[i] = (frame) => {
+        if (frame <= keys[0].t) return keys[0].value
+        let lo = 0,
+          hi = count
+        while (hi - lo > 1) {
+          const mid = (lo + hi) >> 1
+          if (keys[mid].t <= frame) lo = mid
+          else hi = mid
+        }
+        const k = keys[lo]
+        if (frame === k.t || hi === count || k.x1 < 0 || keys[hi].value === k.value) return k.value
+        const progress = (frame - k.t) / (keys[hi].t - k.t)
+        const axis = (a: number, b: number, t: number) => 3 * t * (1 - t) * ((1 - t) * a + t * b) + t * t * t
+        let left = 0,
+          right = 1
+        for (let step = 0; step < 22; step++) {
+          const mid = (left + right) / 2
+          if (axis(k.x1, k.x2, mid) < progress) left = mid
+          else right = mid
+        }
+        return k.value + (keys[hi].value - k.value) * axis(k.y1, k.y2, (left + right) / 2)
+      }
+    }
+    const transforms = (this.offset(36) - this.offset(32)) / 20
+    if (!Number.isInteger(transforms) || transforms < 0 || this.offset(36) + 32 * this.u(20) !== this.offset(40))
+      throw new Error('invalid scene')
+    for (let i = 0; i < transforms; i++) {
+      const parent = this.u(this.offset(32) + 20 * i)
+      if (parent !== SAME && parent >= i) throw new Error('invalid transform parent')
+      for (let j = 1; j <= 8; j++) validTrack(this.offset(32) + 20 * i + 2 * j)
+    }
+    for (let i = 0; i < this.u(20); i++) {
+      const at = this.offset(36) + 32 * i
+      if (this.u(at) >= this.u(16) || (this.u(at + 2) !== SAME && this.u(at + 2) >= transforms)) throw new Error('invalid shape')
+      for (let j = 7; j < 16; j++) validTrack(at + 2 * j)
+    }
   }
 
-  // Paths are shared across frames, so each is built once.
-  private path(index: number): DomPath {
+  private path(index: number, scene: boolean): string {
     const cached = this.paths.get(index)
-    if (cached) return cached
-    const v = this.view
-    const record = v.getUint32(v.getUint32(24, true) + index * 4, true)
-    const commands = v.getUint16(record, true)
-    let point = record + ((4 + commands + 3) & ~3)
-    const next = () => {
-      const value = v.getFloat32(point, true)
-      point += 4
-      return value
+    if (cached !== undefined) return cached
+    const tagged = this.offset(this.offset(24) + 4 * index),
+      base = tagged - (tagged % 2),
+      count = this.u(base)
+    let pos = base + ((count + 7) & ~3),
+      fixed = true,
+      d = ''
+    for (let i = 0; i < count; ++i) {
+      const cmd = this.view.getUint8(base + 4 + i)
+      d += 'MLCZ'[cmd]
+      const n = cmd === 3 ? 0 : cmd === 2 ? 6 : 2
+      for (let j = 0; j < n; j++) {
+        if (j) d += ' '
+        if (scene && tagged % 2 === 0) {
+          const id = this.u(pos)
+          pos += 2
+          if (this.tracks[id]) fixed = false
+          d += this.values[id]
+        } else {
+          d += this.float(pos)
+          pos += 4
+        }
+      }
     }
-    const path = new Path2D()
-    for (let i = 0; i < commands; i++) {
-      const command = v.getUint8(record + 4 + i)
-      if (command === 0) path.moveTo(next(), next())
-      else if (command === 1) path.lineTo(next(), next())
-      else if (command === 2) path.bezierCurveTo(next(), next(), next(), next(), next(), next())
-      else path.closePath()
+    if (fixed) this.paths.set(index, d)
+    return d
+  }
+
+  // Paths survive seeks, ticks and resizes. Only changed attributes reach the DOM.
+  draw(svg: DomElement, index: number): void {
+    const scene = this.u(4) === 2
+    this.tracks.forEach((sample, i) => {
+      this.values[i] = sample(index)
+    })
+    const record = scene ? 0 : this.offset(this.offset(36) + 4 * index)
+    const resolved = scene ? 0 : this.u(record) === SAME ? this.offset(this.offset(36) + 4 * this.u(record + 2)) : record
+    const count = scene ? this.u(20) : this.u(resolved)
+    for (let i = 0; i < count; i++) {
+      let node = this.nodes[i]
+      if (!node) {
+        node = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+        this.nodes.push(node)
+        svg.appendChild(node)
+      }
+      const set = (name: string, value: string | number) => {
+        const text = String(value)
+        if (node.getAttribute(name) !== text) node.setAttribute(name, text)
+      }
+      const at = scene ? this.offset(36) + 32 * i : resolved + 12 + 8 * i
+      const value = (j: number) => this.values[this.u(at + 2 * j)]
+      const paint = scene ? at + 8 : this.offset(28) + 16 * this.u(at + 2)
+      const stroke = this.view.getUint8(paint) === 1
+      const rule = this.view.getUint8(paint + (scene ? 2 : 1))
+      const join = this.view.getUint8(paint + (scene ? 4 : 2))
+      let alpha = 1,
+        transform = '',
+        width = 0,
+        miter = 0,
+        color = ''
+      if (scene) {
+        if (index < this.u(at + 4) || index >= this.u(at + 6)) {
+          set('display', 'none')
+          continue
+        }
+        alpha = value(11) / 100
+        for (let id = this.u(at + 2); id !== SAME;) {
+          const tr = this.offset(32) + 20 * id
+          if (tr + 20 > this.offset(36)) throw new Error('invalid transform')
+          const v = (j: number) => this.values[this.u(tr + 2 * j)]
+          alpha *= v(8) / 100
+          transform =
+            `translate(${v(1)} ${v(2)}) rotate(${v(7)}) scale(${v(5) / 100} ${v(6) / 100}) translate(${-v(3)} ${-v(4)}) ` +
+            transform
+          id = this.u(tr)
+        }
+        color = 'rgb(' + [8, 9, 10].map((j) => Math.round(value(j) * 255)).join(',') + ')'
+        width = value(12)
+        miter = value(7)
+        if (stroke) {
+          const a = Math.max(0, Math.min(1, value(13) / 100)),
+            b = Math.max(0, Math.min(1, value(14) / 100))
+          const span = Math.abs(b - a)
+          if (!span) alpha = 0
+          set('pathLength', 1)
+          set('stroke-dasharray', span === 1 ? 'none' : span + ' ' + (1 - span))
+          set('stroke-dashoffset', -(Math.min(a, b) + value(15) / 360))
+        }
+      } else {
+        const m = this.offset(32) + 24 * this.u(at + 4)
+        transform = 'matrix(' + [0, 1, 2, 3, 4, 5].map((j) => this.float(m + 4 * j)).join(' ') + ')'
+        alpha = (this.view.getUint8(paint + 7) * this.view.getUint8(at + 6)) / (255 * 255)
+        color = 'rgb(' + [4, 5, 6].map((j) => this.view.getUint8(paint + j)).join(',') + ')'
+        width = this.float(paint + 8)
+        miter = this.float(paint + 12)
+      }
+      set('display', alpha <= 0 ? 'none' : 'inline')
+      if (alpha <= 0) continue
+      set('transform', transform)
+      set('opacity', alpha)
+      set('d', this.path(this.u(at), scene))
+      set('fill', stroke ? 'none' : color)
+      set('stroke', stroke ? color : 'none')
+      if (stroke) {
+        set('stroke-width', width)
+        set('stroke-linecap', CAPS[rule])
+        set('stroke-linejoin', JOINS[join])
+        set('stroke-miterlimit', miter)
+      } else set('fill-rule', rule === 1 ? 'evenodd' : 'nonzero')
     }
-    this.paths.set(index, path)
-    return path
+    for (let i = count; i < this.nodes.length; i++) this.nodes[i].setAttribute('display', 'none')
   }
 }
 
@@ -225,14 +356,14 @@ function reducedMotion(): boolean {
 
 let styled = false
 // Intrinsic size: the program's, through custom properties an app's own
-// width/height override; the canvas fills the content box.
+// width/height override; the SVG fills the content box.
 function installStyle(): void {
   if (styled) return
   styled = true
   const style = document.createElement('style')
   style.textContent =
     ':where(gea-lottie){display:inline-block;width:var(--gea-lottie-width,auto);height:var(--gea-lottie-height,auto)}' +
-    ':where(gea-lottie)>canvas{display:block;width:100%;height:100%}'
+    ':where(gea-lottie)>svg{display:block;width:100%;height:100%}'
   document.head.appendChild(style)
 }
 
@@ -255,25 +386,22 @@ class GeaLottieElement extends HTMLElement {
   private lastTime = -1
   private shownFrame = -1
   private raf = 0
-  private canvas: DomElement | null = null
-  private resize: { observe(target: unknown): void; disconnect(): void } | null = null
+  private svg: DomElement | null = null
   private loads = 0
 
   connectedCallback(): void {
     installStyle()
-    if (!this.canvas) {
-      this.canvas = document.createElement('canvas')
-      this.appendChild(this.canvas)
+    if (!this.svg) {
+      this.svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+      this.appendChild(this.svg)
     }
-    this.resize ??= new ResizeObserver(() => this.paint())
-    this.resize.observe(this)
+    this.paint()
     const src = this.getAttribute('src')
     if (src !== null && src !== this.loadedSrc) void this.load(src)
     this.schedule()
   }
 
   disconnectedCallback(): void {
-    this.resize?.disconnect()
     cancelAnimationFrame(this.raf)
     this.raf = 0
   }
@@ -281,6 +409,7 @@ class GeaLottieElement extends HTMLElement {
   attributeChangedCallback(name: string, _old: string | null, value: string | null): void {
     if (name === 'src') {
       if (value === null) {
+        this.loads++
         this.program = null
         this.loadedSrc = null
         this.status = 'loading'
@@ -343,7 +472,10 @@ class GeaLottieElement extends HTMLElement {
     this.paint()
   }
 
-  playSegments(segments: readonly [number, number] | readonly (readonly [number, number])[], options?: { queue?: boolean }): void {
+  playSegments(
+    segments: readonly [number, number] | readonly (readonly [number, number])[],
+    options?: { queue?: boolean }
+  ): void {
     if (!this.program) return
     const list = (typeof segments[0] === 'number' ? [segments] : segments) as readonly (readonly [number, number])[]
     const parsed = list.map(([from, to]) => this.segmentOf(from, to))
@@ -386,6 +518,7 @@ class GeaLottieElement extends HTMLElement {
   private async load(src: string): Promise<void> {
     const load = ++this.loads
     this.loadedSrc = src
+    this.svg?.replaceChildren()
     this.program = null
     this.status = 'loading'
     let program: Program
@@ -435,7 +568,13 @@ class GeaLottieElement extends HTMLElement {
     const was = this.backward()
     this.reverse = reverse
     this.speed = Number.isFinite(speed) ? speed : 1
-    if (this.backward() !== was) this.index = this.length() - 1 - this.index
+    if (this.backward() === was) return
+    const phase = this.index + 1 < this.length() ? this.phase : 0
+    this.index = this.length() - 1 - this.index
+    if (this.program?.interpolates) {
+      if (phase > 0) this.index--
+      this.phase = phase > 0 ? 1 - phase : 0
+    }
   }
 
   // A segment's end is exclusive, like lottie-web's playSegments.
@@ -527,20 +666,16 @@ class GeaLottieElement extends HTMLElement {
       this.shownFrame = this.frameNow()
       this.raise('frame')
     }
-    const canvas = this.canvas
-    if (!canvas) return
-    const ratio = window.devicePixelRatio || 1
-    const width = Math.max(0, Math.round(canvas.clientWidth * ratio))
-    const height = Math.max(0, Math.round(canvas.clientHeight * ratio))
-    if (canvas.width !== width) canvas.width = width
-    if (canvas.height !== height) canvas.height = height
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return
-    ctx.setTransform(1, 0, 0, 1, 0, 0)
-    ctx.clearRect(0, 0, width, height)
-    if (!program || width === 0 || height === 0) return
-    const scale = Math.min(width / program.width, height / program.height)
-    program.draw(ctx, this.frameNow(), (width - program.width * scale) / 2, (height - program.height * scale) / 2, scale)
+    if (!this.svg) return
+    if (!program) {
+      this.svg.replaceChildren()
+      return
+    }
+    const viewBox = `0 0 ${program.width} ${program.height}`
+    if (this.svg.getAttribute('viewBox') !== viewBox) this.svg.setAttribute('viewBox', viewBox)
+    // Sample the current presentation time without crossing a segment boundary.
+    const phase = program.interpolates && this.index + 1 < this.length() ? this.phase : 0
+    program.draw(this.svg, this.frameNow() + (this.backward() ? -phase : phase))
   }
 
   // Dispatched after the current task, so handlers never run inside playback

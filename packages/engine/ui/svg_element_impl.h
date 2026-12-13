@@ -8,7 +8,7 @@
 
 #include "svg_element.h"
 #include "svg_geometry.h"
-#include "svg_paint.h"
+#include "svg_scene.h"
 
 #include "display.h"
 #include "internal.h"
@@ -90,26 +90,6 @@ struct Attrs {
 	}
 };
 
-// A linearGradient paint: its vector (svg-local pixels, or fractions of the
-// shape's box with bboxUnits) and up to kMaxStops stops, opacity folded in.
-struct GradientPaint {
-	static constexpr int kMaxStops = 8;
-	bool bboxUnits = true;
-	float x1 = 0, y1 = 0, x2 = 1, y2 = 0;
-	int stops = 0;
-	float offset[kMaxStops] = {};
-	Color color[kMaxStops];
-	float alpha[kMaxStops] = {};
-};
-
-struct ResolvedPaint {
-	bool on = false;
-	gea::framework::graphics::pixel::native_t color = 0;
-	float alpha = 1.0f;
-	bool gradient = false;
-	GradientPaint grad;
-};
-
 // A rebuild's damage as a few boxes rather than one: an svg whose shapes
 // change in separate places (two ends of an arc, three gauges' tips) repaints
 // each place, not the box spanning them. Boxes that touch, or whose union
@@ -164,29 +144,6 @@ struct DamageSet {
 	void clear() { count = 0; }
 };
 
-struct Item {
-	int node = -1;
-	Path geometry;
-	EdgeList fillEdges, strokeEdges;  // what paint rasterizes, built once per scene
-	ResolvedPaint fill, stroke;
-	bool evenOdd = false;
-	bool hittable = true;
-	float halfStroke = 0.0f;
-	StrokeStyle strokeStyle;
-	Bounds fillBounds, strokeBounds;
-	// Everything the geometry and edges depend on (attributes, transform,
-	// stroke style): an unchanged item keeps them across scene rebuilds, so a
-	// frame that moves one shape re-flattens only that shape.
-	std::uint64_t geometryKey = 0;
-	// The key without the node's attributes: two builds of one node with the
-	// same styleKey differ only in their path, so damage is the path's diff.
-	std::uint64_t styleKey = 0;
-	// The transform's translation when the geometry was built. The key leaves
-	// translation out, so a shape that only moved (a scrolling chart) shifts
-	// its edges instead of re-flattening and re-stroking.
-	float tx = 0.0f, ty = 0.0f;
-};
-
 void translateBounds(Bounds &b, float dx, float dy)
 {
 	if (b.empty()) return;
@@ -204,8 +161,6 @@ void translateItem(Item &item, float dx, float dy)
 			e.a.y += dy;
 			e.b.x += dx;
 			e.b.y += dy;
-			e.top += dy;
-			e.bottom += dy;
 		}
 	for (Contour &c : item.geometry.contours)
 		for (Point &p : c) {
@@ -761,22 +716,10 @@ void walk(int id, const Context &parent, std::vector<Item> &items, ItemCache &ca
 		item.stroke = stroke;
 		item.evenOdd = ctx.evenOdd;
 		item.hittable = ctx.hittable;
-		if (stroked) {
-			StrokeStyle style;
-			style.width = width;
-			style.cap = ctx.cap;
-			style.join = ctx.join;
-			style.miterLimit = ctx.miterLimit;
-			// The stroke outline only feeds the rasterizer (hit testing measures
-			// distance to the path), so it goes straight to edges.
-			strokePathEdges(item.geometry, style, item.strokeEdges, item.strokeBounds);
-			item.halfStroke = width / 2;
-			item.strokeStyle = style;
-		}
-		if (item.fill.on) {
-			item.fillBounds.add(item.geometry.contours);
-			buildEdges(item.geometry.contours, item.fillEdges);
-		}
+		if (stroked) item.strokeStyle = {width, ctx.cap, ctx.join, ctx.miterLimit};
+		EdgeBuilder builder;
+		StrokeScratch<> scratch;
+		buildItemEdges(item, item.geometry, builder, scratch, WholePath{});
 		if (item.strokeEdges.empty() && !item.fill.on && !item.hittable) return;
 		// A stroke-only shape rebuilt with the same style and translation
 		// changes only around the points its path changed: damage that, and
@@ -865,8 +808,7 @@ std::uint64_t subtreeSignature(int root)
 // inline paints, which may run at once when the renderer splits a region).
 constexpr int kWorkerBank = 2;
 
-#if GEA_SVG_HAS_FREERTOS && !CONFIG_FREERTOS_UNICORE
-#define GEA_SVG_PARALLEL_PAINT 1
+#if GEA_SVG_PARALLEL_PAINT
 #if __has_include("esp_cpu.h")
 #include "esp_cpu.h"
 inline unsigned svgPaintCycles() { return esp_cpu_get_cycle_count(); }
@@ -937,109 +879,65 @@ void paintWorkerWait()
 	}
 	g_paintWorker.busy.store(false, std::memory_order_release);
 }
-#else
-#define GEA_SVG_PARALLEL_PAINT 0
 #endif
 
-GEA_SVG_HOT void paintCoverage(gea::framework::graphics::Canvas *canvas, int bank, bool markDirty, const EdgeList &edges,
-                   const Bounds &bounds, bool evenOdd, const ResolvedPaint &paint, int ox, int oy, int cx0, int cy0,
-                   int cx1, int cy1)
-{
-	if (!canvas || bounds.empty()) return;
-	// Pixel rectangle in svg-local coordinates, clipped to the canvas clip.
-	const int x0 = std::max(static_cast<int>(std::floor(bounds.x0)) - 1, cx0 - ox);
-	const int y0 = std::max(static_cast<int>(std::floor(bounds.y0)) - 1, cy0 - oy);
-	const int x1 = std::min(static_cast<int>(std::ceil(bounds.x1)) + 1, cx1 - ox);
-	const int y1 = std::min(static_cast<int>(std::ceil(bounds.y1)) + 1, cy1 - oy);
-	Rasterizer &raster = rasterBank(bank).raster;
-	ScratchVector<std::uint8_t> &row = rasterBank(bank).row;
-	RowSink sink{canvas, paint.color, ox, oy};
-	if (paint.gradient) {
-		// A 256-step table along the gradient vector: colour and alpha per step.
-		const GradientPaint &g = paint.grad;
-		float gx1 = g.x1, gy1 = g.y1, gx2 = g.x2, gy2 = g.y2;
-		if (g.bboxUnits) {
-			const float bw = bounds.x1 - bounds.x0, bh = bounds.y1 - bounds.y0;
-			gx1 = bounds.x0 + g.x1 * bw; gx2 = bounds.x0 + g.x2 * bw;
-			gy1 = bounds.y0 + g.y1 * bh; gy2 = bounds.y0 + g.y2 * bh;
-		}
-		const float vx = gx2 - gx1, vy = gy2 - gy1;
-		const float len2 = vx * vx + vy * vy;
-		RowSink::Pixel lutColor[256];
-		std::uint8_t lutAlpha[256];
-		for (int i = 0; i < 256; ++i) {
-			const float t = i / 255.0f;
-			int k = 0;
-			while (k + 1 < g.stops && g.offset[k + 1] <= t) ++k;
-			float r, gg, b, a;
-			if (k + 1 >= g.stops || t <= g.offset[0]) {
-				const int s = t <= g.offset[0] ? 0 : k;
-				r = g.color[s].r; gg = g.color[s].g; b = g.color[s].b; a = g.alpha[s];
-			} else {
-				const float span = g.offset[k + 1] - g.offset[k];
-				const float f = span > 0 ? (t - g.offset[k]) / span : 1.0f;
-				r = g.color[k].r + (g.color[k + 1].r - g.color[k].r) * f;
-				gg = g.color[k].g + (g.color[k + 1].g - g.color[k].g) * f;
-				b = g.color[k].b + (g.color[k + 1].b - g.color[k].b) * f;
-				a = g.alpha[k] + (g.alpha[k + 1] - g.alpha[k]) * f;
-			}
-			lutColor[i] = gea::framework::graphics::pixel::nativeColor(static_cast<std::uint8_t>(r + 0.5f), static_cast<std::uint8_t>(gg + 0.5f),
-			                                                         static_cast<std::uint8_t>(b + 0.5f));
-			lutAlpha[i] = static_cast<std::uint8_t>(std::clamp(a, 0.0f, 1.0f) * 255.0f + 0.5f);
-		}
-		auto stepAt = [&](float px, float py) {
-			if (len2 <= 1e-6f) return 255;
-			const float t = std::clamp(((px - gx1) * vx + (py - gy1) * vy) / len2, 0.0f, 1.0f);
-			return static_cast<int>(t * 255.0f + 0.5f);
-		};
-		// A vertical vector (LVGL's chart fade) is one step per row; any other
-		// direction is evaluated per pixel.
-		const bool perRow = std::fabs(vx) * 64.0f <= std::fabs(vy);
-		auto use = [&](int step) {
-			if (sink.color != lutColor[step]) { sink.color = lutColor[step]; sink.lastA = -1; }
-			return lutAlpha[step];
-		};
-		static ScratchVector<std::uint8_t> scaled[3];
-		ScratchVector<std::uint8_t> &tmp = scaled[bank];
-		fillCoverage(
-		    raster, row, edges, x0, y0, x1, y1, evenOdd, 1.0f,
-		    [&](int y, int x, const std::uint8_t *cov, int count) {
-			    if (perRow) {
-				    const int a = use(stepAt(gx1, y + 0.5f));
-				    if (a == 0) return;
-				    if (tmp.size() < static_cast<std::size_t>(count)) tmp.resize(count);
-				    for (int i = 0; i < count; ++i) tmp[i] = static_cast<std::uint8_t>((cov[i] * a + 127) / 255);
-				    sink.coverage(y, x, tmp.data(), count);
-				    return;
-			    }
-			    for (int i = 0; i < count; ++i) {
-				    if (!cov[i]) continue;
-				    const int a = use(stepAt(x + i + 0.5f, y + 0.5f));
-				    const int c = (cov[i] * a + 127) / 255;
-				    if (c) sink.span(y, x + i, 1, static_cast<std::uint8_t>(c));
-			    }
-		    },
-		    [&](int y, int x, int count, std::uint8_t cov) {
-			    if (perRow) {
-				    const int a = use(stepAt(gx1, y + 0.5f));
-				    const int c = (cov * a + 127) / 255;
-				    if (c) sink.span(y, x, count, static_cast<std::uint8_t>(c));
-				    return;
-			    }
-			    for (int i = 0; i < count; ++i) {
-				    const int a = use(stepAt(x + i + 0.5f, y + 0.5f));
-				    const int c = (cov * a + 127) / 255;
-				    if (c) sink.span(y, x + i, 1, static_cast<std::uint8_t>(c));
-			    }
-		    });
-		if (markDirty) sink.markDirty();
-		return;
-	}
-	paintSolid(sink, bank, edges, x0, y0, x1, y1, evenOdd, std::min(1.0f, paint.alpha));
-	if (markDirty) sink.markDirty();
-}
 
 }  // namespace
+
+#if GEA_SVG_PARALLEL_PAINT
+bool canSplitPaint()
+{
+	if (gea_display_second_core_busy() || g_paintWorker.busy.load(std::memory_order_acquire))
+		return false;
+#if defined(ESP_PLATFORM)
+	// Check before either band paints. The promo needs ~12 KiB internal and
+	// ~66 KiB external for an extra raster bank, geometry and worker stack.
+	// MALLOC_CAP_8BIT already includes byte-addressable internal memory.
+	if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 16 * 1024 ||
+	    heap_caps_get_free_size(MALLOC_CAP_8BIT) < 96 * 1024)
+		return false;
+#endif
+	return true;
+}
+#endif
+
+bool splitRows(void (*paintRows)(void *, int, int), void *context, int top, int bottom, float &split)
+{
+#if GEA_SVG_PARALLEL_PAINT
+	if (bottom - top < 2 || !canSplitPaint()) return false;
+	const int rows = bottom - top;
+	const int mid = top + std::clamp(static_cast<int>(rows * split + .5f), 1, rows - 1);
+	struct Job {
+		void (*fn)(void *, int, int);
+		void *context;
+		unsigned cycles = 0;
+	} low{paintRows, context};
+	auto run = [](void *ptr, int a, int b) {
+		auto &job = *static_cast<Job *>(ptr);
+		const auto start = svgPaintCycles();
+		job.fn(job.context, a, b);
+		job.cycles = svgPaintCycles() - start;
+	};
+	if (!paintWorkerSubmit(run, &low, mid, bottom)) return false;
+	Job high{paintRows, context};
+	run(&high, top, mid);
+	paintWorkerWait();
+	const float a = high.cycles, b = low.cycles, half = (a + b) * .5f;
+	if (half > 0) {
+		const float at = a >= half ? (mid - top) * (half / a) : mid - top + (bottom - mid) * ((half - a) / b);
+		// Smooth the next split towards the measured midpoint.
+		split = std::clamp(.5f * split + .5f * at / rows, .25f, .75f);
+	}
+	return true;
+#else
+	(void)paintRows;
+	(void)context;
+	(void)top;
+	(void)bottom;
+	(void)split;
+	return false;
+#endif
+}
 
 bool cssDeclarationValue(StyleDeclaration declaration, const char *value, Property &property, int &encoded)
 {
@@ -1397,14 +1295,8 @@ void paint(const DisplayCommand &c)
 		constexpr int kBandRows = 24;
 		for (int by0 = y0; by0 < y1; by0 += kBandRows) {
 			const int by1 = std::min(y1, by0 + kBandRows);
-			for (const Item &item : *b.items) {
-				if (item.fill.on)
-					paintCoverage(b.canvas, b.bank, b.markDirty, item.fillEdges, item.fillBounds, item.evenOdd, item.fill, b.ox,
-					              b.oy, b.cx0, by0, b.cx1, by1);
-				if (!item.strokeEdges.empty())
-					paintCoverage(b.canvas, b.bank, b.markDirty, item.strokeEdges, item.strokeBounds, false, item.stroke, b.ox,
-					              b.oy, b.cx0, by0, b.cx1, by1);
-			}
+			for (const Item &item : *b.items)
+				paintItem(item, b.canvas, b.bank, b.markDirty, b.ox, b.oy, b.cx0, by0, b.cx1, by1);
 		}
 	};
 	Band band{&it->second.items, canvas, c.svg.x, c.svg.y, cx0, cx1, scratchBank(), true, 0};

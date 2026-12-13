@@ -25,7 +25,7 @@ node "$ROOT/packages/core/test/lottie-reference-frames.mjs" \
   -I "$ROOT/packages/engine" \
   -I "$ROOT/packages/engine/vendor/stb" \
   "$ROOT/packages/engine/canvas.cpp" \
-  "$ROOT/packages/engine/lottie_raster.cpp" \
+  "$ROOT/packages/engine/lottie_player.cpp" \
   "$ROOT/packages/core/test/test_lottie_raster_main.cpp" \
   "${GEA_HOST_LINK_GC[@]}" ${GEA_HOST_CXXFLAGS[@]+"${GEA_HOST_CXXFLAGS[@]}"} \
   -o "$BUILD_DIR/lottie-raster-test"
