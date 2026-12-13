@@ -5,8 +5,9 @@
 
 #include "display.h"
 #include "internal.h"
-#include "lottie_raster.h"
+#include "lottie_player.h"
 #include "tree_state.h"
+#include "svg_element.h"
 
 #include <algorithm>
 #include <cmath>
@@ -50,6 +51,7 @@ struct Box {
 
 struct Player {
 	Program program;
+	gea::framework::lottie::FrameCache pose;
 	std::string src;
 	State state = State::Loading;
 	bool autoplay = false;
@@ -63,7 +65,8 @@ struct Player {
 	int playsDone = 0;
 	int lastMs = -1;
 	int shownFrame = -1;  // last frame the `frame` event reported
-	int drawn = -1;       // stored frame on screen (Program::resolve)
+	float drawn = -1;       // stored frame on screen (Program::resolve)
+	float split = .5f;
 	Box drawnBox;
 	Box damage;
 };
@@ -115,6 +118,15 @@ int frameNow(const Player &p)
 	return backward(p) ? p.segment.to - p.index : p.segment.from + p.index;
 }
 
+// Events and segment boundaries still use authored frames. Sample the
+// continuous tracks at display time without crossing into another segment.
+float sampleNow(const Player &p)
+{
+	const int frame = frameNow(p);
+	if (!p.program.interpolates() || p.index + 1 >= p.segment.length()) return frame;
+	return static_cast<float>(frame + (backward(p) ? -p.phase : p.phase));
+}
+
 // Changes direction or speed keeping the frame on screen: the index counts
 // from the other end of the segment once playback turns around.
 void turn(Player &p, bool reverse, double speed)
@@ -122,7 +134,14 @@ void turn(Player &p, bool reverse, double speed)
 	const bool was = backward(p);
 	p.reverse = reverse;
 	p.speed = speed;
-	if (backward(p) != was) p.index = p.segment.length() - 1 - p.index;
+	if (backward(p) != was) {
+		const double phase = p.program.interpolates() && p.index + 1 < p.segment.length() ? p.phase : 0;
+		p.index = p.segment.length() - 1 - p.index;
+		if (p.program.interpolates()) {
+			if (phase > 0) --p.index;
+			p.phase = phase > 0 ? 1 - phase : 0;
+		}
+	}
 }
 
 void raise(int node, const char *type, std::string detail = {})
@@ -191,9 +210,8 @@ Fit fitOf(const Program &program, int width, int height)
 }
 
 // Node-local pixels the frame paints, within the content box.
-Box boxOf(const Player &p, int frame, const Node &n)
+Box boxOf(const Player &p, gea::framework::lottie::Box box, const Node &n)
 {
-	const auto box = p.program.frame(static_cast<std::uint16_t>(frame)).box;
 	const ContentBox content = contentOf(n);
 	if (box.empty() || content.w <= 0 || content.h <= 0) return {};
 	const Fit fit = fitOf(p.program, content.w, content.h);
@@ -207,12 +225,19 @@ Box boxOf(const Player &p, int frame, const Node &n)
 // screen; frames stored as "same as previous" cost nothing.
 bool redraw(int node, Player &p)
 {
-	const int frame = frameNow(p);
-	if (p.program.resolve(static_cast<std::uint16_t>(frame)) == p.drawn) return false;
-	const Box box = boxOf(p, frame, Tree::instance().node(node));
-	p.damage = p.damage.join(p.drawnBox).join(box);
+	const float frame = sampleNow(p);
+	if (frame == p.drawn) return false;
+	const float resolved = p.program.resolveSample(frame);
+	if (resolved == p.drawn) return false;
+	gea::framework::lottie::FrameDamage changes;
+	const auto bounds = gea::framework::lottie::prepareFrame(p.pose, p.program, frame, &changes);
+	const auto &n = Tree::instance().node(node);
+	const Box box = boxOf(p, bounds, n);
+	const Box dirty = changes.incremental ? boxOf(p, changes.box, n) : p.drawnBox.join(box);
 	p.drawnBox = box;
-	p.drawn = p.program.resolve(static_cast<std::uint16_t>(frame));
+	p.drawn = resolved;
+	if (dirty.empty()) return false;
+	p.damage = p.damage.join(dirty);
 	// The command is unchanged, only the frame it draws: a content-only repaint.
 	Tree::instance().markCanvasDirty(node);
 	return true;
@@ -396,21 +421,47 @@ void LottieRenderer::record(const Node &node)
 	cmd->lottie = {static_cast<std::int16_t>(id), static_cast<std::int16_t>(node.layout.x + content.x),
 	               static_cast<std::int16_t>(node.layout.y + content.y), static_cast<std::int16_t>(content.w),
 	               static_cast<std::int16_t>(content.h)};
-	const int frame = frameNow(*p);
-	p->drawn = p->program.resolve(static_cast<std::uint16_t>(frame));
-	p->drawnBox = boxOf(*p, frame, node);
+	const float frame = sampleNow(*p);
+	p->drawn = p->program.resolveSample(frame);
+	p->drawnBox = boxOf(*p, gea::framework::lottie::prepareFrame(p->pose, p->program, frame), node);
 }
 
-void LottieRenderer::paint(const DisplayCommand &c)
+void LottieRenderer::paint(const DisplayCommand &c, [[maybe_unused]] bool allowSplit)
 {
-	const Player *p = loadedPlayer(c.lottie.nodeId);
+	Player *p = loadedPlayer(c.lottie.nodeId);
 	auto *canvas = gea::platform::display::Display::canvas();
 	if (!p || !canvas) return;
 	const Fit fit = fitOf(p->program, c.lottie.w, c.lottie.h);
 	// Through the display, like the replay's own clips, so it narrows this band's clip.
 	gea::platform::display::Display::pushClip(c.lottie.x, c.lottie.y, c.lottie.w, c.lottie.h);
-	gea::framework::lottie::drawFrame(*canvas, p->program, static_cast<std::uint16_t>(frameNow(*p)), c.lottie.x + fit.x,
-	                                  c.lottie.y + fit.y, fit.scale);
+	const float frame = sampleNow(*p);
+	const float x = c.lottie.x + fit.x, y = c.lottie.y + fit.y;
+	bool split = false;
+#if GEA_SVG_PARALLEL_PAINT && !GEA_PIXEL_STORAGE_PACKED
+	int left, top, right, bottom;
+	canvas->currentClip(&left, &top, &right, &bottom);
+	// Small regions cost less to paint inline. Never subdivide a display band.
+	if (allowSplit && p->pose && bottom - top + 1 >= 96 && (right - left + 1) * (bottom - top + 1) >= 48000) {
+		struct Band {
+			const gea::framework::graphics::Canvas *canvas;
+			const Player *player;
+			float frame, x, y, scale;
+		} band{canvas, p, frame, x, y, fit.scale};
+		auto rows = [](void *ptr, int first, int end) {
+			auto &job = *static_cast<Band *>(ptr);
+			// A Canvas view shares pixels but owns its clip and dirty list.
+			// The parent marks the region only after both workers finish.
+			auto view = *job.canvas;
+			view.resetDirty();
+			view.pushClip(0, first, view.width(), end - first);
+			gea::framework::lottie::drawFrame(view, job.player->program, job.frame, job.x, job.y, job.scale, job.player->pose.get());
+		};
+		split = svg::splitRows(rows, &band, top, bottom + 1, p->split);
+		if (split) canvas->markDirty(left, top, right, bottom);
+	}
+#endif
+	if (!split)
+		gea::framework::lottie::drawFrame(*canvas, p->program, frame, x, y, fit.scale, p->pose.get());
 	gea::platform::display::Display::popClip();
 }
 

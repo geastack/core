@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // Renders every frame of the Lottie test fixtures with lottie-web, as the
-// reference run-lottie-raster.sh compares lottie_raster.cpp against.
+// reference run-lottie-raster.sh compares lottie_player.cpp against.
 //
 //   node lottie-reference-frames.mjs <fixtures dir> <out dir> <name>...
 //
 // Writes <out dir>/<name>/NNN.png at the composition size. The frames come from
 // lottie-web's SVG renderer, rasterized by sharp: a different path from the
-// canvas trace lottie-compile.mjs records, so the comparison checks the whole
-// pipeline (trace, encoding, flattening, rasterization) against lottie-web.
+// vector importer in lottie-compile.mjs, so the comparison checks the whole
+// pipeline (keyframe sampling, encoding, flattening, rasterization) against lottie-web.
 // The out dir is build output (test/.build, git-ignored); a fixture whose JSON
 // and lottie-web version are unchanged since the last run is not rendered again.
 import fs from 'node:fs'
@@ -36,7 +36,7 @@ try {
   dom.window.HTMLCanvasElement.prototype.getContext = () => new Proxy({}, { get: () => () => {}, set: () => true })
   lottie = require('lottie-web/build/player/lottie_light.js')
 } catch (error) {
-  console.error(`lottie-reference-frames: needs the optional dependencies sharp, jsdom and lottie-web (${error.message})`)
+  console.error(`lottie-reference-frames: needs sharp and the test dependencies jsdom and lottie-web (${error.message})`)
   process.exit(1)
 }
 

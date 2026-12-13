@@ -294,6 +294,13 @@ namespace gea::embedded::ui
 {
 
 
+// Set before the display worker sees the job and cleared only after join.
+static bool replayBandsActive = false;
+struct ReplayBandsScope {
+	ReplayBandsScope() { replayBandsActive = true; }
+	~ReplayBandsScope() { replayBandsActive = false; }
+};
+
 bool gScrollStripReplayActive = false;
 bool gScrollRanThisFrame = false;
 bool gScrollImageHoldPending = false;
@@ -7034,7 +7041,7 @@ int gLastScrollUiFrame = -1000;
 #endif
 					break;
 				case DisplayCommandType::DrawLottie:
-					LottieRenderer::paint(c);
+					LottieRenderer::paint(c, !replayBandsActive);
 					break;
 				case DisplayCommandType::BlitImageProjected:
 					drawProjectedImage(c);
@@ -8735,6 +8742,86 @@ int gLastScrollUiFrame = -1000;
 #undef SRDBG
 			}
 
+#if GEA_SVG_PARALLEL_PAINT && !GEA_PIXEL_STORAGE_PACKED
+			// Small animations are expensive relative to their pixel area. Split
+			// the batch, keeping the display list order within each band.
+			static bool splitAnimationRegions(const DisplayReplayRegion *regions, int count)
+			{
+				constexpr int capacity = 32;
+				if (!GEA_EMBEDDED_RENDER_PARALLEL_DIRTY_REPLAY || !GEA_RENDER_SPLIT_ALLOWED ||
+				    count < 4 || count > 2 * capacity || replayBandsActive || !svg::canSplitPaint())
+					return false;
+				Tree &tree = Tree::instance();
+				int animations = 0, first = INT_MAX, last = INT_MIN;
+				for (int i = 0; i < count; ++i)
+				{
+					const auto &r = regions[i];
+					if (r.origin < 0 || r.origin >= tree.nodeCount() || tree.nodes()[r.origin].type != NodeType::Lottie)
+						continue;
+					++animations;
+					first = std::min(first, r.y0);
+					last = std::max(last, r.y1);
+				}
+				if (animations < 4 || last <= first) return false;
+				// Prefer a gap between rows. A region crossing the cut costs
+				// two walks of its animation, even if only a few pixels cross.
+				int mid = first + (last - first) / 2;
+				int best = INT_MAX;
+				for (int i = 0; i < count; ++i)
+				{
+					const int cut = regions[i].y1;
+					if (cut < first || cut >= last) continue;
+					int above = 0, below = 0;
+					for (int j = 0; j < count; ++j)
+					{
+						above += regions[j].y0 <= cut;
+						below += regions[j].y1 > cut;
+					}
+					const int cost = std::max(above, below) + above + below;
+					if (cost < best) { best = cost; mid = cut; }
+				}
+				DisplayReplayRegion top[capacity], bottom[capacity];
+				int nt = 0, nb = 0;
+				for (int i = 0; i < count; ++i)
+				{
+					const auto &r = regions[i];
+					if (r.x0 > r.x1 || r.y0 > r.y1) continue;
+					if (r.y0 <= mid)
+					{
+						if (nt == capacity) return false;
+						top[nt++] = {r.x0, r.y0, r.x1, std::min(mid, r.y1), r.origin};
+					}
+					if (r.y1 > mid)
+					{
+						if (nb == capacity) return false;
+						bottom[nb++] = {r.x0, std::max(mid + 1, r.y0), r.x1, r.y1, r.origin};
+						last = std::max(last, r.y1);
+					}
+				}
+				if (!nt || !nb) return false;
+				struct Batch { const DisplayReplayRegion *regions; int count; } batch{bottom, nb};
+				auto run = +[](void *ptr, int, int) {
+					const auto &b = *static_cast<const Batch *>(ptr);
+					// Keep diagnostic increments private to the worker.
+#if GEA_EMBEDDED_UI_REFRESH_PERF
+					RefreshPerfStats workerStats{};
+					gWorkerRefreshStats = &workerStats;
+#endif
+					replaySimpleDirtyRegions(b.regions, b.count);
+#if GEA_EMBEDDED_UI_REFRESH_PERF
+					gWorkerRefreshStats = nullptr;
+#endif
+				};
+				prepareParallelReplay();
+				ReplayBandsScope scope;
+				if (!gea_render_parallel_submit(run, &batch, mid + 1, last)) return false;
+				replaySimpleDirtyRegions(top, nt);
+				gea_render_parallel_wait();
+				gea_render_parallel_merge_dirty();
+				return true;
+			}
+#endif
+
 			static void replaySimpleDirtyRegions(const DisplayReplayRegion *regions, int count)
 			{
 				UniformRoundedRectBatch roundedRects;
@@ -8993,6 +9080,7 @@ int gLastScrollUiFrame = -1000;
 					};
 					GEA_REFRESH_PERF(refreshPerfStatsMutable().treeReplayParallelAttempts++);
 					prepareParallelReplay();
+					ReplayBandsScope bandsScope;
 					if (gea_render_parallel_submit(run, &band, mid + 1, y1))
 					{
 						GEA_REFRESH_PERF(refreshPerfStatsMutable().treeReplayParallelSuccesses++);
@@ -9488,6 +9576,7 @@ int gLastScrollUiFrame = -1000;
 					};
 					GEA_REFRESH_PERF(refreshPerfStatsMutable().treeReplayParallelAttempts++);
 					prepareParallelReplay();
+					ReplayBandsScope bandsScope;
 					const bool __submitOk = gea_render_parallel_submit(run, &band, mid + 1, y1);
 					if (__submitOk)
 					{
@@ -10013,6 +10102,9 @@ int gLastScrollUiFrame = -1000;
 				const int height = canvas ? canvas->height() : 0;
 				if (canUseSimpleDirtyReplay(width, height, regions, count))
 				{
+#if GEA_SVG_PARALLEL_PAINT && !GEA_PIXEL_STORAGE_PACKED
+					if (allowSplit && splitAnimationRegions(regions, count)) return;
+#endif
 					replaySimpleDirtyRegions(regions, count);
 					return;
 				}
@@ -10171,6 +10263,7 @@ int gLastScrollUiFrame = -1000;
 						};
 						GEA_REFRESH_PERF(refreshPerfStatsMutable().treeReplayParallelAttempts++);
 						prepareParallelReplay();
+						ReplayBandsScope bandsScope;
 						if (gea_render_parallel_submit(run, &ctx, mid + 1, maxY))
 						{
 							GEA_REFRESH_PERF(refreshPerfStatsMutable().treeReplayParallelSuccesses++);

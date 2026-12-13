@@ -28,6 +28,17 @@
 
 #include "node_features.h"
 
+// Both compiled animations and DOM scenes use the same pinned row worker.
+#if GEA_UI_SVG && __has_include("freertos/FreeRTOS.h")
+#include "freertos/FreeRTOS.h"
+#if !CONFIG_FREERTOS_UNICORE
+#define GEA_SVG_PARALLEL_PAINT 1
+#endif
+#endif
+#ifndef GEA_SVG_PARALLEL_PAINT
+#define GEA_SVG_PARALLEL_PAINT 0
+#endif
+
 #if GEA_UI_SVG
 
 #include "style.h"
@@ -88,6 +99,10 @@ void validateScenes();
 // Rendering.
 void record(const Node &svgNode);
 void paint(const DisplayCommand &command);
+#if GEA_SVG_PARALLEL_PAINT
+bool canSplitPaint();
+#endif
+bool splitRows(void (*paintRows)(void *, int, int), void *context, int top, int bottom, float &split);
 
 struct Path;
 struct StrokeStyle;

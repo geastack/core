@@ -704,12 +704,12 @@ void rootScrollImageHoldTick();
 		static void configureAttribute(int node, const char *name, const char *value);
 		static void layout(int node);
 		static void record(const Node &node);
-		static void paint(const DisplayCommand &command);
+		static void paint(const DisplayCommand &command, bool allowSplit);
 		// Advances every playing animation and dispatches the events it raised;
 		// true when a node needs repainting.
 		static bool tick(int timestampMs);
 		// The node-local pixels (inclusive) the last frame change touched:
-		// the previous frame's box joined with the current one. Consumed.
+		// the old and new bounds of changed paint operations. Consumed.
 		static bool damage(int node, int &x0, int &y0, int &x1, int &y1);
 		static void releaseNode(int node);
 		static void clearAll();

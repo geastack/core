@@ -10,6 +10,7 @@
 
 #include <cassert>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -231,6 +232,55 @@ static std::vector<gea::framework::graphics::pixel::native_t> snapshot()
 	return pixels;
 }
 
+static void testSubframes()
+{
+	auto node = mountLottie("heart.bin", {});
+	node.seek(12);
+	advance(16);
+	const auto first = snapshot();
+	node.play();
+	advance(16);  // establish the clock
+	const int events = g_events["frame"];
+	advance(16);  // frame 12.48
+	const auto between = snapshot();
+	assert(first != between && g_events["frame"] == events);
+	node.pause();
+	advance(48);
+	assert(snapshot() == between);
+	node.setDirection("reverse");
+	node.play();
+	advance(16);
+	assert(snapshot() == between);
+	advance(16);
+	assert(snapshot() == first);
+	node.seek(13);
+	advance(16);
+	assert(snapshot() != between);
+	std::puts("display-rate sampling: ok");
+}
+
+static void testAuthoredCadence()
+{
+	// Keep effective playback at 30 fps to isolate the asset's own rate.
+	mountLottie("heart.bin", {});
+	for (float fps : {5.f, 10.f, 15.f, 24.f, 29.97f, 30.f, 60.f}) {
+		const auto name = std::to_string(fps) + ".bin";
+		auto &asset = g_assets[name] = g_assets.at("heart.bin");
+		std::memcpy(asset.data() + 8, &fps, sizeof(fps));
+		auto node = mountLottie(name.c_str(), {});
+		node.seek(12);
+		node.setSpeed(30.0 / fps);
+		node.play();
+		advance(16);
+		const auto first = snapshot();
+		advance(16);
+		assert((snapshot() != first) == (fps >= 30));
+		advance(18);
+		assert(snapshot() != first);
+	}
+	std::puts("authored cadence: ok");
+}
+
 static void testDamage()
 {
 	auto node = mountLottie("heart.bin", {});
@@ -332,6 +382,8 @@ int main(int argc, char **argv)
 	testSeekAndControls();
 	testLiveAttributes();
 	testErrorAndNoListeners();
+	testSubframes();
+	testAuthoredCadence();
 	testDamage();
 	testPadding();
 	testNegativeSpeed();

@@ -1,10 +1,10 @@
-// Draws every Lottie fixture frame with lottie_raster.cpp and compares it with
+// Draws every Lottie fixture frame with lottie_player.cpp and compares it with
 // lottie-web's own frame (rendered into the output dir by
 // lottie-reference-frames.mjs), then checks placement, clip, alpha, dirty
 // marking and allocation failure. Given a fixture name it instead draws that
 // fixture full screen and prints its scratch memory and time per frame.
 #include "canvas.h"
-#include "lottie_raster.h"
+#include "lottie_player.h"
 #include "ui/svg_geometry.h"
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -158,19 +158,27 @@ struct Fixture {
 	}
 };
 
-void compareGolden(const char *name)
+void compareGolden(const char *name, const char *referenceName = nullptr)
 {
 	Fixture fixture(name);
 	const Program &program = fixture.program;
 	const int w = program.width(), h = program.height();
 	double total = 0.0, worst = 0.0;
 	int worstFrame = 0;
+	lottie::FrameCache cache;
 	for (std::uint16_t f = 0; f < program.frameCount(); f++) {
 		Image ours(w, h);
 		lottie::drawFrame(ours.canvas, program, f, 0.0f, 0.0f, 1.0f);
+		Image cached(w, h);
+		auto box = lottie::prepareFrame(cache, program, f);
+		const auto full = program.bounds(f);
+		if (!full.empty() && (box.x0 > full.x0 || box.y0 > full.y0 || box.x1 < full.x1 || box.y1 < full.y1))
+			fail("prepared damage misses the frame");
+		lottie::drawFrame(cached.canvas, program, f, 0, 0, 1, cache.get());
+		if (cached.pixels != ours.pixels) fail("prepared frame differs from direct drawing");
 		char file[32];
 		std::snprintf(file, sizeof file, "/%03d.png", f);
-		const std::vector<Rgb> reference = loadReference(g_out + "/reference/" + name + file, w, h);
+		const std::vector<Rgb> reference = loadReference(g_out + "/reference/" + (referenceName ? referenceName : name) + file, w, h);
 
 		int different = 0;
 		for (int y = 0; y < h; y++)
@@ -281,15 +289,74 @@ void checkBands(const Program &program, std::uint16_t frame)
 	const int w = program.width(), h = program.height();
 	Image whole(w, h);
 	lottie::drawFrame(whole.canvas, program, frame, 0.0f, 0.0f, 1.0f);
+	// Reusing the prepared pose and SVG scratch must respect both display clips.
+	lottie::FrameCache cache;
+	lottie::prepareFrame(cache, program, frame);
+	Image warm(w, h);
+	for (int i = 0; i < 2; ++i)
+		lottie::drawFrame(warm.canvas, program, frame, 0.0f, 0.0f, 1.0f, cache.get());
 	Image bands(w, h);
 	for (const int top : {0, h / 2}) {
 		bands.canvas.pushClip(0, top, w, top ? h - top : h / 2);
-		lottie::drawFrame(bands.canvas, program, frame, 0.0f, 0.0f, 1.0f);
+		lottie::drawFrame(bands.canvas, program, frame, 0.0f, 0.0f, 1.0f, cache.get());
 		bands.canvas.popClip();
 	}
 	for (int y = 0; y < h; y++)
 		for (int x = 0; x < w; x++)
 			if (differs(whole.at(x, y), bands.at(x, y))) fail("two bands differ from the whole frame");
+	Image moved(w, h), direct(w, h);
+	lottie::drawFrame(moved.canvas, program, frame, 4, 7, .85f, cache.get());
+	lottie::drawFrame(direct.canvas, program, frame, 4, 7, .85f);
+	if (moved.pixels != direct.pixels) fail("stale SVG geometry after transform change");
+}
+
+// Clear just the reported damage and replay over the previous image. Compare
+// every pixel including the untouched area, in both playback directions.
+void checkPartialRepaint(const Program &program)
+{
+	const int w = program.width(), h = program.height();
+	for (float scale : {1.f, .65f}) {
+		Image partial(w, h), full(w, h);
+		lottie::FrameCache cache;
+		const int end = 2 * (program.frameCount() - 1);
+		bool narrowed = false;
+		for (int step = 0; step <= 2 * end; ++step) {
+			const float frame = .5f * std::min(step, 2 * end - step);
+			lottie::FrameDamage damage;
+			auto bounds = lottie::prepareFrame(cache, program, frame, &damage);
+			if (step && !damage.incremental) fail("missing incremental damage");
+			const auto box = damage.incremental ? damage.box : bounds;
+			if (!box.empty()) {
+				const int x0 = std::clamp(int(std::floor(box.x0 * scale)), 0, w);
+				const int y0 = std::clamp(int(std::floor(box.y0 * scale)), 0, h);
+				const int x1 = std::clamp(int(std::ceil(box.x1 * scale)), 0, w);
+				const int y1 = std::clamp(int(std::ceil(box.y1 * scale)), 0, h);
+				if (x0 < x1 && y0 < y1) {
+					for (int y = y0; y < y1; ++y)
+						std::fill_n(partial.pixels.begin() + y * w + x0, x1 - x0, 0);
+					partial.canvas.pushClip(x0, y0, x1 - x0, y1 - y0);
+					auto band = [&](int first, int endRow) {
+						auto view = partial.canvas;
+						view.resetDirty();
+						view.pushClip(0, first, w, endRow - first);
+						lottie::drawFrame(view, program, frame, 0, 0, scale, cache.get());
+					};
+					// Move the split between frames. Each view shares pixels
+					// with its parent and owns its clip and dirty state.
+					const int mid = y0 + (y1 - y0) * (25 + step % 51) / 100;
+					if (mid > y0) band(y0, mid);
+					band(mid, y1);
+					partial.canvas.popClip();
+				}
+			}
+			narrowed |= damage.incremental && !bounds.empty() &&
+			            (box.empty() || box.x0 > bounds.x0 || box.y0 > bounds.y0 || box.x1 < bounds.x1 || box.y1 < bounds.y1);
+			full.canvas.clear(0);
+			lottie::drawFrame(full.canvas, program, frame, 0, 0, scale);
+			if (partial.pixels != full.pixels) fail("partial repaint differs from full redraw");
+		}
+		if (!narrowed) fail("no reduction in damage on a partially static scene");
+	}
 }
 
 // Every frame at 410x502 (a watch screen), scaled to fit: the scratch it held
@@ -302,13 +369,18 @@ void measureFullScreen(const char *name)
 	const float scale = std::min(static_cast<float>(w) / program.width(), static_cast<float>(h) / program.height());
 	const float x = (w - program.width() * scale) * 0.5f, y = (h - program.height() * scale) * 0.5f;
 	Image image(w, h);
-	for (std::uint16_t f = 0; f < program.frameCount(); f++) lottie::drawFrame(image.canvas, program, f, x, y, scale);
+	lottie::FrameCache cache;
+	const auto draw = [&](std::uint16_t f) {
+		lottie::prepareFrame(cache, program, f);
+		lottie::drawFrame(image.canvas, program, f, x, y, scale, cache.get());
+	};
+	for (std::uint16_t f = 0; f < program.frameCount(); f++) draw(f);
 
 	const std::size_t warm = g_allocations;
 	const int passes = 20;
 	const auto start = std::chrono::steady_clock::now();
 	for (int pass = 0; pass < passes; pass++)
-		for (std::uint16_t f = 0; f < program.frameCount(); f++) lottie::drawFrame(image.canvas, program, f, x, y, scale);
+		for (std::uint16_t f = 0; f < program.frameCount(); f++) draw(f);
 	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 	if (g_allocations != warm) fail("a warm frame allocated");
 
@@ -317,19 +389,17 @@ void measureFullScreen(const char *name)
 	            ms / (passes * program.frameCount()), svg::scratchStats[1].peak, svg::scratchStats[0].peak);
 }
 
-void timeHeaviestFrame(const char *name)
+// Exercise the entire timeline at intrinsic resolution. A retained SVG
+// scene has a fixed shape count, even when most of its shapes are hidden.
+void timeTimeline(const char *name)
 {
 	Fixture fixture(name);
 	const Program &program = fixture.program;
-	std::uint16_t heaviest = 0;
-	for (std::uint16_t f = 1; f < program.frameCount(); f++)
-		if (program.frame(f).opCount > program.frame(heaviest).opCount) heaviest = f;
-
 	Image image(program.width(), program.height());
 	const auto start = std::chrono::steady_clock::now();
-	for (int i = 0; i < 1000; i++) lottie::drawFrame(image.canvas, program, heaviest, 0.0f, 0.0f, 1.0f);
+	for (int i = 0; i < 1000; i++) lottie::drawFrame(image.canvas, program, i % program.frameCount(), 0.0f, 0.0f, 1.0f);
 	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-	std::printf("%s frame %d (%d ops) x1000: %.1f ms\n", name, heaviest, program.frame(heaviest).opCount, ms);
+	std::printf("%s timeline, 1000 draws: %.1f ms\n", name, ms);
 }
 
 }  // namespace
@@ -348,6 +418,7 @@ int main(int argc, char **argv)
 	checkAllocationFailure(check.program, 30);
 
 	for (const char *name : {"loader", "heart", "check"}) compareGolden(name);
+	compareGolden("heart-v1", "heart");
 
 	// Solid shapes only: heart's sub-pixel dots leave ink at scale 2 but not at scale 1.
 	checkPlacement(check.program, 30);
@@ -358,7 +429,9 @@ int main(int argc, char **argv)
 	Fixture heart("heart");
 	checkGlobalAlpha(heart.program, 0);
 	checkBands(heart.program, 20);
+	checkPartialRepaint(heart.program);
+	checkPartialRepaint(check.program);
 
-	for (const char *name : {"loader", "heart", "check"}) timeHeaviestFrame(name);
+	for (const char *name : {"loader", "heart", "check"}) timeTimeline(name);
 	return 0;
 }

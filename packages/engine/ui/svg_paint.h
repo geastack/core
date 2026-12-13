@@ -151,10 +151,12 @@ GEA_SVG_HOT inline void paintSolid(RowSink &sink, int bank, const EdgeList &edge
                                    bool evenOdd, float alpha)
 {
 	RasterBank &scratch = rasterBank(bank);
+	int top, bottom;
+	sink.canvas->currentClip(nullptr, &top, nullptr, &bottom);
 	fillCoverage(
 	    scratch.raster, scratch.row, edges, x0, y0, x1, y1, evenOdd, alpha,
 	    [&](int y, int x, const std::uint8_t *cov, int count) { sink.coverage(y, x, cov, count); },
-	    [&](int y, int x, int count, std::uint8_t cov) { sink.span(y, x, count, cov); });
+	    [&](int y, int x, int count, std::uint8_t cov) { sink.span(y, x, count, cov); }, top - sink.oy, bottom + 1 - sink.oy);
 }
 
 }  // namespace gea::embedded::ui::svg

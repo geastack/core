@@ -18,7 +18,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
+import { compileLottie } from './lottie-compile.mjs'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { describeStaticAsset } from './gea-static-asset.mjs'
@@ -95,49 +95,25 @@ export function geaLottieVitePlugin({ target = 'web', assetDir, cacheDir } = {})
 
 export default geaLottieVitePlugin
 
-// lottie-web and jsdom are optional dependencies (only an app that uses Lottie
-// needs them); without them the build stops here with what to install.
-function compilerDependencyVersions() {
-  const versions = []
-  const missing = []
-  for (const name of ['lottie-web', 'jsdom']) {
-    try {
-      versions.push(`${name}@${require(`${name}/package.json`).version}`)
-    } catch {
-      missing.push(name)
-    }
-  }
-  if (missing.length) {
-    throw new Error(
-      `<Lottie> needs the optional dependencies ${missing.join(' and ')} of @geastack/core, which are not installed ` +
-        `(were optional dependencies omitted?). Install them: npm install ${missing.join(' ')}`
-    )
-  }
-  return versions.join(' ')
-}
-
-// Compiles in a child process because lottie-compile.mjs replaces the window and
-// document globals. The cache key includes the compiler, lottie-web and jsdom,
-// so a change to any of them recompiles every animation.
+// A scene is independent of the playback target. Hash the importer with the
+// input so changes to the binary format invalidate earlier cache entries.
 export function compileLottieFile(file, root, cacheDir) {
   const json = fs.readFileSync(file)
-  const key = createHash('sha256').update(fs.readFileSync(COMPILER)).update(compilerDependencyVersions()).update(json).digest('hex')
+  const key = createHash('sha256').update(fs.readFileSync(COMPILER)).update(json).digest('hex')
   const cached = path.join(cacheDir, `${key}.bin`)
   if (fs.existsSync(cached)) return fs.readFileSync(cached)
-
-  // `file` is a realpath; a symlinked root (macOS /tmp) would make the label climb out.
-  const realRoot = fs.realpathSync(root)
-  const label = path.relative(realRoot, file)
-  const temp = `${cached}.${process.pid}.tmp`
-  fs.mkdirSync(cacheDir, { recursive: true })
+  const label = path.relative(fs.realpathSync(root), file)
+  let program
   try {
-    execFileSync(process.execPath, [COMPILER, label, temp], { cwd: realRoot, stdio: 'pipe' })
+    program = compileLottie(JSON.parse(json))
   } catch (error) {
-    const message = String(error.stderr ?? error.message).trim()
-    throw new Error(message.startsWith(label) ? message : `${label}: Lottie compile failed\n${message}`)
+    throw new Error(`${label}: ${error.message}`, { cause: error })
   }
+  fs.mkdirSync(cacheDir, { recursive: true })
+  const temp = `${cached}.${process.pid}.tmp`
+  fs.writeFileSync(temp, program)
   fs.renameSync(temp, cached)
-  return fs.readFileSync(cached)
+  return program
 }
 
 // Writes the program for a native build into `assetDir` and returns the
@@ -205,14 +181,18 @@ export function rewriteLottieSources(code, filename, { target = 'web', assetDir,
   if (!changed) return code
 
   dropUnusedImports(ast, lottieNames)
-  if (target === 'native' && assetDir) inlinePrograms(ast, filename, (file, root) => writeNativeProgram(file, root, assetDir, cacheDir))
+  if (target === 'native' && assetDir)
+    inlinePrograms(ast, filename, (file, root) => writeNativeProgram(file, root, assetDir, cacheDir))
   if (target === 'dom') {
     inlinePrograms(ast, filename, (file, root) => {
       const program = compileLottieFile(file, root, cacheDir ?? path.join(root, '.gea/build/web/lottie-cache'))
       return `data:application/octet-stream;base64,${program.toString('base64')}`
     })
   }
-  if (target !== 'native' && !ast.program.body.some((node) => t.isImportDeclaration(node) && node.source.value === WEB_ELEMENT_MODULE)) {
+  if (
+    target !== 'native' &&
+    !ast.program.body.some((node) => t.isImportDeclaration(node) && node.source.value === WEB_ELEMENT_MODULE)
+  ) {
     ast.program.body.unshift(t.importDeclaration([], t.stringLiteral(WEB_ELEMENT_MODULE)))
   }
   return generate(ast, { retainLines: true }, code).code
@@ -274,7 +254,9 @@ function inlinePrograms(ast, filename, urlOf) {
 
     const file = fs.realpathSync(path.resolve(path.dirname(filename), node.source.value.slice(0, -QUERY.length)))
     const url = urlOf(file, root)
-    return t.variableDeclaration('const', [t.variableDeclarator(t.identifier(node.specifiers[0].local.name), t.stringLiteral(url))])
+    return t.variableDeclaration('const', [
+      t.variableDeclarator(t.identifier(node.specifiers[0].local.name), t.stringLiteral(url))
+    ])
   })
 }
 

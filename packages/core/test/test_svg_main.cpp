@@ -19,6 +19,7 @@
 #include "ui/node.h"
 #include "ui/style.h"
 #include "ui/svg_geometry.h"
+#include "ui/svg_element.h"
 #include "ui/tree_internal.h"
 
 #include <chrono>
@@ -643,6 +644,14 @@ int main()
 		bench();
 		return 0;
 	}
+#if GEA_UI_SVG && !GEA_SVG_PARALLEL_PAINT
+	// A refused split must leave the entire region for inline painting.
+	int painted = 0;
+	float split = .5f;
+	auto countRows = [](void *ctx, int first, int end) { *static_cast<int *>(ctx) += end - first; };
+	check(!svg::splitRows(countRows, &painted, 0, 480, split), "no SVG worker on this host");
+	check(painted == 0 && split == .5f, "fallback leaves all rows untouched");
+#endif
 	geometryTests();
 	treeTests();
 	gaugeDamageTests();
