@@ -2241,8 +2241,11 @@ bool Canvas::hwScaledBlit(const pixel::native_t *src, int src_w, int src_h, int 
 	const canvas_hw::Picture picture{pixels_, stride_, height_};
 	if (!canvas_hw::usable(picture)) return refused("picture not cache-line aligned");
 	const std::int64_t t0 = esp_timer_get_time();
-	if (!canvas_hw::scaleRegion(picture, x0, rowToPhysical(y0), src, src_w, src_h, dst_w, dst_h, x0 - dx, y0 - dy, x1 - x0 + 1,
-	                            y1 - y0 + 1))
+	// The whole image is resampled, also for a part of it (a canvas shown
+	// scaled whose changed region is redrawn): the scaler's output follows the
+	// job's size and start, so only the whole-image job gives a part exactly
+	// the pixels it has in the whole image. Only the part is copied.
+	if (!canvas_hw::scale(picture, x0, rowToPhysical(y0), src, src_w, src_h, dst_w, dst_h, x0 - dx, y0 - dy, x1 - x0 + 1, y1 - y0 + 1))
 		return refused("ratio out of reach or the PPA failed");
 	if (!toldDone) {
 		toldDone = true;
