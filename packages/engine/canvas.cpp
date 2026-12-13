@@ -2234,11 +2234,15 @@ bool Canvas::hwScaledBlit(const pixel::native_t *src, int src_w, int src_h, int 
 	const int x1 = std::min(std::min(dx + dst_w - 1, width_ - 1), clip->x1);
 	const int y1 = std::min(std::min(dy + dst_h - 1, height_ - 1), clip->y1);
 	if (x0 > x1 || y0 > y1) return false;
-	if (!canvas_hw::worth(x1 - x0 + 1, y1 - y0 + 1)) return refused("too small to repay a job");
+	// Judged by the whole image's size, not the part the clip lets through: a
+	// large image redrawn only where it changed (a canvas shown scaled) keeps
+	// to the hardware, whose filtered pixels the CPU's would not match.
+	if (!canvas_hw::worth(std::min(dst_w, width_), std::min(dst_h, height_))) return refused("too small to repay a job");
 	const canvas_hw::Picture picture{pixels_, stride_, height_};
 	if (!canvas_hw::usable(picture)) return refused("picture not cache-line aligned");
 	const std::int64_t t0 = esp_timer_get_time();
-	if (!canvas_hw::scale(picture, x0, rowToPhysical(y0), src, src_w, src_h, dst_w, dst_h, x0 - dx, y0 - dy, x1 - x0 + 1, y1 - y0 + 1))
+	if (!canvas_hw::scaleRegion(picture, x0, rowToPhysical(y0), src, src_w, src_h, dst_w, dst_h, x0 - dx, y0 - dy, x1 - x0 + 1,
+	                            y1 - y0 + 1))
 		return refused("ratio out of reach or the PPA failed");
 	if (!toldDone) {
 		toldDone = true;
