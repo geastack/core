@@ -3784,8 +3784,12 @@ namespace gea::embedded::ui
 			const auto &r = flush_rects[i];
 			simpleTransferRegions[i] = DisplayReplayRegion{r.x0, r.y0, r.x1, r.y1, -1};
 		}
+		// A badge-only transfer can miss every transformed command. A live
+		// backdrop still owns the static pixels omitted from the lean list,
+		// so route that transfer through the backdrop-aware replay too.
 		const bool simpleDirtyReplayAvailable =
-				direct_replay && unifiedRectPath && DisplayList::instance().canReplaySimpleDirtyRegions(width, height, simpleTransferRegions, flush_rect_count);
+				direct_replay && unifiedRectPath && !DisplayList::instance().staticBackdropActive() &&
+				DisplayList::instance().canReplaySimpleDirtyRegions(width, height, simpleTransferRegions, flush_rect_count);
 		const bool simpleUnifiedReplay = simpleDirtyReplayAvailable && rect_count > 0 && !hasFlushOnlyRecolorRegions;
 		const bool interleavedUnifiedFlush =
 				direct_replay && unifiedRectPath && rect_count > 0 && !simpleDirtyReplayAvailable && !hasFlushOnlyRecolorRegions;
@@ -4163,7 +4167,9 @@ namespace gea::embedded::ui
 				width,
 				height,
 				!display_list_was_structural && staticBackdropStable,
-				!banded && direct_replay != 0 && !simpleDirtyReplayAvailable && staticBackdropStable,
+				// maybeBakeStaticBackdrop checks the whole scene for simple replay.
+				// A single simple transfer says nothing about scene stability.
+				!banded && direct_replay != 0 && staticBackdropStable,
 				staticBackdropEligible);
 
 		const std::int64_t flushRectsStartUs = refreshPerfNowUs();

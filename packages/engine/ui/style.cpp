@@ -911,6 +911,31 @@ void markClassRecomputeStyleDiff(int node, const ComputedStyle &beforeStyle, int
 #endif
 		}
 		Tree::instance().markNodeDisplayCommandsDirty(node);
+#if GEA_CSS_TRANSFORMS
+		// A backface switch inside a live 3D group changes which descendants
+		// are painted. Re-record the group (including previously hidden labels)
+		// without discarding the static backdrop when it contains none of them.
+		const int parent = target.parent;
+		if (beforeStyle.backface_hidden != target.computedStyle().backface_hidden &&
+		    beforeRare.transform_preserve_3d == targetRare.transform_preserve_3d &&
+		    parent >= 0 && preserves3D(state.nodes[parent].computedStyle()) &&
+		    target.first_child >= 0 && DisplayList::instance().staticBackdropActive()) {
+			auto outsideBackdrop = [&](auto &self, int id) -> bool {
+				if (state.nodeInBackdrop[id]) return false;
+				for (int child = state.nodes[id].first_child; child >= 0; child = state.nodes[child].next_sibling)
+					if (!self(self, child)) return false;
+				return true;
+			};
+			if (outsideBackdrop(outsideBackdrop, parent)) {
+				target.render.transform_dirty = 1;
+				state.nodes[parent].render.dirty = 1;
+				state.nodes[parent].render.transform_dirty = 1;
+				Tree::instance().markNodeDisplayCommandsDirty(parent);
+				DisplayList::instance().armTransformReproject(false);
+				return;
+			}
+		}
+#endif
 		// Flattened backface visibility changes the whole descendant paint group.
 		if (beforeStyle.backface_hidden != target.computedStyle().backface_hidden ||
 		    rstyle(beforeStyle).transform_preserve_3d != rstyle(target.computedStyle()).transform_preserve_3d)

@@ -1656,7 +1656,11 @@ void Tree::setText(int node, const char *text)
 										st.nodeInBackdrop[node] ? 1 : 0);
 		}
 #endif
-		if (!DisplayList::instance().staticBackdropActive() || st.nodeInBackdrop[node])
+		// A ticking leaf is excluded from the next bake. Restarting the
+		// settle window on every tick can prevent that bake indefinitely
+		// when fewer than 24 frames fit between updates. A live backdrop
+		// still needs invalidation if it contains the previous glyphs.
+		if (DisplayList::instance().staticBackdropActive() && st.nodeInBackdrop[node])
 			DisplayList::instance().invalidateStaticBackdrop();
 	}
 	// Glyph-incremental dirty: diff the old text (target.text, not yet overwritten)

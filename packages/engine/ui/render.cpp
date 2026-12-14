@@ -242,6 +242,9 @@ extern "C" __attribute__((weak)) bool gea_pie_blend_available()
 {
 	return false;
 }
+#if defined(ESP_PLATFORM) && GEA_EMBEDDED_PIXEL_PANEL_ENDIAN
+extern "C" __attribute__((weak)) void gea_pie_half_span8(std::uint16_t *, const std::uint16_t *, int);
+#endif
 extern "C" __attribute__((weak)) void gea_pie_blend_span8(std::uint16_t *, const std::uint16_t *,
 																													const std::int16_t *, int)
 {
@@ -310,7 +313,12 @@ int gLastScrollUiFrame = -1000;
 	{
 
 #ifndef GEA_EMBEDDED_TRANSFORMED_GRADIENT_LUT_SLOTS
+#if defined(ESP_PLATFORM) && !defined(CONFIG_FREERTOS_UNICORE)
+// Keep both cores' tables in fast RAM while preserving the DMA reserve.
+#define GEA_EMBEDDED_TRANSFORMED_GRADIENT_LUT_SLOTS 6
+#else
 #define GEA_EMBEDDED_TRANSFORMED_GRADIENT_LUT_SLOTS 8
+#endif
 #endif
 #ifndef GEA_EMBEDDED_TRANSFORMED_GRADIENT_A5_MIRROR
 #define GEA_EMBEDDED_TRANSFORMED_GRADIENT_A5_MIRROR 1
@@ -322,7 +330,13 @@ int gLastScrollUiFrame = -1000;
 #define GEA_EMBEDDED_TRANSFORMED_GRADIENT_LUT_LOCK 0
 #endif
 #ifndef GEA_EMBEDDED_TRANSFORMED_GRADIENT_LUT_BANKS
+// A face retains its slot throughout the pixel loop. A concurrent miss
+// on the other ESP render core must never rebuild that slot underneath it.
+#if defined(ESP_PLATFORM) && !defined(CONFIG_FREERTOS_UNICORE)
+#define GEA_EMBEDDED_TRANSFORMED_GRADIENT_LUT_BANKS 2
+#else
 #define GEA_EMBEDDED_TRANSFORMED_GRADIENT_LUT_BANKS 1
+#endif
 #endif
 #ifndef GEA_EMBEDDED_RECOLOR_PIXEL_CACHE_SIZE
 #define GEA_EMBEDDED_RECOLOR_PIXEL_CACHE_SIZE 512
@@ -4216,7 +4230,12 @@ int gLastScrollUiFrame = -1000;
 									bucketFx = static_cast<std::int32_t>(
 											static_cast<std::int64_t>(bucketFx) + static_cast<std::int64_t>(runLen) * dBucketFx);
 								}
-								gea_pie_blend_span8(&row[aStart], pieFg, pieA5, (aEnd - aStart) / 8);
+#if defined(ESP_PLATFORM) && GEA_EMBEDDED_PIXEL_PANEL_ENDIAN
+								if (fusedA5 == 16 && gea_pie_half_span8)
+									gea_pie_half_span8(&row[aStart], pieFg, (aEnd - aStart) / 8);
+								else
+#endif
+									gea_pie_blend_span8(&row[aStart], pieFg, pieA5, (aEnd - aStart) / 8);
 								x = aEnd;
 							}
 							}
