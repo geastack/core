@@ -50,6 +50,9 @@ export interface DedicatedWorkerGlobalScope {
   close(): void
 }
 
+/** @internal Native scheduling boundary imported only in cooperative worker modules. */
+export declare function __geaWorkerCheckpoint(): void
+
 declare global {
   interface ImportMeta {
     readonly url: string
