@@ -96,6 +96,64 @@ int main(int argc, char **argv) {
   setViewportMetrics(32, 32, 1);
   auto &document = Document::instance();
   auto &images = graphics::ImageStore::instance();
+  {
+    using namespace gea::framework::display_present;
+    Command a, b;
+    a.type = b.type = gea::platform::display::DisplayPresentCommandType::DrawImageScaled;
+    std::array<pixel::native_t, 81> pixels{};
+    a.pixels = b.pixels = pixels.data();
+    a.srcWidth = b.srcWidth = a.srcHeight = b.srcHeight = 9;
+    a.w = b.w = a.h = b.h = 9;
+    assert(commandsEqual(a, b));
+    b.radius = 4;
+    assert(!commandsEqual(a, b));
+
+    // Switching between image and batch commands must preserve both inline
+    // and separately allocated entries when the frame changes owners.
+    constexpr int n = kInlineCircleEntryCapacity + 1;
+    std::array<std::uint16_t, n> coords{};
+    std::array<pixel::native_t, n> colors{};
+    gea::platform::display::DisplayPresentCommand batch{};
+    batch.type = gea::platform::display::DisplayPresentCommandType::FillCirclesRgb565;
+    for (int count : {1, n - 1, n}) {
+      coords[count - 1] = count;
+      batch.fillCirclesRgb565 = {coords.data(), coords.data(), colors.data(), count, 3, 255};
+      Frame frame;
+      assert(extractFrame(&batch, 1, frame, true));
+      Command moved = std::move(frame.commands.front());
+      frame.clear();
+      assert(moved.circleEntries()[count - 1].x == count);
+    }
+  }
+  {
+    auto canvas = document.createCanvas();
+    canvas.style().width(32);
+    canvas.style().height(32);
+    document.mount(canvas, 32, 32);
+    auto context = CanvasElement(canvas.id()).getContext2D();
+    // Two public handles can wrap the same storage. A scaled batch must pin
+    // the handle passed to drawImage, even if a lower slot has identical pixels.
+    std::array<pixel::native_t, 16> sharedPixels{};
+    for (bool circular : {false, true}) {
+      const int first = images.registerBuffer(sharedPixels.data(), 4, 4);
+      const int second = images.registerBuffer(sharedPixels.data(), 4, 4);
+      assert(first >= 0 && second > first);
+      assert(images.idForPixels(sharedPixels.data(), second) == second);
+      assert(images.idForPixels(sharedPixels.data(), first) == first);
+      assert(images.idForPixels(sharedPixels.data(), -1) == first);
+      assert(images.idForPixels(sharedPixels.data(), graphics::kImageMax) == first);
+      assert(images.idForPixels(sharedPixels.data() + 1, second) == -1);
+      context.beginBatch();
+      if (circular) context.drawImageCircle(second, 0, 0, 7, 7);
+      else context.drawImage(second, 0, 0, 7, 7);
+      images.dispose(first);
+      images.dispose(second);
+      assert(images.width(first) == 0 && images.width(second) == 4);
+      context.endBatch();
+      document.refresh(canvas, 32, 32);
+    }
+    canvas.remove();
+  }
   auto root = document.createView();
   root.style().width(32);
   root.style().height(32);

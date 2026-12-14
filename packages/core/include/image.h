@@ -155,7 +155,7 @@ public:
 	bool retain(int id);
 	void release(int id);
 	// Matches the base pixels and any scaled variant of a slot.
-	int idForPixels(const pixel::native_t *pixels) const;
+	int idForPixels(const pixel::native_t *pixels, int hint = -1) const;
 	// The still `id` resampled to w x h, made on first use with the exact
 	// bilinear filter Canvas::drawImage applies when magnifying, so a magnified
 	// image costs a plain blit per frame instead of a filter pass. False (draw
@@ -218,6 +218,7 @@ private:
 class ImageReference {
 public:
 	ImageReference() = default;
+	int id() const { return id_; }
 	explicit ImageReference(int id) : id_(ImageStore::instance().retain(id) ? id : -1) {}
 	ImageReference(const ImageReference &other) : ImageReference(other.id_) {}
 	ImageReference(ImageReference &&other) noexcept : id_(other.id_) { other.id_ = -1; }

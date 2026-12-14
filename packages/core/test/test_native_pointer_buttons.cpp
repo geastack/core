@@ -20,12 +20,13 @@ int main(){
  std::vector<std::string> phases;int clicks=0;
  for(const char *name:{"pointerdown","pointermove","pointerup"})tree.setEventListener(button.id(),name,[&](PointerEvent &e){
   const std::string name=e.typeName();phases.push_back(name);
+  if (phases.size() <= 3) assert(e.timeStamp == 100 + 15 * phases.size());
   const int expected=name=="pointermove"?-1:0;
   std::fprintf(stderr,"native phase=%s button=%d buttons=%d\n",name.c_str(),buttonOf(e),buttonsOf(e));
   assert(buttonOf(e)==expected);assert(buttonsOf(e)==(name=="pointerup"?0:1));
  });
  tree.setEventListener(button.id(),"click",[&](PointerEvent &e){++clicks;assert(buttonOf(e)==0&&buttonsOf(e)==0);});
- for(TouchPhase phase:{TouchPhase::Down,TouchPhase::Move,TouchPhase::Up}){Event event{};event.type=EventType::Touch;event.touchPhase=phase;event.touching=phase!=TouchPhase::Up;event.x=phase==TouchPhase::Down?20:21;event.y=20;TouchRuntime::dispatchEvent(event);}
+ for(TouchPhase phase:{TouchPhase::Down,TouchPhase::Move,TouchPhase::Up}){Event event{};event.type=EventType::Touch;event.touchPhase=phase;event.data=100+15*static_cast<int>(phase);event.touching=phase!=TouchPhase::Up;event.x=phase==TouchPhase::Down?20:21;event.y=20;TouchRuntime::dispatchEvent(event);}
  assert((phases==std::vector<std::string>{"pointerdown","pointermove","pointerup"}));assert(clicks==1);
  auto gesture=[](int dy, bool reverse=false, int dx=0){
   auto send=[dx](TouchPhase phase,int y){

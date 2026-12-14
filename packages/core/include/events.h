@@ -159,6 +159,7 @@ struct PointerEvent {
 	EventControlFlag defaultPrevented;
 	EventControlFlag propagationStopped;
 	identity::Occurrence occurrenceIdentity;
+	std::uint32_t timeStamp = 0;
 	explicit constexpr operator bool() const noexcept { return true; }
 	const void *identity() const { return occurrenceIdentity.identity(); }
 	std::shared_ptr<const void> weakIdentityOwner() const { return occurrenceIdentity.owner(); }

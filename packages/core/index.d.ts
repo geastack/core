@@ -858,6 +858,7 @@ export interface PressEventTarget extends Element {
 }
 
 export interface PointerEvent extends Event {
+  readonly timeStamp: number
   readonly target: Element
   readonly currentTarget: Element
   // Identifies the finger/contact: the primary pointer is 1, the first extra

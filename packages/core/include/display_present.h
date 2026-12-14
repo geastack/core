@@ -12,6 +12,7 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <optional>
 
 #include <string>
 #include <utility>
@@ -107,6 +108,10 @@ struct HeapCapsFree {
 static constexpr int kInlineCircleEntryCapacity = 32;
 
 struct Command {
+	// Value-initialising a vector element must not first zero a whole
+	// circle batch for every image, text or rectangle. Fields below carry
+	// their own defaults and only circle batches engage the inline array.
+	Command() {}
 	gea::framework::graphics::ImageReference imageReference;
 	using CircleEntry = gea::framework::graphics::CircleEntry;
 
@@ -139,10 +144,9 @@ struct Command {
 	// INTERNAL-RAM buffer of CircleEntry triples (sorted by y), allocated once
 	// in extractFrame. No PSRAM deinterleave copy — the canvas rasterizer reads
 	// directly from this storage.
-	std::array<CircleEntry, kInlineCircleEntryCapacity> inlineCircles{};
+	std::optional<std::array<CircleEntry, kInlineCircleEntryCapacity>> inlineCircles;
 	std::unique_ptr<CircleEntry[], HeapCapsFree> circlesBuffer;
 	int circlesCount = 0;
-	bool circlesInline = false;
 	// FillTrianglesRgb565: same ownership scheme as the circle batch. Entries
 	// stay in the producer's painter's (depth) order; the batch's overall row
 	// extent is cached in the Command's y0/y1 fields for whole-chunk skips.
@@ -151,7 +155,7 @@ struct Command {
 
 	const CircleEntry *circleEntries() const
 	{
-		return circlesInline ? inlineCircles.data() : circlesBuffer.get();
+		return inlineCircles ? inlineCircles->data() : circlesBuffer.get();
 	}
 
 	bool hasCircleEntries() const
@@ -360,18 +364,18 @@ inline bool commandsEqual(const Command &a, const Command &b)
 		return true;
 	}
 	case Type::DrawImage:
-		return a.pixels == b.pixels && a.alphaPixels == b.alphaPixels && imagePixelsStable(a) &&
-			   a.srcWidth == b.srcWidth && a.srcHeight == b.srcHeight && a.x == b.x && a.y == b.y;
+		return a.pixels == b.pixels && a.alphaPixels == b.alphaPixels &&
+			   a.srcWidth == b.srcWidth && a.srcHeight == b.srcHeight && a.x == b.x && a.y == b.y && imagePixelsStable(a);
 	case Type::DrawImageScaled:
 	case Type::DrawImageRotated90CW:
-		return a.pixels == b.pixels && a.alphaPixels == b.alphaPixels && imagePixelsStable(a) &&
+		return a.pixels == b.pixels && a.alphaPixels == b.alphaPixels &&
 		       a.srcWidth == b.srcWidth && a.srcHeight == b.srcHeight &&
 		       a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.tint == b.tint &&
-		       (a.tint == 0 || a.color == b.color);
+		       a.radius == b.radius && (a.tint == 0 || a.color == b.color) && imagePixelsStable(a);
 	case Type::DrawImageTiledX:
-		return a.pixels == b.pixels && a.alphaPixels == b.alphaPixels && imagePixelsStable(a) &&
+		return a.pixels == b.pixels && a.alphaPixels == b.alphaPixels &&
 		       a.srcWidth == b.srcWidth && a.srcHeight == b.srcHeight &&
-		       a.x == b.x && a.y == b.y && a.w == b.w;
+		       a.x == b.x && a.y == b.y && a.w == b.w && imagePixelsStable(a);
 	case Type::FillText:
 		return a.x == b.x && a.y == b.y && a.color == b.color && a.scale == b.scale &&
 		       a.fontFamilyId == b.fontFamilyId && a.fontSizePx == b.fontSizePx && a.text == b.text;
@@ -387,7 +391,10 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 	frame.commands.reserve(static_cast<std::size_t>(commandCount));
 	for (int i = 0; i < commandCount; i++) {
 		const auto &command = commands[i];
-		Command out;
+		// Construct in place: even a single image command contains inline batch storage.
+		Command &out = frame.commands.emplace_back();
+		auto reject = [&frame]() { frame.commands.pop_back(); return false; };
+		int imageHint = -1;
 		out.type = command.type;
 		switch (command.type) {
 		case gea::platform::display::DisplayPresentCommandType::Clear:
@@ -435,7 +442,7 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 				break;
 			case gea::platform::display::DisplayPresentCommandType::FillCirclesRgb565: {
 				const auto &src = command.fillCirclesRgb565;
-				if (!src.xs || !src.ys || !src.colors || src.count < 0 || src.radius <= 0) return false;
+				if (!src.xs || !src.ys || !src.colors || src.count < 0 || src.radius <= 0) return reject();
 				out.radius = src.radius;
 				out.alpha = src.alpha;
 				// Opt 4: small inline storage, otherwise one owned INTERNAL-RAM
@@ -458,12 +465,11 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 				if (count > 0) {
 					CircleEntry *buffer = nullptr;
 					if (count <= kInlineCircleEntryCapacity) {
-						out.circlesInline = true;
-						buffer = out.inlineCircles.data();
+						buffer = out.inlineCircles.emplace().data();
 					} else {
 						buffer = static_cast<CircleEntry *>(
 							internalHotAlloc(sizeof(CircleEntry) * static_cast<std::size_t>(count)));
-						if (!buffer) return false;
+						if (!buffer) return reject();
 					}
 					bool sortedByBucket = false;
 					constexpr int kCircleBucketSortMaxYRange = 2048;
@@ -502,7 +508,7 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 							std::sort(buffer, buffer + count,
 								[](const CircleEntry &a, const CircleEntry &b) { return a.y < b.y; });
 					}
-					if (!out.circlesInline) out.circlesBuffer.reset(buffer);
+					if (!out.inlineCircles) out.circlesBuffer.reset(buffer);
 				}
 				out.circlesCount = count;
 				break;
@@ -513,7 +519,7 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 			// the copy also caches the batch-wide row extent in the Command's
 			// y0/y1 fields for whole-chunk skips in commandRowExtent.
 			const auto &src = command.fillTrianglesRgb565;
-			if (!src.entries || src.count < 0) return false;
+			if (!src.entries || src.count < 0) return reject();
 			out.alpha = src.alpha;
 			using gea::framework::graphics::TriangleEntry;
 			const int count = src.count;
@@ -522,7 +528,7 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 			if (count > 0) {
 				TriangleEntry *buffer = static_cast<TriangleEntry *>(
 					internalHotAlloc(sizeof(TriangleEntry) * static_cast<std::size_t>(count)));
-				if (!buffer) return false;
+				if (!buffer) return reject();
 				std::memcpy(buffer, src.entries, sizeof(TriangleEntry) * static_cast<std::size_t>(count));
 				batchY0 = buffer[0].rowY0;
 				batchY1 = buffer[0].rowY1;
@@ -538,7 +544,7 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 			break;
 		}
 		case gea::platform::display::DisplayPresentCommandType::DrawImage:
-			if (!command.drawImage.pixels || command.drawImage.srcWidth <= 0 || command.drawImage.srcHeight <= 0) return false;
+			if (!command.drawImage.pixels || command.drawImage.srcWidth <= 0 || command.drawImage.srcHeight <= 0) return reject();
 			out.pixels = command.drawImage.pixels;
 			out.alphaPixels = command.drawImage.alphaPixels;
 			out.srcWidth = command.drawImage.srcWidth;
@@ -551,7 +557,8 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 			if (!command.drawImageScaled.pixels || command.drawImageScaled.srcWidth <= 0 ||
 			    command.drawImageScaled.srcHeight <= 0 || command.drawImageScaled.w <= 0 ||
 			    command.drawImageScaled.h <= 0)
-				return false;
+				return reject();
+			imageHint = command.drawImageScaled.imageSlotPlusOne - 1;
 			out.pixels = command.drawImageScaled.pixels;
 			out.alphaPixels = command.drawImageScaled.alphaPixels;
 			out.srcWidth = command.drawImageScaled.srcWidth;
@@ -569,7 +576,7 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 			if (!command.drawImageRotated90CW.pixels || command.drawImageRotated90CW.srcWidth <= 0 ||
 			    command.drawImageRotated90CW.srcHeight <= 0 || command.drawImageRotated90CW.w <= 0 ||
 			    command.drawImageRotated90CW.h <= 0)
-				return false;
+				return reject();
 			out.pixels = command.drawImageRotated90CW.pixels;
 			out.alphaPixels = command.drawImageRotated90CW.alphaPixels;
 			out.srcWidth = command.drawImageRotated90CW.srcWidth;
@@ -583,7 +590,7 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 		case gea::platform::display::DisplayPresentCommandType::DrawImageTiledX:
 			if (!command.drawImageTiledX.pixels || command.drawImageTiledX.srcWidth <= 0 ||
 			    command.drawImageTiledX.srcHeight <= 0 || command.drawImageTiledX.w <= 0)
-				return false;
+				return reject();
 			out.pixels = command.drawImageTiledX.pixels;
 			out.alphaPixels = command.drawImageTiledX.alphaPixels;
 			out.srcWidth = command.drawImageTiledX.srcWidth;
@@ -594,7 +601,7 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 			out.alpha = command.drawImageTiledX.alpha;
 			break;
 		case gea::platform::display::DisplayPresentCommandType::FillText:
-			if (!command.fillText.text) return false;
+			if (!command.fillText.text) return reject();
 			out.text = command.fillText.text;
 			out.x = command.fillText.x;
 			out.y = command.fillText.y;
@@ -606,8 +613,7 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 			break;
 		}
 		out.imageReference = gea::framework::graphics::ImageReference(
-			gea::framework::graphics::ImageStore::instance().idForPixels(out.pixels));
-		frame.commands.push_back(std::move(out));
+			gea::framework::graphics::ImageStore::instance().idForPixels(out.pixels, imageHint));
 	}
 	return true;
 }

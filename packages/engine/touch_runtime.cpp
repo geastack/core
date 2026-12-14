@@ -29,6 +29,11 @@ extern "C" void gea_touch_trace_consumed(int phase, bool touching, int x, int y,
 __attribute__((weak)) void gea::platform::touch::Touchscreen::setPointerObserver(
 	gea::platform::touch::Touchscreen::PointerObserver) {}
 __attribute__((weak)) void gea::platform::touch::Touchscreen::poll(int) {}
+__attribute__((weak)) int gea::platform::touch::Touchscreen::consumeTimedMove(int *x, int *y, int queuedMs)
+{
+	consumeLatestMove(x, y);
+	return queuedMs;
+}
 
 namespace gea::framework::events {
 
@@ -60,6 +65,8 @@ public:
 
 		Event event{};
 		event.type = EventType::Touch;
+		// Record arrival before the UI queue can delay the gesture.
+		event.data = gea::framework::services::FrameScheduler::nowMs();
 		event.touchPhase = phase;
 		event.touching = touching;
 		event.x = x;
@@ -126,10 +133,11 @@ public:
 		// A primary move marker holds the controller's queued-move flag: every
 		// path below must drain it, or the controller stops reporting moves and
 		// every later drag is dead while taps still work.
+		int sampleMs = event.data;
 		int tx = event.x;
 		int ty = event.y;
 		if (event.touchPhase == TouchPhase::Move && event.pointerId == 0) {
-			gea::platform::touch::Touchscreen::consumeLatestMove(&tx, &ty);
+			sampleMs = gea::platform::touch::Touchscreen::consumeTimedMove(&tx, &ty, sampleMs);
 			TouchRuntime::transformTouchToLogical(&tx, &ty);
 		}
 		if (event.pointerId == 0 && inputFilter_) {
@@ -143,7 +151,11 @@ public:
 		// every finger (pointerId 0..N) reaches document.addEventListener().
 		if (gea::embedded::ui::Tree::instance().mountedRoot() < 0) {
 			recordConsumed(event, event.touching, event.x, event.y, event.x, event.y);
-			return dispatchToDocument(event);
+			Event sampled = event;
+			sampled.data = sampleMs;
+			sampled.x = tx;
+			sampled.y = ty;
+			return dispatchToDocument(sampled);
 		}
 		// Additional simultaneous fingers are routed to independent per-pointer
 		// slots so they can hold/tap their own buttons (e.g. move + jump) without
@@ -179,7 +191,7 @@ public:
 			if (targetId >= 0) {
 				activeTargetId_ = targetId;primaryOwner_=gea::embedded::ui::NodeHandle(targetId);
 				wasActive_=true;primaryBegan=true;primaryEnding_=false;dispatchTicket=++primaryTicket_;
-				const bool prevented = dispatchPointer(PointerEventType::TouchStart, targetId, tx, ty, true);
+				const bool prevented = dispatchPointer(PointerEventType::TouchStart, targetId, tx, ty, true, 1, true, sampleMs);
 				if(dispatchTicket!=primaryTicket_ || retireInvalidPrimary(primaryEnding_))return true;
 				activeDefaultPrevented_ = prevented;
 			}
@@ -202,7 +214,7 @@ public:
 			}
 			bool defaultPrevented = activeDefaultPrevented_;
 			if (activeTargetId_ >= 0) {
-				defaultPrevented = dispatchPointer(PointerEventType::TouchMove, activeTargetId_, tx, ty, true) || defaultPrevented;
+				defaultPrevented = dispatchPointer(PointerEventType::TouchMove, activeTargetId_, tx, ty, true, 1, true, sampleMs) || defaultPrevented;
 				if(dispatchTicket!=primaryTicket_ || retireInvalidPrimary(primaryEnding_))return true;
 			}
 			// Once a scroller consumes a move, lifting on the original button
@@ -232,11 +244,11 @@ public:
 				tree.setActiveInput(-1);
 				gea::embedded::ui::VirtualKeyboard::instance().sync();
 			} else if (activeTargetId_ >= 0) {
-				dispatchPointer(PointerEventType::TouchEnd, activeTargetId_, lastX_, lastY_, false);
+				dispatchPointer(PointerEventType::TouchEnd, activeTargetId_, lastX_, lastY_, false, 1, true, event.data);
 				if(dispatchTicket!=primaryTicket_ || retireInvalidPrimary(primaryEnding_))return true;
 			}
 			if (!dragged_ && !activeDefaultPrevented_ && activeTargetId_ >= 0) {
-				if (!keyboardDismissTap) dispatchPointer(PointerEventType::Click, activeTargetId_, lastX_, lastY_, false);
+				if (!keyboardDismissTap) dispatchPointer(PointerEventType::Click, activeTargetId_, lastX_, lastY_, false, 1, true, event.data);
 				if(dispatchTicket!=primaryTicket_ || retireInvalidPrimary(primaryEnding_))return true;
 				// Focus management — set the active input if the tap
 				// landed on one (or the closest input ancestor); clear
@@ -399,22 +411,22 @@ private:
       slot.startX=slot.lastX=x;slot.startY=slot.lastY=y;slot.dragged=false;slot.defaultPrevented=false;
       slot.targetId=gea::embedded::ui::Tree::instance().hitTestNode(x,y);
       slot.owner=gea::embedded::ui::NodeHandle(slot.targetId);
-      if(slot.targetId>=0){const bool prevented=dispatchPointer(PointerEventType::TouchStart,slot.targetId,x,y,true,pointer,false);if(ticket!=slot.ticket || retireInvalid())return true;slot.defaultPrevented=prevented;}
+      if(slot.targetId>=0){const bool prevented=dispatchPointer(PointerEventType::TouchStart,slot.targetId,x,y,true,pointer,false, event.data);if(ticket!=slot.ticket || retireInvalid())return true;slot.defaultPrevented=prevented;}
       return true;
     }
     const auto ticket=slot.ticket;
     if(touching&&slot.active){
       const bool moved=x!=slot.lastX||y!=slot.lastY;
       if(moved){if(!slot.dragged){const int dx=x-slot.startX,dy=y-slot.startY;slot.dragged=dx>16||dx< -16||dy>16||dy< -16;}
-        if(slot.targetId>=0)dispatchPointer(PointerEventType::TouchMove,slot.targetId,x,y,true,pointer,false);
+        if(slot.targetId>=0)dispatchPointer(PointerEventType::TouchMove,slot.targetId,x,y,true,pointer,false, event.data);
         if(ticket!=slot.ticket || retireInvalid())return true;slot.lastX=x;slot.lastY=y;
       }return moved;
     }
     if(!touching&&slot.active){
       slot.ending=true;
-      if(slot.targetId>=0){dispatchPointer(PointerEventType::TouchEnd,slot.targetId,slot.lastX,slot.lastY,false,pointer,false);
+      if(slot.targetId>=0){dispatchPointer(PointerEventType::TouchEnd,slot.targetId,slot.lastX,slot.lastY,false,pointer,false, event.data);
         if(ticket!=slot.ticket || retireInvalid())return true;
-        if(!slot.dragged&&!slot.defaultPrevented)dispatchPointer(PointerEventType::Click,slot.targetId,slot.lastX,slot.lastY,false,pointer,false);
+        if(!slot.dragged&&!slot.defaultPrevented)dispatchPointer(PointerEventType::Click,slot.targetId,slot.lastX,slot.lastY,false,pointer,false, event.data);
         if(ticket!=slot.ticket || retireInvalid())return true;
       }
       slot.active=false;slot.ending=false;slot.targetId=-1;slot.owner={};slot.dragged=false;slot.defaultPrevented=false;return true;
@@ -442,6 +454,7 @@ private:
 	  }
 	  PointerEvent pe{};
 	  pe.type = type;
+	  pe.timeStamp = static_cast<std::uint32_t>(event.data);
 	  pe.button = type == PointerEventType::TouchMove ? -1 : 0;
 	  pe.buttons = event.touching ? 1u : 0u;
 	  pe.targetId = -1;
@@ -468,9 +481,10 @@ private:
   }
 
   static bool dispatchPointer(PointerEventType type, int targetId, int x, int y, bool activeTouch, int pointerId = 1,
-							  bool primary = true)
+							  bool primary = true, std::uint32_t stamp = 0)
   {
 	  PointerEvent event{};
+	  event.timeStamp = stamp;
 	  event.type = type;
 	  event.button = (type == PointerEventType::TouchStart || type == PointerEventType::TouchEnd || type == PointerEventType::Click) ? 0 : -1;
 	  event.buttons = activeTouch ? 1u : 0u;
