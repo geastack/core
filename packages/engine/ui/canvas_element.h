@@ -425,7 +425,7 @@ private:
 	                            int srcHeight,
 	                            int x,
 	                            int y);
-	void appendPresentDrawImageScaled(const gea::framework::graphics::pixel::native_t *pixels,
+	void appendPresentDrawImageScaled(int imageId, const gea::framework::graphics::pixel::native_t *pixels,
 	                                  const std::uint8_t *alphaPixels,
 	                                  int srcWidth,
 	                                  int srcHeight,

@@ -2650,6 +2650,14 @@ export function createGeaHostShims(): HostShimDefinitions {
               doesNotPublishReceiver: true,
             },
           ],
+          timeStamp: [
+            {
+              emit: "static_cast<double>(({receiver}).timeStamp)",
+              returnType: "double",
+              receiverTypes: EVENT_RECEIVER_TYPES,
+              doesNotPublishReceiver: true,
+            },
+          ],
           clientX: [
             {
               emit: "static_cast<double>(({receiver}).clientX)",

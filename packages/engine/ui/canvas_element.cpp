@@ -894,7 +894,7 @@ void CanvasRenderingContext2D::appendPresentDrawImage(const gea::framework::grap
 	state_->batchDirty_ = true;
 }
 
-void CanvasRenderingContext2D::appendPresentDrawImageScaled(const gea::framework::graphics::pixel::native_t *pixels,
+void CanvasRenderingContext2D::appendPresentDrawImageScaled(int imageId, const gea::framework::graphics::pixel::native_t *pixels,
                                                             const std::uint8_t *alphaPixels,
                                                             int srcWidth,
                                                             int srcHeight,
@@ -906,8 +906,7 @@ void CanvasRenderingContext2D::appendPresentDrawImageScaled(const gea::framework
 {
 	if (!pixels || srcWidth <= 0 || srcHeight <= 0 || w <= 0 || h <= 0) return;
 	CanvasPresentCommand &command = appendPresentCommand(CanvasPresentCommandType::DrawImageScaled);
-	command.imageReference = gea::framework::graphics::ImageReference(
-		gea::framework::graphics::ImageStore::instance().idForPixels(pixels));
+	command.imageReference = gea::framework::graphics::ImageReference(imageId);
 	command.pixels = pixels;
 	command.alphaPixels = alphaPixels;
 	command.srcWidth = srcWidth;
@@ -985,7 +984,8 @@ bool CanvasRenderingContext2D::presentBatch()
 			displayCommand.type = gea::platform::display::DisplayPresentCommandType::DrawImageScaled;
 			displayCommand.drawImageScaled = {command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight,
 			                                  command.x,      command.y,           command.w,        command.h,
-			                                  command.alpha,  command.radius,      command.color,    command.tint};
+			                                  command.alpha,  command.radius,      command.color,    command.tint,
+				static_cast<std::uint8_t>(command.imageReference.id() < 255 ? command.imageReference.id() + 1 : 0)};
 			break;
 		default:
 			continue;
@@ -1218,7 +1218,7 @@ void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy, int dw, in
 	// A 1:1 destination takes the unscaled command, whose executor is a row
 	// memcpy (or a per-pixel alpha blend) instead of the resampler.
 	if (dw == srcW && dh == srcH) appendPresentDrawImage(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy);
-	else appendPresentDrawImageScaled(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, dw, dh);
+	else appendPresentDrawImageScaled(imageId, pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, dw, dh);
 	gCanvasPerfStats.drawImageUs += nowUs() - started;
 }
 void CanvasRenderingContext2D::drawImage(int imageId, double x, double y, double w, double h) { drawImage(imageId, rounded(x), rounded(y), rounded(w), rounded(h)); }
@@ -1247,7 +1247,7 @@ void CanvasRenderingContext2D::drawImageCircle(int imageId, int dx, int dy, int 
 	if (!recordingPresentBatch()) return;
 	gCanvasPerfStats.drawImageCalls++;
 	const int radius = (dw < dh ? dw : dh) / 2;
-	appendPresentDrawImageScaled(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, dw, dh, radius);
+	appendPresentDrawImageScaled(imageId, pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, dw, dh, radius);
 }
 void CanvasRenderingContext2D::drawImageCircle(int imageId, double x, double y, double w, double h) { drawImageCircle(imageId, rounded(x), rounded(y), rounded(w), rounded(h)); }
 void CanvasRenderingContext2D::drawImageRotated90CW(int, int, int, int, int) {}
@@ -1619,7 +1619,7 @@ void CanvasRenderingContext2D::appendPresentDrawImage(const gea::framework::grap
 	state_->batchDirty_ = true;
 }
 
-void CanvasRenderingContext2D::appendPresentDrawImageScaled(const gea::framework::graphics::pixel::native_t *pixels,
+void CanvasRenderingContext2D::appendPresentDrawImageScaled(int imageId, const gea::framework::graphics::pixel::native_t *pixels,
                                                             const std::uint8_t *alphaPixels,
                                                             int srcWidth,
                                                             int srcHeight,
@@ -1631,8 +1631,7 @@ void CanvasRenderingContext2D::appendPresentDrawImageScaled(const gea::framework
 {
 	if (!pixels || srcWidth <= 0 || srcHeight <= 0 || w <= 0 || h <= 0) return;
 	CanvasPresentCommand &command = appendPresentCommand(CanvasPresentCommandType::DrawImageScaled);
-	command.imageReference = gea::framework::graphics::ImageReference(
-		gea::framework::graphics::ImageStore::instance().idForPixels(pixels));
+	command.imageReference = gea::framework::graphics::ImageReference(imageId);
 	command.pixels = pixels;
 	command.alphaPixels = alphaPixels;
 	command.srcWidth = srcWidth;
@@ -1856,7 +1855,8 @@ CanvasRenderingContext2D::displayPresentCommands() const
 			displayCommand.drawImageScaled = {
 				command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight, command.x,
 				command.y,		command.w,			 command.h,		   command.alpha,	  command.radius,
-				command.color,	command.tint};
+				command.color,	command.tint,
+				static_cast<std::uint8_t>(command.imageReference.id() < 255 ? command.imageReference.id() + 1 : 0)};
 			break;
 		case CanvasPresentCommandType::DrawImageRotated90CW:
 			displayCommand.type = gea::platform::display::DisplayPresentCommandType::DrawImageRotated90CW;
@@ -2663,7 +2663,7 @@ void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy, int dw, in
 	const std::int64_t started = nowUs();
 	gCanvasPerfStats.drawImageCalls++;
 	if (recordingPresentBatch()) {
-		appendPresentDrawImageScaled(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, dw, dh);
+		appendPresentDrawImageScaled(imageId, pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, dw, dh);
 		gCanvasPerfStats.drawImageUs += nowUs() - started;
 		return;
 	}
@@ -2710,7 +2710,7 @@ void CanvasRenderingContext2D::drawImageCircle(int imageId, int dx, int dy, int 
 	gCanvasPerfStats.drawImageCalls++;
 	const int radius = (dw < dh ? dw : dh) / 2;
 	if (recordingPresentBatch()) {
-		appendPresentDrawImageScaled(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, dw, dh, radius);
+		appendPresentDrawImageScaled(imageId, pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, dw, dh, radius);
 		gCanvasPerfStats.drawImageUs += nowUs() - started;
 		return;
 	}

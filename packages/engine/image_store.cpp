@@ -1449,10 +1449,13 @@ void ImageStore::release(int id)
 	if (--references_[id] == 0 && retired_[id]) disposeLocked(id);
 }
 
-int ImageStore::idForPixels(const pixel::native_t *pixels) const
+int ImageStore::idForPixels(const pixel::native_t *pixels, int hint) const
 {
 	if (!pixels) return -1;
 	ImageStoreLock lock(slotMutex_);
+	// Canvas commands know the pinned source. Validate it under the same lock
+	// as the fallback scan for callers supplying only a pixel pointer.
+	if (hint >= 0 && hint < kImageMax && used_[hint] && images_[hint].pixels == pixels) return hint;
 	for (int id = 0; id < kImageMax; ++id) {
 		if (!used_[id]) continue;
 		const ImageSlot &image = images_[id];

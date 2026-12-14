@@ -28,6 +28,9 @@ public:
 	static int read(int *x, int *y);
 	static int readCached(int *x, int *y);
 	static void consumeLatestMove(int *x, int *y);
+	// Coalescing controllers can replace the queued marker time with the
+	// timestamp of the sample whose coordinates were actually consumed.
+	static int consumeTimedMove(int *x, int *y, int queuedMs);
 	// Inject a synthetic touch event through the same path as the hardware
 	// reader: updates the latest-move cache (so consumeLatestMove returns these
 	// coords) and notifies the observer. Used by the debug FIFO so injected
