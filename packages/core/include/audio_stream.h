@@ -11,18 +11,21 @@
 namespace gea::platform::audio {
 
 // The RTC decoder supplies 16 kHz mono PCM. Pulling from independent readers
-// avoids copying every incoming packet into another playback queue.
+// avoids copying every incoming packet into another playback queue. A source
+// is mono (one sample a frame, played on both sides) or stereo (interleaved
+// left/right frames, each side on its own).
 class PcmStreamMixer {
  public:
+  // (out, frames) -> frames written; a stereo source writes 2 samples a frame.
   using Pull = std::function<std::size_t(std::int16_t*, std::size_t)>;
   using Handle = std::uint64_t;
   static constexpr std::size_t chunkFrames = 512;
 
-  Handle add(Pull pull) {
-    if (!pull) return 0;
+  Handle add(Pull pull, int channels = 1) {
+    if (!pull || (channels != 1 && channels != 2)) return 0;
     std::lock_guard<std::mutex> lock(mutex_);
     const auto id = ++next_;
-    sources_.emplace(id, Source{std::move(pull)});
+    sources_.emplace(id, Source{std::move(pull), channels == 2});
     return id;
   }
   void remove(Handle id) { std::lock_guard<std::mutex> lock(mutex_); sources_.erase(id); }
@@ -48,16 +51,17 @@ class PcmStreamMixer {
   // padding that lengthens speech and accumulates latency.
   std::size_t mix(std::int16_t* stereo, std::size_t frames) {
     frames = std::min(frames, chunkFrames);
-    std::array<std::int16_t, chunkFrames> mono;
+    std::array<std::int16_t, chunkFrames * 2> pcm;
     std::size_t available = 0;
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto& [id, source] : sources_) {
-      const auto count = std::min(frames, source.pull(mono.data(), frames));
+      const auto count = std::min(frames, source.pull(pcm.data(), frames));
       source.inFlight = source.inFlight || count > 0;
       available = std::max(available, count);
       for (std::size_t i = 0; i < count; ++i) {
         for (std::size_t channel = 0; channel < 2; ++channel) {
-          const auto sum = static_cast<int>(stereo[i * 2 + channel]) + mono[i];
+          const auto sample = source.stereo ? pcm[i * 2 + channel] : pcm[i];
+          const auto sum = static_cast<int>(stereo[i * 2 + channel]) + sample;
           stereo[i * 2 + channel] = static_cast<std::int16_t>(std::clamp(sum, -32768, 32767));
         }
       }
@@ -66,7 +70,7 @@ class PcmStreamMixer {
   }
  private:
   mutable std::mutex mutex_;
-  struct Source { Pull pull; bool inFlight = false; bool failed = false; };
+  struct Source { Pull pull; bool stereo = false; bool inFlight = false; bool failed = false; };
   std::map<Handle, Source> sources_;
   Handle next_ = 0;
 };

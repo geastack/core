@@ -73,6 +73,8 @@ struct AudioWorkletNodeOptions {
   unsigned numberOfInputs = 1;
   unsigned numberOfOutputs = 1;
   unsigned channelCount = 1;
+  // The output's channels: 1 (mono, played on both sides) or 2 (stereo).
+  unsigned outputChannelCount = 1;
 };
 
 class AudioWorkletNode {

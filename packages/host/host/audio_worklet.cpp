@@ -72,13 +72,16 @@ struct NodeState {
   std::uint64_t captureDropped = 0;
   bool connected = false, alive = true;
   unsigned numberOfInputs = 1;
+  // 1: a mono output (played on both sides), 2: stereo
+  unsigned outputChannels = 1;
   bool processingActive() const {
     return alive && (connected || (outputs.empty() && reader && inputTrack.readyState() == "live"));
   }
 };
 
 struct ContextState : std::enable_shared_from_this<ContextState> {
-  explicit ContextState(int rate) : rate(rate), playback(rate, gea::platform::audio::deviceSampleRate) {}
+  explicit ContextState(int rate)
+      : rate(rate), playback(rate, gea::platform::audio::deviceSampleRate), playbackRight(rate, gea::platform::audio::deviceSampleRate) {}
   ~ContextState() {
     if (output) gea::platform::audio::AudioSystem::stopPcmStream(output);
     if (realm) realm->stop();
@@ -99,8 +102,11 @@ struct ContextState : std::enable_shared_from_this<ContextState> {
   std::vector<std::int16_t, pcm::QueueAllocator<std::int16_t>> outputPcm;
   std::size_t outputRead = 0, outputCount = 0;
   std::uint64_t output = 0;
-  pcm::Resampler playback;
-  std::array<float, renderQuantum> mix{};
+  // The output stream: mono, or stereo (interleaved left/right in outputPcm)
+  // once a stereo node is connected. A mono node is mixed into both sides.
+  int channels = 1;
+  pcm::Resampler playback, playbackRight;
+  std::array<float, renderQuantum> mix{}, mixRight{};
 #ifdef ESP_PLATFORM
   std::int64_t statsStart = 0, maxRenderUs = 0, maxProcessUs = 0, maxLagUs = 0;
   std::uint64_t statsQuanta = 0, capturedSamples = 0, lostCaptureSamples = 0;
@@ -150,6 +156,7 @@ struct ContextState : std::enable_shared_from_this<ContextState> {
     std::lock_guard lock(outputMutex);
     outputRead = outputCount = 0;
     playback.reset();
+    playbackRight.reset();
   }
   void stopNodes() {
     for (auto& node : nodes) {
@@ -183,7 +190,7 @@ struct ContextState : std::enable_shared_from_this<ContextState> {
       // Reserve a whole hardware quantum before process() advances playback
       // or capture. Codec startup and mixer scheduling may temporarily fill
       // this queue; yield until the consumer pulls, without dropping samples.
-      const auto required = (renderQuantum * gea::platform::audio::deviceSampleRate + rate - 1) / rate;
+      const auto required = (renderQuantum * gea::platform::audio::deviceSampleRate + rate - 1) / rate * channels;
       std::lock_guard lock(outputMutex);
       if (required > outputPcm.size() - outputCount) {
 #ifdef ESP_PLATFORM
@@ -251,6 +258,7 @@ struct ContextState : std::enable_shared_from_this<ContextState> {
       return false;
     }
     mix.fill(0);
+    mixRight.fill(0);
     bool hasDestination = false;
     for (const auto& node : nodes) {
       if (!node->processingActive()) continue;
@@ -284,9 +292,16 @@ struct ContextState : std::enable_shared_from_this<ContextState> {
         ++processCalls;
 #endif
         if (!node->outputs.empty()) {
-          const auto& channel = node->outputs.at(0).at(0);
-          if (channel.size() != renderQuantum) throw std::runtime_error("AudioWorklet changed render quantum geometry");
-          for (std::size_t i = 0; i < renderQuantum; ++i) mix[i] += channel[i];
+          const auto& output = node->outputs.at(0);
+          if (output.size() != node->outputChannels) throw std::runtime_error("AudioWorklet changed its output channels");
+          const auto& left = output.at(0);
+          const auto& right = output.at(output.size() - 1);
+          if (left.size() != renderQuantum || right.size() != renderQuantum)
+            throw std::runtime_error("AudioWorklet changed render quantum geometry");
+          for (std::size_t i = 0; i < renderQuantum; ++i) {
+            mix[i] += left[i];
+            mixRight[i] += right[i];
+          }
         }
         if (!keep) node->alive = false;
       } catch (const std::exception& error) { fail(node, error.what()); }
@@ -294,12 +309,27 @@ struct ContextState : std::enable_shared_from_this<ContextState> {
     }
     frames.fetch_add(renderQuantum);
     if (!hasDestination) return true;
-    std::array<std::int16_t, 256> block{};
-    std::size_t count = 0;
-    for (float sample : mix) {
+    const auto pcm16 = [](float sample) {
       const auto value = !std::isfinite(sample) ? 0 : static_cast<int>(std::clamp(sample, -1.0f, 1.0f) * 32768.0f);
-      playback.push(static_cast<std::int16_t>(std::clamp(value, -32768, 32767)),
-          [&](std::int16_t converted) { block[count++] = converted; });
+      return static_cast<std::int16_t>(std::clamp(value, -32768, 32767));
+    };
+    std::array<std::int16_t, 512> block{};
+    std::size_t count = 0;
+    if (channels == 1) {
+      for (float sample : mix) playback.push(pcm16(sample), [&](std::int16_t converted) { block[count++] = converted; });
+    } else {
+      // The two sides go through resamplers in the same phase, so they make
+      // the same number of frames.
+      std::array<std::int16_t, 256> left{}, right{};
+      std::size_t leftCount = 0, rightCount = 0;
+      for (std::size_t i = 0; i < renderQuantum; ++i) {
+        playback.push(pcm16(mix[i]), [&](std::int16_t converted) { left[leftCount++] = converted; });
+        playbackRight.push(pcm16(mixRight[i]), [&](std::int16_t converted) { right[rightCount++] = converted; });
+      }
+      for (std::size_t i = 0; i < std::min(leftCount, rightCount); ++i) {
+        block[count++] = left[i];
+        block[count++] = right[i];
+      }
     }
     bool overflow = false;
     {
@@ -426,15 +456,27 @@ struct ContextState : std::enable_shared_from_this<ContextState> {
       throw std::runtime_error("AudioWorklet task did not respond");
     if (completion->error) std::rethrow_exception(completion->error);
   }
-  void ensureOutput() {
-    if (output) return;
-    outputPcm.resize(outputCapacity);
+  // The output stream with at least `wanted` channels: a stereo node replaces
+  // a mono stream with a stereo one.
+  void ensureOutput(int wanted) {
+    if (output && channels >= wanted) return;
+    if (output) {
+      gea::platform::audio::AudioSystem::stopPcmStream(output);
+      output = 0;
+      clearOutput();
+    }
+    channels = std::max(channels, wanted);
+    {
+      std::lock_guard lock(outputMutex);
+      outputPcm.resize(outputCapacity * channels);
+    }
     const std::weak_ptr<ContextState> weak = shared_from_this();
-    output = gea::platform::audio::AudioSystem::playPcmStream([weak](std::int16_t* out, std::size_t capacity) {
+    const auto pull = [weak](std::int16_t* out, std::size_t capacity) {
       const auto state = weak.lock();
       if (!state || state->closed || !state->running) return std::size_t{0};
       std::lock_guard lock(state->outputMutex);
-      const auto count = std::min(capacity, state->outputCount);
+      const auto frames = std::min(capacity, state->outputCount / state->channels);
+      const auto count = frames * state->channels;
 #ifdef ESP_PLATFORM
       if (!count) ++state->emptyOutputPulls;
 #endif
@@ -443,8 +485,10 @@ struct ContextState : std::enable_shared_from_this<ContextState> {
         state->outputRead = (state->outputRead + 1) % state->outputPcm.size();
       }
       state->outputCount -= count;
-      return count;
-    });
+      return frames;
+    };
+    output = channels == 1 ? gea::platform::audio::AudioSystem::playPcmStream(pull)
+                           : gea::platform::audio::AudioSystem::playPcmStream(pull, channels);
     if (!output) throw std::runtime_error("AudioContext output unavailable");
   }
 };
@@ -566,8 +610,10 @@ AudioWorkletNode::AudioWorkletNode(const AudioContext& context, const std::strin
     : AudioWorkletNode(context, name, AudioWorkletNodeOptions{}) {}
 AudioWorkletNode::AudioWorkletNode(const AudioContext& context, const std::string& name, const AudioWorkletNodeOptions& options) {
   if (options.numberOfInputs > 1 || options.numberOfOutputs > 1 || options.channelCount != 1 ||
+      (options.outputChannelCount != 1 && options.outputChannelCount != 2) ||
       (!options.numberOfInputs && !options.numberOfOutputs))
-    throw std::invalid_argument("Embedded AudioWorklet requires at least one mono input or output, at most one of each");
+    throw std::invalid_argument(
+        "Embedded AudioWorklet requires at least one mono input or a mono or stereo output, at most one of each");
   const auto owner = context.workletContext();
   workers::MessageChannel channel;
   port = channel.port1;
@@ -581,6 +627,10 @@ AudioWorkletNode::AudioWorkletNode(const AudioContext& context, const std::strin
   node->numberOfInputs = options.numberOfInputs;
   if (!options.numberOfInputs) node->inputs.clear();
   if (!options.numberOfOutputs) node->outputs.clear();
+  else if (options.outputChannelCount == 2) {
+    node->outputs = AudioWorkletBus{AudioWorkletChannels(2, std::vector<float>(audio_worklet::renderQuantum))};
+    node->outputChannels = 2;
+  }
   owner->invoke([owner, node, name] {
     if (owner->nodes.size() >= audio_worklet::maxNodes) throw std::runtime_error("AudioContext node limit exceeded");
     const auto factory = owner->factories.find(name);
@@ -601,7 +651,7 @@ AudioDestinationNode AudioWorkletNode::connect(AudioDestinationNode destination)
   auto context = state_->context.lock();
   if (!context || context != destination.context) throw std::invalid_argument("Audio nodes belong to different contexts");
   const auto node = state_;
-  context->invoke([context, node] { context->ensureOutput(); node->connected = true; });
+  context->invoke([context, node] { context->ensureOutput(static_cast<int>(node->outputChannels)); node->connected = true; });
   return destination;
 }
 AudioDestinationNode AudioWorkletNode::connect(AudioDestinationProperty destination) const { return connect(static_cast<AudioDestinationNode>(destination)); }

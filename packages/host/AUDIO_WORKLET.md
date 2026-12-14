@@ -10,10 +10,13 @@ or application network service is part of the audio host.
 
 The supported graph is a MediaStream audio source connected to an
 AudioWorkletNode connected to its context destination. Nodes accept zero or one
-mono input and one mono output. `process` receives reusable 128-frame Float32
-channels and an empty parameters object. AudioParam descriptors/automation,
-arbitrary graphs, multichannel mixing, and `processorOptions` are not currently
-implemented. Unsupported input/output channel counts reject construction.
+mono input and one output, mono or stereo (`outputChannelCount: [2]`). A mono
+output plays on both sides; a stereo one goes to the device as left and right,
+and a platform with only a mono output folds it to mono. `process` receives
+reusable 128-frame Float32 channels and an empty parameters object. AudioParam
+descriptors/automation, arbitrary graphs, more than two channels, and
+`processorOptions` are not currently implemented. Unsupported input/output
+channel counts reject construction.
 
 AudioContext accepts integer sample rates from 8–48 kHz. The host converts
 between that rate and the existing 16 kHz microphone/speaker paths; existing

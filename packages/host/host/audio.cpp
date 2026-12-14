@@ -4,6 +4,7 @@
 #include "host/audio_level.h"
 #include "host/pcm_stream.h"
 #include "host/websocket.h"
+#include <algorithm>
 #include <deque>
 #include <mutex>
 #include <chrono>
@@ -29,6 +30,23 @@
 // audio runtime supplies the strong definitions through its existing task.
 namespace gea::platform::audio {
 __attribute__((weak)) std::uint64_t AudioSystem::playPcmStream(std::function<std::size_t(std::int16_t*, std::size_t)>) { return 0; }
+// A platform with only the mono stream plays a stereo source folded to mono.
+__attribute__((weak)) std::uint64_t AudioSystem::playPcmStream(std::function<std::size_t(std::int16_t*, std::size_t)> pull, int channels) {
+  if (channels == 1) return playPcmStream(std::move(pull));
+  if (channels != 2 || !pull) return 0;
+  return playPcmStream([pull = std::move(pull)](std::int16_t* out, std::size_t frames) {
+    std::int16_t stereo[512];
+    std::size_t done = 0;
+    while (done < frames) {
+      const auto want = std::min<std::size_t>(frames - done, 256);
+      const auto got = std::min(want, pull(stereo, want));
+      for (std::size_t i = 0; i < got; ++i) out[done + i] = static_cast<std::int16_t>((stereo[2 * i] + stereo[2 * i + 1]) / 2);
+      done += got;
+      if (got < want) break;
+    }
+    return done;
+  });
+}
 __attribute__((weak)) void AudioSystem::stopPcmStream(std::uint64_t) {}
 __attribute__((weak)) bool AudioSystem::pcmStreamSettled(std::uint64_t) { return false; }
 __attribute__((weak)) bool AudioSystem::hasOutput() { return false; }
