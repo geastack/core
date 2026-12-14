@@ -295,9 +295,10 @@ public:
 					             gea::framework::services::FrameScheduler::nowMs(), y, dy, next);
 			}
 		}
-		if (!changed) return 0;
-
-		return 1;
+		// A drag into a clamped edge still belongs to the scroll container.
+		// Ignore small perpendicular jitter when the requested axis is absent.
+		const int travel = activeScrollAxis_ == ScrollAxis::X ? x - downX_ : y - downY_;
+		return changed || std::abs(travel) > kAxisSlopPx;
 	}
 
 	int pointerUp()
@@ -1016,8 +1017,8 @@ private:
 		if (scrollNode < 0 || scrollNode >= tree.nodeCount()) return;
 		if (!nodeCanScrollAxis(scrollNode, tree.node(scrollNode), axis)) return;
 
-		// Release velocity is the finger's speed over the last
-		// kVelocityWindowMs before lift-off, not over the whole ring: a flick
+		// Release velocity is the finger's speed over a short window
+		// before lift-off, not over the whole ring: a flick
 		// that started fast and slowed before release must launch at the slow
 		// speed. The newest sample is the lift itself (pushed at pointer up),
 		// so a pause before lifting counts as standing still. The window start
@@ -1031,7 +1032,19 @@ private:
 			return static_cast<float>(axis == ScrollAxis::X ? s.x : s.y);
 		};
 		const VelocitySample &newest = sampleAt(0);
-		const int windowStartMs = newest.timestampMs - kVelocityWindowMs;
+		// Up repeats the last position. On frame-polled displays one report
+		// interval can consume the whole window. Include the last movement
+		// even if it was much faster than the frame delivering Up. Count
+		// the release gap in the speed and bound the lookback so holds stop.
+		int windowMs = kVelocityWindowMs;
+		if (velocitySampleCount_ >= 3) {
+			const int releaseGap = newest.timestampMs - sampleAt(1).timestampMs;
+			const int moveGap = sampleAt(1).timestampMs - sampleAt(2).timestampMs;
+			constexpr int maxIntervalMs = 60;
+			windowMs = std::clamp(releaseGap + std::min(moveGap, maxIntervalMs),
+			                      kVelocityWindowMs, 2 * maxIntervalMs);
+		}
+		const int windowStartMs = newest.timestampMs - windowMs;
 		int dtMs = 0;
 		float deltaF = 0.0f;
 		for (int back = 1; back < velocitySampleCount_; back++) {
@@ -1049,7 +1062,7 @@ private:
 			                    ? static_cast<float>(windowStartMs - older.timestampMs) / span
 			                    : 1.0f;
 			const float startPos = along(older) + (along(newer) - along(older)) * t;
-			dtMs = kVelocityWindowMs;
+			dtMs = windowMs;
 			deltaF = along(newest) - startPos;
 			break;
 		}

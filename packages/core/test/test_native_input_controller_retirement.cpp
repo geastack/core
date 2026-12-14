@@ -23,5 +23,31 @@ int main(int argc,char**argv){assert(argc==2);std::string mode=argv[1];auto&t=Tr
   t.tickInput(1080);t.tickInput(1096);assert(t.scrollTop(id)==137);
   // A fresh real gesture is admitted; the old-owner guard must not poison input.
   setNativeNowMs(1112);t.pointerDown(60,90);setNativeNowMs(1128);assert(t.pointerMove(60,66)==1);assert(t.scrollTop(id)>137);t.pointerUp();
+  if (mode == "momentum") {
+    // Polled input can deliver the lift one display frame after the last move.
+    auto coast = [&](int start, int step, int releaseDelay, int cadence = 55, int moves = 2) {
+      t.resetInput();
+      t.setScrollTop(id, 100);
+      setNativeNowMs(start);
+      t.pointerDown(60, 110);
+      for (int i = 1; i <= moves; ++i) {
+        setNativeNowMs(start + i * cadence);
+        t.pointerMove(60, 110 - step * i);
+      }
+      const int before = t.scrollTop(id);
+      const int release = start + moves * cadence + releaseDelay;
+      setNativeNowMs(release);
+      t.pointerUp();
+      t.tickInput(release + 32);
+      return t.scrollTop(id) - before;
+    };
+    assert(coast(2000, 40, 55) > 0);
+    assert(coast(2500, 40, 65, 65) > 0);
+    assert(coast(3000, 40, 200) == 0);
+    assert(coast(4000, 6, 55) == 0);
+    assert(coast(5000, 24, 55, 16, 1) > 0);
+    assert(coast(6000, 24, 140, 16, 1) == 0);
+    assert(coast(7000, 5, 55, 16, 1) == 0);
+  }
  }
  t.clear();puts("PASS real InputController destructive reuse; active behavior and fresh gesture proved");}

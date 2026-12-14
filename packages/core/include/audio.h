@@ -104,6 +104,9 @@ public:
 	static bool playPcm(const std::int16_t *samples, std::size_t sample_count, int sample_rate, int channels);
 	static void stopPlayback();
 	static void flushPlayback();
+	// Finite interleaved PCM at the source rate. A nonzero handle owns a
+	// snapshot until completion and can be cancelled with stopPcmStream.
+	static std::uint64_t playPcmClip(const std::int16_t *samples, std::size_t count, int rate, int channels);
 	// Continuous mono source at deviceSampleRate; zero means the platform could not attach it.
 	static std::uint64_t playPcmStream(std::function<std::size_t(std::int16_t*, std::size_t)> pull);
 	// The same with `channels` 1 or 2: a stereo source fills interleaved

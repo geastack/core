@@ -41,7 +41,22 @@ void DirtyRegions::add(Rect *rects, int *count, int max_count, Rect rect)
 
 	for (int i = 0; i < *count; i++) {
 		if (!shouldMerge(&rects[i], &rect)) continue;
-		rects[i] = unite(&rects[i], &rect);
+		// A later invalidation can cover several earlier regions (notably a
+		// full repaint after collecting per-node changes). Replay each covered
+		// pixel once. Keep disjoint regions in order and combine their origins
+		// only when their bounds are actually subsumed.
+		const Rect merged = unite(&rects[i], &rect);
+		rects[i] = merged;
+		int keep = i + 1;
+		for (int j = i + 1; j < *count; ++j) {
+			const auto &other = rects[j];
+			if (other.x0 >= merged.x0 && other.x1 <= merged.x1 &&
+			    other.y0 >= merged.y0 && other.y1 <= merged.y1)
+				rects[i] = unite(&rects[i], &other);
+			else
+				rects[keep++] = other;
+		}
+		*count = keep;
 		return;
 	}
 

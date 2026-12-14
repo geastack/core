@@ -195,7 +195,7 @@ public:
 				// drift, tripping the drag flag and suppressing the press
 				// (visible as "tap on launcher tile sometimes does nothing").
 				// 16 px is roughly Android's ViewConfiguration touch-slop, and
-				// only delays intentional scroll initiation by 6 px.
+				// applies to taps only. A scroller can claim the gesture earlier.
 				if (dx > 16 || dx < -16 || dy > 16 || dy < -16) {
 					dragged_ = true;
 				}
@@ -205,7 +205,9 @@ public:
 				defaultPrevented = dispatchPointer(PointerEventType::TouchMove, activeTargetId_, tx, ty, true) || defaultPrevented;
 				if(dispatchTicket!=primaryTicket_ || retireInvalidPrimary(primaryEnding_))return true;
 			}
-			if (!defaultPrevented) gea::embedded::ui::Tree::instance().pointerMove(tx, ty);
+			// Once a scroller consumes a move, lifting on the original button
+			// must not click it, even if the finger subsequently moves back.
+			if (!defaultPrevented && gea::embedded::ui::Tree::instance().pointerMove(tx, ty)) dragged_ = true;
 		}
 
 		if (!touching && wasActive_) {

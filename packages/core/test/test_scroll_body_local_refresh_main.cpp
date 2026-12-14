@@ -172,6 +172,13 @@ bool check(const Page &p, const char *step)
 	const Box scroll = boxOf(p.scroll), body = boxOf(p.body), card = boxOf(p.card), panel = boxOf(p.panel);
 	const Box turns = boxOf(p.turns), hint = boxOf(p.hint);
 	bool ok = true;
+    const Node &viewport = Tree::instance().node(p.scroll.id());
+    int actual = ViewRenderer::scrollMaxY(viewport);
+    int expected = std::max(0, body.h - scroll.h);
+    if (actual < expected) {
+        std::fprintf(stderr, "[scroll-body] %s: range %d expected %d, y=%d body=%d view=%d\n", step, actual, expected, viewport.layout.scroll_y,body.h,scroll.h);
+        ok = false;
+    }
 	if (body.w != scroll.w) {
 		std::fprintf(stderr, "[scroll-body] %s: body is %d wide, its scroll container %d\n", step, body.w, scroll.w);
 		ok = false;
@@ -235,6 +242,34 @@ int main()
 	};
 	bool ok = check(p, "mount");
 
+	auto log = view();
+	css(log, "display", "none");
+	std::vector<NodeHandle> logRows;
+	for (int i = 0; i < 10; ++i) {
+		auto row = view();
+		css(row, "height", "60px");
+		css(row, "display", "none");
+		log.appendChild(row);
+		logRows.push_back(row);
+	}
+	p.panel.appendChild(log);
+	frame();
+	css(log, "display", "flex");
+	css(log, "flex-direction", "column");
+	for (auto row : logRows) {
+		css(row, "display", "flex");
+		frame();
+		ok = check(p, "log") && ok;
+		const int range = ViewRenderer::scrollMaxY(tree.node(p.scroll.id()));
+		tree.computeLayout(win.id(), kW, kH);
+		const int fullRange = ViewRenderer::scrollMaxY(tree.node(p.scroll.id()));
+		if (range != fullRange) {
+			std::fprintf(stderr, "log range %d full %d\n", range, fullRange);
+			ok = false;
+		}
+	}
+	log.remove();
+	frame();
 	int second = 0;
 	auto tick = [&]() {
 		++second;

@@ -116,9 +116,20 @@ int main() {
     ++moduleRuns;
     audio_worklet::registerProcessor("capture", [] { return std::make_shared<Processor>(); });
   });
+  using gea::platform::audio::OutputSession;
+  assert(!OutputSession::active());
+  {
+    AudioContext first(24000.0), second(16000.0);
+    first.close();
+    first.close();
+    assert(OutputSession::active());
+  }
+  assert(!OutputSession::active());
   AudioContext context(24000.0);
+  assert(OutputSession::active());
   assert(context.baseLatency() == 0.16 && context.outputLatency() == 0.09);
   context.suspend();
+  assert(!OutputSession::active());
   assert(context.state() == "suspended" && context.sampleRate == 24000);
   context.audioWorklet.addModule("/capture.js");
   context.audioWorklet.addModule("/capture.js");
@@ -132,6 +143,7 @@ int main() {
   mic.fill(16384);
   media::track_inject_pcm(track.nativeHandle, mic.data(), mic.size());
   context.resume();
+  assert(OutputSession::active());
   until("capture", [] { return captures > 0; });
   std::array<std::int16_t, 1024> pcm{};
   until("output", [&] { return mixer.mix(pcm.data(), 512) > 0; });
@@ -142,11 +154,13 @@ int main() {
   // Recover a backlog larger than the former 100 ms discard threshold. Keep
   // the hardware mixer draining while every real resampled sample is counted.
   context.suspend();
+  assert(!OutputSession::active());
   source.disconnect(); source.connect(node);
   captureSamples = 0;
   std::array<std::int16_t, 2048> batch; batch.fill(16384);
   media::track_inject_pcm(track.nativeHandle, batch.data(), batch.size());
   context.resume();
+  assert(OutputSession::active());
   until("capture backlog retained", [&] {
     mixer.mix(pcm.data(), 512); mixer.didWrite(true);
     return captureSamples >= 3072; // Exactly 2048 hardware -> 3072 context samples.
@@ -203,11 +217,13 @@ int main() {
   source.disconnect();
   until("disconnect", [] { return !connectedInput; });
   context.suspend();
+  assert(!OutputSession::active());
   const auto time = double(context.currentTime);
   std::this_thread::sleep_for(std::chrono::milliseconds(12));
   assert(double(context.currentTime) == time);
   pcm.fill(0); assert(mixer.mix(pcm.data(), 512) == 0);
   context.resume();
+  assert(OutputSession::active());
   bool errored = false;
   bool handlerDestroyed = false;
   struct HandlerLifetime {
@@ -226,6 +242,7 @@ int main() {
   node.setOnProcessorError({});
   assert(handlerDestroyed);
   context.close(); context.close();
+  assert(!OutputSession::active());
   assert(context.state() == "closed" && !mixer.active());
   assert(destroyed == 1 && isolated);
   invalid = false;

@@ -67,6 +67,11 @@ struct AudioBuffer {
   mutable std::shared_ptr<AudioBufferStorage> storage;
 
   AudioBuffer() = default;
+  // A default carrier is the absent JS handle. Both createBuffer and
+  // decoded buffers own storage even when every sample is zero.
+  explicit operator bool() const { return static_cast<bool>(storage); }
+  bool operator==(std::nullptr_t) const { return !storage; }
+  bool operator!=(std::nullptr_t) const { return !!storage; }
   AudioBuffer(std::vector<std::int16_t> pcm, int rate, int channelCount)
       : samples(std::move(pcm)), sampleRate(rate), channels(channelCount) {
     ensureStorage();
@@ -173,6 +178,7 @@ struct OscillatorNode {
 struct AudioBufferSourceNode {
 private:
   bool present_ = false;
+  mutable std::uint64_t clip_ = 0;
   explicit AudioBufferSourceNode(bool present) : present_(present) {}
   friend struct AudioContext;
 

@@ -3,6 +3,8 @@
 #include "display.h"
 #include "pixel.h"
 #include "ui/document.h"
+#include "ui/dirty_regions.h"
+#include <cassert>
 #include "ui/internal.h"
 #include "ui/node.h"
 #include "ui/refresh_perf.h"
@@ -125,6 +127,19 @@ bool expect_scaled_absolute_circle_moves_without_ghosting()
 
 int main()
 {
+	{
+		using gea::embedded::ui::DirtyRegions;
+		DirtyRegions::Rect regions[4];
+		int count = 0;
+		DirtyRegions::add(regions, &count, 4, {0, 0, 50, 50, 1});
+		DirtyRegions::add(regions, &count, 4, {300, 300, 350, 350, 2});
+		DirtyRegions::add(regions, &count, 4, {0, 150, 50, 200, 3});
+		assert(count == 3);
+		DirtyRegions::add(regions, &count, 4, {0, 0, 100, 220, 1});
+		assert(count == 2 && regions[0].origin == -1 && regions[1].origin == 2);
+		DirtyRegions::add(regions, &count, 4, {0, 0, 399, 399, 0});
+		assert(count == 1 && regions[0].origin == -1 && regions[0].x1 == 399 && regions[0].y1 == 399);
+	}
 	using namespace gea::embedded::test;
 	using namespace gea::embedded::ui;
 
