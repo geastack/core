@@ -114,6 +114,8 @@ struct Command {
 		gea::platform::display::DisplayPresentCommandType::Clear;
 	gea::framework::graphics::pixel::native_t color = 0;
 	std::uint8_t alpha = 255;
+	// DrawImageScaled: the image mixed with `color` at tint/255 (0: none).
+	std::uint8_t tint = 0;
 	const gea::framework::graphics::pixel::native_t *pixels = nullptr;
 	const std::uint8_t *alphaPixels = nullptr;
 	int srcWidth = 0;
@@ -364,7 +366,8 @@ inline bool commandsEqual(const Command &a, const Command &b)
 	case Type::DrawImageRotated90CW:
 		return a.pixels == b.pixels && a.alphaPixels == b.alphaPixels && imagePixelsStable(a) &&
 		       a.srcWidth == b.srcWidth && a.srcHeight == b.srcHeight &&
-		       a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+		       a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.tint == b.tint &&
+		       (a.tint == 0 || a.color == b.color);
 	case Type::DrawImageTiledX:
 		return a.pixels == b.pixels && a.alphaPixels == b.alphaPixels && imagePixelsStable(a) &&
 		       a.srcWidth == b.srcWidth && a.srcHeight == b.srcHeight &&
@@ -559,6 +562,8 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 			out.h = command.drawImageScaled.h;
 			out.alpha = command.drawImageScaled.alpha;
 			out.radius = command.drawImageScaled.radius;
+			out.tint = command.drawImageScaled.tint;
+			out.color = command.drawImageScaled.tint ? command.drawImageScaled.tintColor : 0;
 			break;
 		case gea::platform::display::DisplayPresentCommandType::DrawImageRotated90CW:
 			if (!command.drawImageRotated90CW.pixels || command.drawImageRotated90CW.srcWidth <= 0 ||
@@ -859,12 +864,14 @@ inline void rasterCommandRows(gea::framework::graphics::Canvas &canvas,
 		}
 		// 1:1 "scaled" draws (integer-zoom map tiles) take the unscaled blit:
 		// row memcpys instead of per-pixel nearest sampling (~2.5x faster).
-		if (command.w == command.srcWidth && command.h == command.srcHeight)
+		canvas.setImageTint(command.color, command.tint);
+		if (command.w == command.srcWidth && command.h == command.srcHeight && command.tint == 0)
 			canvas.drawImage(command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight,
 			                 command.x - ox, command.y - oy);
 		else
 			canvas.drawImage(command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight,
 			                 command.x - ox, command.y - oy, command.w, command.h);
+		canvas.setImageTint(0, 0);
 		break;
 	case Type::DrawImageRotated90CW:
 		canvas.drawImageRotated90CW(command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight,

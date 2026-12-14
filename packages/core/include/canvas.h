@@ -200,6 +200,15 @@ public:
 
 	void setGlobalAlpha(std::uint8_t alpha);
 	std::uint8_t globalAlpha() const;
+	// The next scaled draws of an opaque image mix it with `color` at
+	// `amount`/255 before scaling it (0: none) -- the image shown at a
+	// brightness, as a fade to `color` shows it. Full draws and draws of a part
+	// (under a clip) give the same pixels.
+	void setImageTint(pixel::native_t color, std::uint8_t amount)
+	{
+		imageTintColor_ = color;
+		imageTint_ = amount;
+	}
 
 	void clear(pixel::native_t color);
 	void clearRect(int x, int y, int w, int h);
@@ -324,6 +333,8 @@ private:
 	// target has one and the job suits it (engine/canvas_hw.h); false otherwise,
 	// with nothing drawn.
 	bool hwScaledBlit(const pixel::native_t *src, int src_w, int src_h, int dx, int dy, int dst_w, int dst_h);
+	// The image tint on the CPU: the dst box's part inside the clip mixed with it.
+	void tintRect(int dx, int dy, int dst_w, int dst_h);
 	void fillQuarterCircle(int cx, int cy, int r, int quadrant, pixel::native_t color);
 	void fillCircleBox(int x, int y, int size, pixel::native_t color);
 	void drawRasterizedText(const char *text, int x, int y, pixel::native_t color, const RasterizedFont &font);
@@ -354,6 +365,8 @@ private:
 	CanvasDirtyRect dirtyRects_[kMaxDirtyRects] = {};
 	int dirtyRectCount_ = 0;
 	std::uint8_t globalAlpha_ = 255;
+	pixel::native_t imageTintColor_ = 0;
+	std::uint8_t imageTint_ = 0;
 
 	ClipRect clipStack_[kMaxClipDepth] = {};
 	int clipDepth_ = 0;
