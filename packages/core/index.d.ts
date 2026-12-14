@@ -335,6 +335,13 @@ declare global {
    */
   function rgb565(r: number, g: number, b: number): Rgb565
 
+  /** Convert between standard RGB565 and the native order of an ImageData565. */
+  function native565(word: number): i32
+  function standard565(word: number): i32
+  /** Convert two packed pixels without changing their order in a Uint32Array view. */
+  function native565Pair(pair: number): i32
+  function standard565Pair(pair: number): i32
+
   interface CanvasRenderingContext2D {
     drawImage(image: GeaEmbeddedImage, dx: number, dy: number): void
     drawImage(image: GeaEmbeddedImage, dx: number, dy: number, width: number, height: number): void
@@ -1368,7 +1375,7 @@ export interface ImageProps extends DataAttributes {
 export interface ImageData565 {
   readonly width: number
   readonly height: number
-  /** Row-major RGB565 pixels, `width * height` long. */
+  /** Row-major native-order RGB565 words. Use native565 for packed RGB565 input. */
   readonly data16: Uint16Array
 }
 
@@ -1830,14 +1837,14 @@ export interface CanvasRenderingContext2D {
   ): void
   drawImageTiledX(image: GeaEmbeddedImage, dx: number, dy: number, width: number): void
   /**
-   * An RGB565 pixel buffer the app writes directly:
-   * `img.data16[i] = ((r & 0xf8) << 8) | ((g & 0xfc) << 3) | (b >> 3)`.
-   * Allocate once, write every frame, then draw with `putImageData`.
+   * Allocate once and write panel-order RGB565 words directly into data16.
+   * For packed assets use native565(word), and standard565(word) before channel arithmetic.
+   * Non-RGB565 displays convert the 16-bit image at presentation.
    */
   createImageData565(width: number, height: number): ImageData565
   /**
    * How many display buffers a frame can be rendered into in place; 0 where it
-   * cannot (no swap buffers, a panel that is not plain RGB565, the browser).
+   * cannot (no swap buffers, a non-RGB565 display, the browser).
    */
   panelBufferCount(): number
   /**

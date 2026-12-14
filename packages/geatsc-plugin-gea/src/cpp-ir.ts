@@ -1471,13 +1471,9 @@ export interface CanvasInteropOptions {
 }
 
 // `ctx.createImageData565(w, h)` / `ctx.putImageData(img, x, y)`: an app-owned
-// RGB565 pixel buffer (`img.data16`, plain RGB565 whatever the panel wants)
-// drawn with one blit. The buffer is registered with the image store once, so
-// `putImageData` is an ordinary `drawImage` of that slot. Where the target's
-// native pixel already IS plain RGB565 the store reads `data16`'s own memory
-// (no copy); otherwise (a byte-swapped panel, a 24/32-bit or grayscale
-// framebuffer) a native staging buffer owned by the store is filled from
-// `data16` on each put.
+// RGB565 buffer registered once in the display's word order. All RGB565
+// targets consume data16 directly. Only a different pixel format requires
+// conversion to store-owned staging. Panel acquisition remains independent.
 //
 // These helpers sit in `gea_ir`, which is emitted BEFORE gea_runtime.h, where
 // `gea::TypedArray` is only a name. So the record is a class template whose
@@ -1528,7 +1524,7 @@ const imageData565InteropSource: string[] = [
   "}",
   "",
   "inline constexpr bool imageData565ZeroCopy =",
-  "    std::is_same_v<gea::framework::graphics::pixel::native_t, std::uint16_t> && !GEA_EMBEDDED_PIXEL_PANEL_ENDIAN;",
+  "    std::is_same_v<gea::framework::graphics::pixel::native_t, std::uint16_t>;",
   "",
   "template <typename W, typename H>",
   "inline ImageData565T<std::conditional_t<true, void, W>> canvasCreateImageData565(gea::embedded::ui::CanvasRenderingContext2D &, const W &w, const H &h) {",
@@ -1562,7 +1558,7 @@ const imageData565InteropSource: string[] = [
   "}",
   "",
   "// `ctx.panelBufferCount()`: how many display buffers an app can render a whole",
-  "// frame into in place (0 where it cannot -- no swap buffers, a byte-swapped or",
+  "// frame into in place (0 where it cannot -- no swap buffers, a",
   "// non-RGB565 panel, a scroll region laid out as a ring).",
   "inline double canvasPanelBufferCount(gea::embedded::ui::CanvasRenderingContext2D &) {",
   "  if constexpr (!imageData565ZeroCopy) {",
@@ -1628,13 +1624,7 @@ const imageData565InteropSource: string[] = [
   "    const std::uint16_t *src = (*image.data16).data();",
   "    const std::size_t count = (*image.data16).size();",
   "    gea::framework::graphics::pixel::native_t *dst = image.staging;",
-  "    // `toNative` is a format conversion only; the panel byte-swap of a 16-bit",
-  "    // framebuffer is `fromRgb565`'s.",
-  "    if constexpr (std::is_same_v<gea::framework::graphics::pixel::native_t, std::uint16_t>) {",
-  "      for (std::size_t i = 0; i < count; ++i) dst[i] = gea::framework::graphics::pixel::fromRgb565(src[i]);",
-  "    } else {",
-  "      for (std::size_t i = 0; i < count; ++i) dst[i] = gea::framework::graphics::pixel::toNative(src[i]);",
-  "    }",
+  "    for (std::size_t i = 0; i < count; ++i) dst[i] = gea::framework::graphics::pixel::toNative(src[i]);",
   "  }",
   "  ctx.putImage(image.id, canvasInt(x), canvasInt(y));",
   "}",
@@ -1650,11 +1640,7 @@ const imageData565InteropSource: string[] = [
   "    const std::uint16_t *src = (*image.data16).data();",
   "    const std::size_t count = (*image.data16).size();",
   "    gea::framework::graphics::pixel::native_t *dst = image.staging;",
-  "    if constexpr (std::is_same_v<gea::framework::graphics::pixel::native_t, std::uint16_t>) {",
-  "      for (std::size_t i = 0; i < count; ++i) dst[i] = gea::framework::graphics::pixel::fromRgb565(src[i]);",
-  "    } else {",
-  "      for (std::size_t i = 0; i < count; ++i) dst[i] = gea::framework::graphics::pixel::toNative(src[i]);",
-  "    }",
+  "    for (std::size_t i = 0; i < count; ++i) dst[i] = gea::framework::graphics::pixel::toNative(src[i]);",
   "  }",
   "  ctx.putImage(image.id, canvasInt(x), canvasInt(y), canvasInt(w), canvasInt(h));",
   "}",
@@ -1695,11 +1681,7 @@ const imageData565InteropSource: string[] = [
   "    for (int row = ry; row < ry + rh; ++row) {",
   "      const std::size_t start = static_cast<std::size_t>(row) * static_cast<std::size_t>(width) + static_cast<std::size_t>(rx);",
   "      gea::framework::graphics::pixel::native_t *dst = image.staging + start;",
-  "      if constexpr (std::is_same_v<gea::framework::graphics::pixel::native_t, std::uint16_t>) {",
-  "        for (int i = 0; i < rw; ++i) dst[i] = gea::framework::graphics::pixel::fromRgb565(src[start + i]);",
-  "      } else {",
-  "        for (int i = 0; i < rw; ++i) dst[i] = gea::framework::graphics::pixel::toNative(src[start + i]);",
-  "      }",
+  "      for (int i = 0; i < rw; ++i) dst[i] = gea::framework::graphics::pixel::toNative(src[start + i]);",
   "    }",
   "    rows = image.staging;",
   "  }",

@@ -23,6 +23,18 @@ namespace pixel = gea::framework::graphics::pixel;
 using namespace gea::embedded::ui;
 using namespace gea::embedded::test;
 
+// A pair is two consecutive ImageData565 words, including when written
+// through a Uint32Array. Swapping the entire 32-bit value reverses them.
+static_assert(pixel::standard565(pixel::native565(0xf81f)) == 0xf81f);
+static_assert(pixel::standard565Pair(pixel::native565Pair(0x07e0f800u)) == 0x07e0f800);
+#if GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565 && GEA_EMBEDDED_PIXEL_PANEL_ENDIAN
+static_assert(pixel::native565(0x0843) == 0x4308);
+static_assert(static_cast<std::uint32_t>(pixel::native565Pair(0x07e0f800u)) == 0xe00700f8u);
+#else
+static_assert(pixel::native565(0x0843) == 0x0843);
+static_assert(pixel::native565Pair(0x07e0f800u) == 0x07e0f800);
+#endif
+
 void checkRect(int x, int y, int width, int height, pixel::native_t expected) {
   for (int row = y; row < y + height; ++row) {
     for (int column = x; column < x + width; ++column) {
