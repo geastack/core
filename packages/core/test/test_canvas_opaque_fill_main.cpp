@@ -164,6 +164,20 @@ int main() {
       for (int physical = 0; physical < 11; ++physical)
         for (int column = 0; column < stride; ++column)
           assert(at(physical, column) == base);
+      // Both axes start on the second half of a doubled sample. A screen
+      // strip must keep the original sampling phase, including odd widths.
+      const pixel::native_t tile[] = {color, base, color, base, color, base};
+      canvas.pushClip(2, 2, 4, 3);
+      canvas.drawImage(tile, nullptr, 3, 2, 1, 1, 6, 4, true);
+      canvas.popClip();
+      for (int y = 0; y < 11; ++y) {
+        for (int x = 0; x < stride; ++x) {
+          const auto expected = x >= 2 && x < 6 && y >= 2 && y < 5
+              ? tile[((y - 1) / 2) * 3 + (x - 1) / 2] : base;
+          assert(at(canvas.rowToPhysical(y), x) == expected);
+        }
+      }
+      canvas.clear(base);
       canvas.setGlobalAlpha(127);
       canvas.fillRect(0, 0, 19, 11, color);
       const auto blended = pixel::blendNative(color, base, 127);

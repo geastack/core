@@ -121,6 +121,7 @@ struct Command {
 	std::uint8_t alpha = 255;
 	// DrawImageScaled: the image mixed with `color` at tint/255 (0: none).
 	std::uint8_t tint = 0;
+	bool pixelDouble = false;
 	const gea::framework::graphics::pixel::native_t *pixels = nullptr;
 	const std::uint8_t *alphaPixels = nullptr;
 	int srcWidth = 0;
@@ -370,7 +371,7 @@ inline bool commandsEqual(const Command &a, const Command &b)
 	case Type::DrawImageRotated90CW:
 		return a.pixels == b.pixels && a.alphaPixels == b.alphaPixels &&
 		       a.srcWidth == b.srcWidth && a.srcHeight == b.srcHeight &&
-		       a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.tint == b.tint &&
+		       a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.tint == b.tint && a.pixelDouble == b.pixelDouble &&
 		       a.radius == b.radius && (a.tint == 0 || a.color == b.color) && imagePixelsStable(a);
 	case Type::DrawImageTiledX:
 		return a.pixels == b.pixels && a.alphaPixels == b.alphaPixels &&
@@ -570,6 +571,7 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 			out.alpha = command.drawImageScaled.alpha;
 			out.radius = command.drawImageScaled.radius;
 			out.tint = command.drawImageScaled.tint;
+			out.pixelDouble = command.drawImageScaled.pixelDouble;
 			out.color = command.drawImageScaled.tint ? command.drawImageScaled.tintColor : 0;
 			break;
 		case gea::platform::display::DisplayPresentCommandType::DrawImageRotated90CW:
@@ -876,7 +878,7 @@ inline void rasterCommandRows(gea::framework::graphics::Canvas &canvas,
 			                 command.x - ox, command.y - oy);
 		else
 			canvas.drawImage(command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight,
-			                 command.x - ox, command.y - oy, command.w, command.h);
+			                 command.x - ox, command.y - oy, command.w, command.h, command.pixelDouble);
 		canvas.setImageTint(0, 0);
 		break;
 	case Type::DrawImageRotated90CW:

@@ -174,6 +174,7 @@ struct DisplayPresentCommand {
 			gea::framework::graphics::pixel::native_t tintColor;
 			uint8_t tint;
 			uint8_t imageSlotPlusOne; // zero for raw pixel sources
+			bool pixelDouble;
 		} drawImageScaled;
 		struct {
 			const gea::framework::graphics::pixel::native_t *pixels;

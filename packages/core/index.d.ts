@@ -1863,7 +1863,8 @@ export interface CanvasRenderingContext2D {
   putImageData(image: ImageData565, dx: number, dy: number): void
   /**
    * Draw a whole `ImageData565` scaled into the (dx, dy, width, height) box,
-   * opaque like `putImageData`. On a board with a pixel-processing accelerator
+   * opaque like `putImageData`. At full opacity an exact 2× draw repeats each pixel
+   * in a 2×2 block. On a board with a pixel-processing accelerator
    * (the ESP32-P4 / S31 PPA) the scale is done in hardware, so an app can
    * render at a low resolution and present it full size for free.
    *

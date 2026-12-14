@@ -268,7 +268,7 @@ public:
 	void blitPacked(const std::uint8_t *src, int src_w, int src_h, int dx, int dy);
 #endif
 	void drawImage(const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h,
-	               int dx, int dy, int dst_w, int dst_h);
+	               int dx, int dy, int dst_w, int dst_h, bool pixelDouble = false);
 	void drawImageRotated90CW(const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h,
 	                          int dx, int dy, int dst_w, int dst_h);
 	void drawImageRounded(const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h,
