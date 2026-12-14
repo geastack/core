@@ -2212,6 +2212,29 @@ void Canvas::fillRect(int x, int y, int w, int h, pixel::native_t color)
 	}
 }
 
+void Canvas::tintRect(int dx, int dy, int dst_w, int dst_h)
+{
+	if (!pixels_ || imageTint_ == 0) return;
+	const ClipRect *clip = &clipStack_[clipDepth_];
+	const int x0 = std::max(std::max(dx, 0), clip->x0);
+	const int y0 = std::max(std::max(dy, 0), clip->y0);
+	const int x1 = std::min(std::min(dx + dst_w - 1, width_ - 1), clip->x1);
+	const int y1 = std::min(std::min(dy + dst_h - 1, height_ - 1), clip->y1);
+	if (x0 > x1 || y0 > y1) return;
+	const pixel::native_t c = imageTintColor_;
+	const std::uint8_t a = imageTint_;
+	for (int row = y0; row <= y1; row++) {
+#if GEA_PIXEL_STORAGE_PACKED
+		std::uint8_t *dstRow = packedRow(rowToPhysical(row));
+		for (int col = x0; col <= x1; col++) pixel::packed::blendPixel(dstRow, col, c, a);
+#else
+		pixel::native_t *dst = &pixels_[rowToPhysical(row) * stride_ + x0];
+		for (int col = x0; col <= x1; col++, dst++) *dst = pixel::blendNative(c, *dst, a);
+#endif
+	}
+	markDirty(x0, y0, x1, y1);
+}
+
 bool Canvas::hwScaledBlit(const pixel::native_t *src, int src_w, int src_h, int dx, int dy, int dst_w, int dst_h)
 {
 #if GEA_CANVAS_HW
@@ -2245,7 +2268,8 @@ bool Canvas::hwScaledBlit(const pixel::native_t *src, int src_w, int src_h, int 
 	// scaled whose changed region is redrawn): the scaler's output follows the
 	// job's size and start, so only the whole-image job gives a part exactly
 	// the pixels it has in the whole image. Only the part is copied.
-	if (!canvas_hw::scale(picture, x0, rowToPhysical(y0), src, src_w, src_h, dst_w, dst_h, x0 - dx, y0 - dy, x1 - x0 + 1, y1 - y0 + 1))
+	if (!canvas_hw::scale(picture, x0, rowToPhysical(y0), src, src_w, src_h, dst_w, dst_h, x0 - dx, y0 - dy, x1 - x0 + 1, y1 - y0 + 1,
+	                      imageTintColor_, imageTint_))
 		return refused("ratio out of reach or the PPA failed");
 	if (!toldDone) {
 		toldDone = true;
@@ -5104,6 +5128,22 @@ void Canvas::drawImage(
 {
 	if (!pixels_ || !src) return;
 	if (dst_w <= 0 || dst_h <= 0 || src_w <= 0 || src_h <= 0) return;
+
+	// An image tint (setImageTint): the PPA mixes it into the source before it
+	// scales it; anywhere else the image is drawn and its box then mixed with
+	// the tint here. Either way a draw of a part gives the pixels the whole
+	// draw gives there.
+	if (imageTint_ && !alpha) {
+#if GEA_CANVAS_HW
+		if (globalAlpha_ == 255 && hwScaledBlit(src, src_w, src_h, dx, dy, dst_w, dst_h)) return;
+#endif
+		const std::uint8_t tint = imageTint_;
+		imageTint_ = 0;
+		drawImage(src, alpha, src_w, src_h, dx, dy, dst_w, dst_h);
+		imageTint_ = tint;
+		tintRect(dx, dy, dst_w, dst_h);
+		return;
+	}
 
 	// 1:1 scale: route to the unscaled blit and its opaque row-level memcpy
 	// fast path. Callers (e.g. a map at an integer zoom) often pass dst == src

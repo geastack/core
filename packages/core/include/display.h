@@ -168,6 +168,11 @@ struct DisplayPresentCommand {
 			// gets a round mask without carrying an alpha plane: the blit skips
 			// the outside-the-shape pixels instead of blending them.
 			int radius;
+			// An opaque image mixed with tintColor at tint/255 before it is
+			// scaled (0: none): canvas drawImageData at a globalAlpha below 1,
+			// the image over a backdrop of the fillStyle colour.
+			gea::framework::graphics::pixel::native_t tintColor;
+			uint8_t tint;
 		} drawImageScaled;
 		struct {
 			const gea::framework::graphics::pixel::native_t *pixels;

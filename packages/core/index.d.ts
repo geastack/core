@@ -1858,6 +1858,11 @@ export interface CanvasRenderingContext2D {
    * opaque like `putImageData`. On a board with a pixel-processing accelerator
    * (the ESP32-P4 / S31 PPA) the scale is done in hardware, so an app can
    * render at a low resolution and present it full size for free.
+   *
+   * A `globalAlpha` below 1 shows the image at that alpha over a backdrop of
+   * the `fillStyle` colour, as a fade to that colour does. The colour is mixed
+   * into the image before it is scaled (on the accelerator too), so drawing it
+   * again under a clip gives exactly the pixels the whole draw gave there.
    */
   drawImageData(image: ImageData565, dx: number, dy: number, width: number, height: number): void
   /** Draw only the dirty rectangle of an `ImageData565`, at (dx + dirtyX, dy + dirtyY). */

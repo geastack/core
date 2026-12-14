@@ -74,11 +74,13 @@ namespace gea::framework::graphics::canvas_hw {
 // 17714/11677; scale 144->100 425/1188, 192->300 4582/3842, 192->470
 // 11389/13039. A job pays ~220us of setup, cache maintenance and a context
 // switch before its first pixel, and the caller waits for it: below ~40k pixels
-// the CPU is as fast or faster. Scaling down is the CPU's (it samples; the PPA
-// filters every source pixel through two or three passes), and so is a very
-// large magnification, whose passes outgrow the saving. What decides that is
-// the ratio, not the size: up to 2x on each axis the hardware wins at any size
-// (a 320x200 frame shown at 480x362 is one pass), past it the CPU does.
+// the CPU is as fast or faster. A very large magnification is the CPU's too,
+// its passes outgrowing the saving. What decides that is the ratio, not the
+// size: up to 2x on each axis the hardware wins at any size (a 320x200 frame
+// shown at 480x362 is one pass), past it the CPU does. Scaling down a small
+// image is the CPU's (it samples; the PPA filters every source pixel), but a
+// large one -- a 640x480 frame shown at 480x360, one exact pass at 12/16 --
+// took 42.5 ms a frame on the CPU, sampled and tinted, and 34 ms on the PPA.
 constexpr int kMinPixels = 40000;
 constexpr int kMaxMagnification = 2;
 constexpr bool kSwap = GEA_EMBEDDED_PIXEL_PANEL_ENDIAN != 0;
@@ -109,8 +111,8 @@ struct CoreState {
 	// Two scratch pictures (scale's first and second pass), and the A8 plane a
 	// colour blend reads as its foreground (its values are replaced by the fixed
 	// alpha, but the engine still streams it).
-	pixel::native_t *scratch[2] = {nullptr, nullptr};
-	std::size_t scratchBytes[2] = {0, 0};
+	pixel::native_t *scratch[3] = {nullptr, nullptr, nullptr};
+	std::size_t scratchBytes[3] = {0, 0, 0};
 	std::uint8_t *plane = nullptr;
 	std::size_t planeBytes = 0;
 };
@@ -543,7 +545,8 @@ struct Resampled {
 	int width = 0, height = 0, cropX = 0, cropY = 0;
 };
 
-inline Resampled scaled(const pixel::native_t *src, int srcW, int srcH, int dstW, int dstH)
+inline Resampled scaled(const pixel::native_t *src, int srcW, int srcH, int dstW, int dstH, pixel::native_t tintColor = 0,
+                        std::uint8_t tint = 0)
 {
 	const AxisPlan ax = planAxis(srcW, dstW);
 	const AxisPlan ay = planAxis(srcH, dstH);
@@ -551,9 +554,25 @@ inline Resampled scaled(const pixel::native_t *src, int srcW, int srcH, int dstW
 		stats().rejected++;
 		return {};
 	}
+	bool swapIn = kSwap;
+	if (tint) {
+		// The tint colour blended over the whole source first, into
+		// little-endian scratch: a blend pass over the source's pixels, which
+		// are fewer than the scaled image's.
+		std::size_t bytes0 = 0;
+		const std::size_t count = static_cast<std::size_t>(srcW) * srcH;
+		pixel::native_t *t = detail::scratch(2, count, &bytes0);
+		std::uint8_t *a8 = detail::plane(count);
+		if (!t || !a8 ||
+		    !detail::blend(src, srcW, srcH, 0, 0, kSwap, a8, true, srcW, srcH, 0, 0, false,
+		                   detail::rgb888Of(detail::trueFields(tintColor)), tint, t, bytes0, srcW, srcH, 0, 0, srcW, srcH))
+			return {};
+		src = t;
+		swapIn = false;
+	}
 	std::size_t bytes1 = 0;
 	pixel::native_t *s1 = detail::scratch(0, static_cast<std::size_t>(ax.out1) * ay.out1, &bytes1);
-	if (!s1 || !detail::srm(src, srcW, srcH, 0, 0, srcW, srcH, kSwap, s1, bytes1, ax.out1, ay.out1, 0, 0, ax.k1, ay.k1, false))
+	if (!s1 || !detail::srm(src, srcW, srcH, 0, 0, srcW, srcH, swapIn, s1, bytes1, ax.out1, ay.out1, 0, 0, ax.k1, ay.k1, false))
 		return {};
 	if (ax.twoPass() || ay.twoPass()) {
 		std::size_t bytes2 = 0;
@@ -568,11 +587,16 @@ inline Resampled scaled(const pixel::native_t *src, int srcW, int srcH, int dstW
 // The visible part [vx, vx + w) x [vy, vy + h) of the resampled image placed at
 // (x, row0) of the picture.
 inline bool scale(const Picture &p, int x, int row0, const pixel::native_t *src, int srcW, int srcH, int dstW, int dstH, int vx, int vy,
-                  int w, int h)
+                  int w, int h, pixel::native_t tintColor = 0, std::uint8_t tint = 0)
 {
-	if (dstW <= srcW || dstH <= srcH || dstW > srcW * kMaxMagnification || dstH > srcH * kMaxMagnification) return false;
+	// Up to kMaxMagnification either way on each axis. (A large picture shown
+	// smaller -- a 640x480 frame at 480x360 -- is one exact pass at 12/16, which
+	// beats the CPU's sampling once it is tinted or this big.)
+	if ((dstW == srcW && dstH == srcH) || dstW > srcW * kMaxMagnification || dstH > srcH * kMaxMagnification ||
+	    dstW * kMaxMagnification < srcW || dstH * kMaxMagnification < srcH)
+		return false;
 	const std::int64_t t0 = esp_timer_get_time();
-	const Resampled img = scaled(src, srcW, srcH, dstW, dstH);
+	const Resampled img = scaled(src, srcW, srcH, dstW, dstH, tintColor, tint);
 	if (!img.pixels) return false;
 	const int ix = vx + img.cropX, iy = vy + img.cropY;
 	const bool ok = detail::finish(img.pixels, img.width, img.height, ix, iy + 1, p, x, row0 + 1, w, h - 2, kSwap);
