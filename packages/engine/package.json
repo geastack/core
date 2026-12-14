@@ -1,6 +1,6 @@
 {
   "name": "@geastack/engine",
-  "version": "0.1.62",
+  "version": "0.1.63",
   "description": "GeaStack rendering engine, intrinsic JSX primitives, and native engine backends.",
   "license": "Apache-2.0",
   "repository": {
@@ -61,6 +61,6 @@
   },
   "sideEffects": false,
   "dependencies": {
-    "@geastack/core": "^0.1.93"
+    "@geastack/core": "^0.1.95"
   }
 }
