@@ -106,6 +106,10 @@ public:
 	static void flushPlayback();
 	// Continuous mono source at deviceSampleRate; zero means the platform could not attach it.
 	static std::uint64_t playPcmStream(std::function<std::size_t(std::int16_t*, std::size_t)> pull);
+	// The same with `channels` 1 or 2: a stereo source fills interleaved
+	// left/right frames (pull(out, frames) -> frames). A platform without a
+	// stereo output plays it folded to mono.
+	static std::uint64_t playPcmStream(std::function<std::size_t(std::int16_t*, std::size_t)> pull, int channels);
 	static void stopPcmStream(std::uint64_t stream);
 	static bool pcmStreamSettled(std::uint64_t stream);
 	// Maximum mixer and device buffering delays, in seconds.

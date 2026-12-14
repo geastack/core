@@ -18,6 +18,7 @@ const auto mainThread = std::this_thread::get_id();
 }
 namespace gea::platform::audio {
 std::uint64_t AudioSystem::playPcmStream(std::function<std::size_t(std::int16_t*, std::size_t)> pull) { return mixer.add(std::move(pull)); }
+std::uint64_t AudioSystem::playPcmStream(std::function<std::size_t(std::int16_t*, std::size_t)> pull, int channels) { return mixer.add(std::move(pull), channels); }
 void AudioSystem::stopPcmStream(std::uint64_t id) { mixer.remove(id); }
 bool AudioSystem::pcmStreamSettled(std::uint64_t id) { return mixer.settled(id); }
 void AudioSystem::flushPlayback() { ++flushes; }
@@ -75,6 +76,16 @@ struct Processor final : AudioWorkletProcessor {
     for (auto& sample : outputs[0][0]) sample = 0.25f;
     ++processCalls;
     if (fail) throw std::runtime_error("planned processor failure");
+    return true;
+  }
+};
+
+// A stereo output: its two channels reach the two sides of the device mix.
+struct StereoProcessor final : AudioWorkletProcessor {
+  bool process(const AudioWorkletBus& inputs, AudioWorkletBus& outputs, const AudioWorkletParameters&) override {
+    assert(inputs.empty() && outputs.size() == 1 && outputs[0].size() == 2);
+    for (auto& sample : outputs[0][0]) sample = 0.25f;
+    for (auto& sample : outputs[0][1]) sample = -0.25f;
     return true;
   }
 };
@@ -229,6 +240,27 @@ int main() {
   other.close(); assert(destroyed == 2);
   track.stop(); media::destroy_stream(stream.nativeHandle);
   assert(isolated);
+
+  audio_worklet::registerModule("/stereo.js", [] {
+    audio_worklet::registerProcessor("stereo", [] { return std::make_shared<StereoProcessor>(); });
+  });
+  AudioContext stereoContext(24000.0);
+  stereoContext.audioWorklet.addModule("/stereo.js");
+  AudioWorkletNodeOptions stereoOptions;
+  stereoOptions.numberOfInputs = 0;
+  stereoOptions.outputChannelCount = 2;
+  AudioWorkletNode stereoNode(stereoContext, "stereo", stereoOptions);
+  stereoNode.connect(stereoContext.destination);
+  pcm.fill(0);
+  until("stereo output", [&] { return mixer.mix(pcm.data(), 512) > 0; });
+  assert(pcm[0] == 8192 && pcm[1] == -8192);
+  mixer.didWrite(true);
+  invalid = false;
+  stereoOptions.outputChannelCount = 3;
+  try { AudioWorkletNode three(stereoContext, "stereo", stereoOptions); } catch (const std::invalid_argument&) { invalid = true; }
+  assert(invalid);
+  stereoContext.close();
+  assert(!mixer.active());
   testAudioWorkletTypedBridge();
-  std::puts("audio worklet native task, typed bridge, PCM, direct ports and lifecycle: PASS");
+  std::puts("audio worklet native task, typed bridge, PCM, stereo output, direct ports and lifecycle: PASS");
 }

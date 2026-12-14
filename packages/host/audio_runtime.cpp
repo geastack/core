@@ -189,7 +189,7 @@ public:
     audio::OutputDriver::close();
   }
 
-  std::uint64_t playPcmStream(audio::PcmStreamMixer::Pull pull) {
+  std::uint64_t playPcmStream(audio::PcmStreamMixer::Pull pull, int channels = 1) {
 #if GEA_EMBEDDED_AUDIO_DISABLED
     return 0;
 #else
@@ -197,7 +197,7 @@ public:
     // Half-duplex capture can close the speaker between replies. Revalidate
     // its hardware state when the first playback source attaches again.
     if (!streams_.active()) driverOpen_.store(false, std::memory_order_release);
-    auto handle = streams_.add(std::move(pull));
+    auto handle = streams_.add(std::move(pull), channels);
     // Wake a task waiting for a tone without manufacturing an audible note.
     Tone wake;
     wake.wakeOnly = true;
@@ -1115,6 +1115,9 @@ void audio::AudioSystem::flushPlayback() {
 
 std::uint64_t audio::AudioSystem::playPcmStream(audio::PcmStreamMixer::Pull pull) {
   return AudioEngine::instance().playPcmStream(std::move(pull));
+}
+std::uint64_t audio::AudioSystem::playPcmStream(audio::PcmStreamMixer::Pull pull, int channels) {
+  return AudioEngine::instance().playPcmStream(std::move(pull), channels);
 }
 void audio::AudioSystem::stopPcmStream(std::uint64_t stream) {
   AudioEngine::instance().stopPcmStream(stream);

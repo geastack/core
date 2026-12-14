@@ -60,8 +60,9 @@ gea::host::AudioWorkletNodeOptions workletOptions(const Options& options) {
       hostworker::present(options.outputChannelCount, [&](const auto& counts) {
         const auto& values = [&]() -> const auto& { if constexpr (requires { counts->size(); }) return *counts; else return counts; }();
         if (values.size() != result.numberOfOutputs || values.size() > 1 ||
-            (values.size() == 1 && values.at(0) != 1))
-          throw std::invalid_argument("Embedded AudioWorklet output channel counts must match zero or one mono output");
+            (values.size() == 1 && values.at(0) != 1 && values.at(0) != 2))
+          throw std::invalid_argument("Embedded AudioWorklet output channel counts must match zero or one mono or stereo output");
+        if (values.size() == 1) result.outputChannelCount = static_cast<unsigned>(values.at(0));
       });
     }
   }
