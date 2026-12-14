@@ -177,9 +177,24 @@ public:
     }
   }
 
+  // A file played at the mixer rate already configured the codec. Transfer
+  // it to the worker before leaving exclusive mode, including at startup.
+  void finishFileOutput(int rate) {
+    if (rate == kSampleRate && audio::OutputSession::active() && ensureTask()) {
+      driverOpen_.store(true, std::memory_order_release);
+      return;
+    }
+    audio::OutputDriver::close();
+  }
+
   void endExclusivePlayback() {
     clearTones();
     exclusivePlayback_.store(false, std::memory_order_release);
+    if (toneQueue_ && driverOpen_.load(std::memory_order_acquire)) {
+      Tone wake;
+      wake.wakeOnly = true;
+      xQueueSend(toneQueue_, &wake, 0);
+    }
   }
 
   void stopPlayback() {
@@ -187,6 +202,20 @@ public:
     clearTones();
     driverOpen_.store(false, std::memory_order_release);
     audio::OutputDriver::close();
+  }
+
+  std::uint64_t playPcmClip(const std::int16_t* samples, std::size_t count, int rate, int channels) {
+#if GEA_EMBEDDED_AUDIO_DISABLED
+    return 0;
+#else
+    if (!ensureTask()) return 0;
+    const auto handle = streams_.addClip(samples, count, channels, rate, kSampleRate);
+    if (!handle) return 0;
+    Tone wake;
+    wake.wakeOnly = true;
+    xQueueSend(toneQueue_, &wake, 0);
+    return handle;
+#endif
   }
 
   std::uint64_t playPcmStream(audio::PcmStreamMixer::Pull pull, int channels = 1) {
@@ -455,14 +484,16 @@ private:
           addActiveTone(tone);
           idleChunks = 0;
         } else {
-          idleChunks++;
-          if (idleChunks >= kCloseGraceChunks) {
+          if (idleChunks < kCloseGraceChunks) ++idleChunks;
+          if (idleChunks >= kCloseGraceChunks && !audio::OutputSession::active()) {
             audio::OutputDriver::close();
             driverOpen_.store(false, std::memory_order_release);
             idleChunks = 0;
           } else {
             std::memset(pcm, 0, sizeof(pcm));
-            audio::OutputDriver::write(pcm, kChunkSamples * kChannels, kWriteTimeoutMs);
+            // Half-duplex capture may have reclaimed the output while idle.
+            if (!audio::OutputDriver::write(pcm, kChunkSamples * kChannels, kWriteTimeoutMs))
+              driverOpen_.store(false, std::memory_order_release);
           }
           continue;
         }
@@ -688,44 +719,12 @@ struct ExclusivePlaybackScope {
 };
 
 struct OutputCloseScope {
-  bool active = false;
+  int rate;
   ~OutputCloseScope()
   {
-    if (active) audio::OutputDriver::close();
+    AudioEngine::instance().finishFileOutput(rate);
   }
 };
-
-bool playPcmSync(const std::int16_t *samples, std::size_t sampleCount, int sampleRate, int channels)
-{
-  if (!samples || sampleCount == 0) return false;
-  if (sampleRate <= 0) sampleRate = kSampleRate;
-  if (channels <= 0) channels = 1;
-  ExclusivePlaybackScope playbackScope;
-
-  if (!audio::OutputDriver::open(sampleRate, 2, 16)) return false;
-  OutputCloseScope closeOutput{true};
-
-  std::vector<std::int16_t> stereo(kPlaybackChunkFrames * 2);
-  std::size_t frame = 0;
-  const std::size_t frameCount = sampleCount / static_cast<std::size_t>(channels);
-  while (frame < frameCount) {
-    const std::size_t frames = std::min<std::size_t>(kPlaybackChunkFrames, frameCount - frame);
-    if (channels == 2) {
-      const std::size_t src = frame * 2;
-      std::copy_n(samples + src, frames * 2, stereo.data());
-      if (!audio::OutputDriver::write(stereo.data(), frames * 2, kPlaybackWriteTimeoutMs)) return false;
-    } else {
-      for (std::size_t i = 0; i < frames; ++i) {
-        const std::size_t src = (frame + i) * static_cast<std::size_t>(channels);
-        stereo[i * 2] = samples[src];
-        stereo[i * 2 + 1] = channels == 1 ? samples[src] : samples[src + 1];
-      }
-      if (!audio::OutputDriver::write(stereo.data(), frames * 2, kPlaybackWriteTimeoutMs)) return false;
-    }
-    frame += frames;
-  }
-  return true;
-}
 
 // The last file started through AudioSystem::playFile/playFileFrom. Playback
 // here is synchronous (the call returns once the file has been written out),
@@ -802,7 +801,7 @@ bool playEmbeddedWav(const unsigned char* bytes, std::size_t length, double star
   if (!audio::OutputDriver::open(static_cast<int>(rate), 2, 16)) {
 	  return false;
   }
-  OutputCloseScope closeOutput{true};
+  OutputCloseScope closeOutput{static_cast<int>(rate)};
   std::vector<std::int16_t> stereo(kPlaybackChunkFrames * 2);
   const auto frameCount = pcmBytes / (channels * 2);
   const auto skip = startSeconds > 0 ? static_cast<std::size_t>(std::llround(startSeconds * rate)) : std::size_t{0};
@@ -927,7 +926,7 @@ bool streamPcm16File(const std::string &path, double startSeconds = 0) {
 		ExclusivePlaybackScope playbackScope;
 		if (!audio::OutputDriver::open(outSampleRate, 2, 16))
 			break;
-		OutputCloseScope closeOutput{true};
+		OutputCloseScope closeOutput{outSampleRate};
 
 		const std::size_t ch = static_cast<std::size_t>(channels);
 		std::size_t framesLeft = totalFrames - skip;
@@ -1102,7 +1101,7 @@ double audio::AudioSystem::playbackDuration(const std::string &path) {
 bool audio::AudioSystem::playbackFinished() { return filePlayback.finished; }
 
 bool audio::AudioSystem::playPcm(const std::int16_t *samples, std::size_t sampleCount, int sampleRate, int channels) {
-  return playPcmSync(samples, sampleCount, sampleRate, channels);
+  return playPcmClip(samples, sampleCount, sampleRate > 0 ? sampleRate : kSampleRate, channels > 0 ? channels : 1) != 0;
 }
 
 void audio::AudioSystem::stopPlayback() {
@@ -1111,6 +1110,10 @@ void audio::AudioSystem::stopPlayback() {
 }
 void audio::AudioSystem::flushPlayback() {
   AudioEngine::instance().flushPlayback();
+}
+
+std::uint64_t audio::AudioSystem::playPcmClip(const std::int16_t* samples, std::size_t count, int rate, int channels) {
+  return AudioEngine::instance().playPcmClip(samples, count, rate, channels);
 }
 
 std::uint64_t audio::AudioSystem::playPcmStream(audio::PcmStreamMixer::Pull pull) {

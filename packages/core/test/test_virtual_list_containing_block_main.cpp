@@ -4,6 +4,8 @@
 // the positioned card around the list instead, a transcript's rows were drawn
 // from the card's corner by the passes that resolve containing blocks.
 #include "ui/document.h"
+#include "ui/internal.h"
+#include "native_test_harness.h"
 #include "ui/node_model.h"
 #include "ui/style.h"
 #include "ui/tree_internal.h"
@@ -11,6 +13,7 @@
 #include <cstdio>
 #include <initializer_list>
 #include <utility>
+#include <vector>
 namespace gea::framework::app::generated { void drainMicrotasks() {} }
 namespace gea::framework::graphics::generated { void ensureLinked() {} }
 using namespace gea::embedded::ui;
@@ -39,6 +42,69 @@ int main()
 	assert(l.x == 36 && l.y == 70 && l.width == 328);
 	assert(a.x == l.x && a.y == l.y && a.width == l.width);
 	assert(b.x == l.x && b.y == l.y + 21);
+	using namespace gea::embedded::test;
+	setNativeDisplaySize(400, 300);
+	list.style().setProperty("position", "relative");
+	list.style().setProperty("background", "#414141");
+	list.setAttribute("content-height", "600");
+	second.style().setProperty("background", "#ffffff");
+	second.style().setProperty("top", "132px");
+	auto label = Document::instance().createText("00000");
+	label.style().setProperty("position", "absolute");
+	label.style().setProperty("top", "6px");
+	label.style().setProperty("left", "6px");
+	label.style().setProperty("width", "100px");
+	label.style().setProperty("height", "20px");
+	label.style().setProperty("white-space", "nowrap");
+	root.appendChild(label);
+	tree.refresh(root.id(), 400, 300);
+	const auto background = displayPixelAt(l.x + 5, l.y + 60);
+	tree.setScrollTop(list.id(), 8);
+	tree.refresh(root.id(), 400, 300);
+	const auto serial = DisplayList::instance().recordSerial();
+	auto labelPixels = [] {
+		std::vector<gea::framework::graphics::pixel::native_t> result;
+		for (int y = 0; y < 30; ++y)
+			for (int x = 0; x < 110; ++x) result.push_back(displayPixelAt(x, y));
+		return result;
+	};
+	const auto before = labelPixels();
+	label.setText("00001");
+	tree.setScrollTop(list.id(), 32);
+	tree.refresh(root.id(), 400, 300);
+	assert(DisplayList::instance().recordSerial() == serial);
+	assert(displayPixelAt(l.x + 5, l.y + 110) != background);
+	const auto pixels = labelPixels();
+	assert(pixels != before);
+	tree.setScrollTop(list.id(), 33);
+	tree.refresh(root.id(), 400, 300);
+	assert(DisplayList::instance().recordSerial() == serial);
+	// Rebinding a slot must invalidate coverage before another translation.
+	second.style().setProperty("top", "184px");
+	tree.setScrollTop(list.id(), 48);
+	tree.refresh(root.id(), 400, 300);
+	assert(displayPixelAt(l.x + 5, l.y + 100) == background);
+	assert(labelPixels() == pixels);
+	tree.setScrollTop(list.id(), 80);
+	tree.refresh(root.id(), 400, 300);
+	assert(displayPixelAt(l.x + 5, l.y + 110) != background);
+	tree.clear();
+	// Blitting a transparent list must not drag its parent's curved corners
+	// into the middle of the viewport.
+	auto panel = el("div", -1, {{"width","400px"},{"height","300px"},{"background","#555555"},{"border-radius","60px"}});
+	auto rows = el("virtual-list", panel.id(), {{"position","absolute"},{"top","100px"},{"left","0px"},
+	                                           {"width","400px"},{"height","200px"},{"overflow-y","scroll"}});
+	rows.setAttribute("content-height","900");
+	tree.mount(panel.id(), 400, 300);
+	tree.refresh(panel.id(), 400, 300);
+	const auto center = displayPixelAt(200, 200);
+	assert(center != displayPixelAt(1, 298));
+	tree.setScrollTop(rows.id(), 80);
+	tree.refresh(panel.id(), 400, 300);
+	for (int x : {1, 398}) {
+		assert(displayPixelAt(x, 218) == center);
+		assert(displayPixelAt(x, 298) != center);
+	}
 	tree.clear();
 	return 0;
 }

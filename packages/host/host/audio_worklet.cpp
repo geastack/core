@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "host/audio.h"
+#include "audio_stream.h"
 #include "host/pcm_stream.h"
 #include <algorithm>
 #include <array>
@@ -87,6 +88,7 @@ struct ContextState : std::enable_shared_from_this<ContextState> {
     if (realm) realm->stop();
   }
   const int rate;
+  gea::platform::audio::OutputSession session;
   std::mutex startMutex;
   std::mutex readyMutex;
   std::condition_variable readySignal;
@@ -514,22 +516,24 @@ std::string contextState(const std::shared_ptr<ContextState>& context) {
 }
 void resume(const std::shared_ptr<ContextState>& context) {
   if (!context || context->closed) throw std::runtime_error("AudioContext is closed");
-  context->invoke([context] { context->running = true; });
+  context->invoke([context] { context->session.setRunning(true); context->running = true; });
 }
 void suspend(const std::shared_ptr<ContextState>& context) {
   if (!context || context->closed) throw std::runtime_error("AudioContext is closed");
   context->invoke([context] {
     context->running = false;
+    context->session.setRunning(false);
     context->clearOutput();
     for (const auto& node : context->nodes) if (node->reader) node->reader->discardBuffered();
   });
 }
 void close(const std::shared_ptr<ContextState>& context) {
   if (!context || context->closed) return;
-  if (!context->realm) { context->closed = true; return; }
+  if (!context->realm) { context->closed = true; context->session.setRunning(false); return; }
   context->invoke([context] {
     context->closed = true;
     context->running = false;
+    context->session.setRunning(false);
     context->stopNodes();
     context->clearOutput();
     if (context->output) gea::platform::audio::AudioSystem::stopPcmStream(context->output);

@@ -29,6 +29,11 @@
 // Platforms without the streaming output engine reject attachment. The ESP
 // audio runtime supplies the strong definitions through its existing task.
 namespace gea::platform::audio {
+// Backends with their own asynchronous one-shot player keep using it.
+// A failed mixer submission must never retry through a blocking device path.
+__attribute__((weak)) std::uint64_t AudioSystem::playPcmClip(const std::int16_t* data, std::size_t count, int rate, int channels) {
+  return playPcm(data, count, rate, channels) ? UINT64_MAX : 0;
+}
 __attribute__((weak)) std::uint64_t AudioSystem::playPcmStream(std::function<std::size_t(std::int16_t*, std::size_t)>) { return 0; }
 // A platform with only the mono stream plays a stereo source folded to mono.
 __attribute__((weak)) std::uint64_t AudioSystem::playPcmStream(std::function<std::size_t(std::int16_t*, std::size_t)> pull, int channels) {
@@ -276,13 +281,17 @@ void AudioBufferSourceNode::start(double when) const {
   const auto &samples = buffer.pcmSamples();
   if (samples.empty())
     return;
-  gea::platform::audio::AudioSystem::playPcm(
+  clip_ = gea::platform::audio::AudioSystem::playPcmClip(
       samples.data(), samples.size(), buffer.sampleRate, buffer.channels);
 }
 
 void AudioBufferSourceNode::stop(double when) const {
   (void)when;
-  gea::platform::audio::AudioSystem::stopPlayback();
+  if (clip_ == UINT64_MAX)
+    gea::platform::audio::AudioSystem::stopPlayback();
+  else if (clip_)
+    gea::platform::audio::AudioSystem::stopPcmStream(clip_);
+  clip_ = 0;
 }
 
 OscillatorNode AudioContext::createOscillator() const {

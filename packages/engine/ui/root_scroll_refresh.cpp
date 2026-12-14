@@ -14,6 +14,10 @@
 #include <cstring>
 #include <vector>
 
+#ifndef GEA_EMBEDDED_TEXT_DIRTY_GUARD_PX
+#define GEA_EMBEDDED_TEXT_DIRTY_GUARD_PX 2
+#endif
+
 // When the platform's Display::scrollRect needs no framebuffer flush of the
 // scrolled region itself (e.g. rp2350 driving the panel's hardware vertical
 // scroll register), the final flush only needs the replayed damage rects —
@@ -397,6 +401,38 @@ static bool scrollerHasBoxFrame(const Node &n)
 	return false;
 }
 
+// A transparent viewport also contains pixels from its ancestors. A row
+// copy must not move the corners of a stationary rounded background.
+static bool scrollExposesCorners(const TreeState &state, const Node &n)
+{
+	const auto opaque = [](const Node &box) {
+		const auto &s = box.computedStyle();
+		return s.has_bg && s.bg_alpha == 255 && s.opacity == 255;
+	};
+	if (opaque(n)) return false;
+	const auto &v = n.layout;
+	for (int id = n.parent; id >= 0; id = state.nodes[id].parent) {
+		const Node &box = state.nodes[id];
+		const auto &s = box.computedStyle();
+		if (!s.has_bg && !hasAnyBorder(s)) continue;
+		const auto &b = box.layout;
+		const int left = v.x - b.x, right = b.width - v.width - left;
+		const int top = v.y - b.y, bottom = b.height - v.height - top;
+		for (int i = 0; i < 4; ++i) {
+			const int corner = GEA_CSS_RADIUS_INDEX(i);
+			int radius = s.border_radius[corner];
+#if GEA_CSS_PERCENT_RADIUS
+			if (s.border_radius_percent[corner] != kUnset)
+				radius = (std::max(b.width, b.height) * s.border_radius_percent[corner] + 999) / 1000;
+#endif
+			if (radius > 0 && (i == 0 || i == 3 ? left : right) < radius &&
+			    (i < 2 ? top : bottom) < radius) return true;
+		}
+		if (opaque(box) && left >= 0 && right >= 0 && top >= 0 && bottom >= 0) break;
+	}
+	return false;
+}
+
 namespace {
 // The nodes a scroll fast-path frame found dirty, in id order: pass 2 of
 // refreshNode classifies only these, and the frame's snapshot captures only
@@ -642,8 +678,17 @@ int RootScrollOnlyRefresh::refreshNode(int root,
 		if (*extraDirtyCount >= kMaxExtraDirtyNodes) return -1;
 		DirtyNode dirty{};
 		dirty.id = i;
-		if (dirtyBounds(*n, width, height, &dirty))
+		if (dirtyBounds(*n, width, height, &dirty)) {
+			// A fixed label outside the moving content has the same changed
+			// glyph bounds as in ordinary dirty replay. Keep the full line height.
+			if (n->type == NodeType::Text && n->render.text_partial_dirty &&
+			    !n->render.transform_dirty && layoutUnchanged(*n) &&
+			    !isDescendantOf(state, i, foundNode) && !hasTransformState(*n)) {
+				dirty.x0 = std::max(0, n->render.text_dirty.x0 - GEA_EMBEDDED_TEXT_DIRTY_GUARD_PX);
+				dirty.x1 = std::min(width - 1, n->render.text_dirty.x1 + GEA_EMBEDDED_TEXT_DIRTY_GUARD_PX);
+			}
 			extraDirtyNodes[(*extraDirtyCount)++] = dirty;
+		}
 	}
 	return foundNode;
 }
@@ -798,13 +843,9 @@ int RootScrollOnlyRefresh::refresh(int root, int width, int height)
 		const int scrollNow = horizontal ? n->layout.scroll_x : n->layout.scroll_y;
 		const int viewExtent = horizontal ? n->layout.width : n->layout.height;
 		const int contentExtent = horizontal ? n->layout.scroll_content_width : n->layout.scroll_content_height;
-		// Overlays only need repainting; their commands do not change.
-		int changedExtras = 0;
-		for (int e = 0; e < extraDirtyCount; e++)
-			if (!extraDirtyNodes[e].overlay) changedExtras++;
-		const bool translateEligible = GEA_EMBEDDED_ROOT_SCROLL_TRANSLATE != 0 &&
-		                               n->type != NodeType::VirtualList &&
-		                               slotCount == 0;
+		// A stable virtual window translates like any other scroller. Slot
+		// rebinds still rebuild, and changed siblings are re-recorded below.
+		const bool translateEligible = GEA_EMBEDDED_ROOT_SCROLL_TRANSLATE != 0 && slotCount == 0;
 		const int coverageDelta = scrollNow - coverageScroll;
 		const bool coverageValid = translateEligible &&
 		                           coverageRoot == root &&
@@ -956,7 +997,7 @@ int RootScrollOnlyRefresh::refresh(int root, int width, int height)
 	// whole box from the translated list: a blit would drag the frame along,
 	// and a partial-width blit on a ring-scrolled RGB panel relayouts and
 	// moves the scanout buffers, which garbled the card on the CrowPanel.
-	bool blitScroll = !contentHasRightFadeMask && !scrollerHasBoxFrame(*n);
+	bool blitScroll = !contentHasRightFadeMask && !scrollerHasBoxFrame(*n) && !scrollExposesCorners(state, *n);
 #if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
 	if (auto *canvas = gea::platform::display::Display::canvas(); canvas && canvas->isLandscapeRotated()) blitScroll = false;
 #endif

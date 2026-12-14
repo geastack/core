@@ -33,6 +33,7 @@ assert.ok(membersStart >= 0 && membersEnd > membersStart)
 // lifetime, task priority, and the one-TCB/one-task rule under concurrent starts.
 for (const timing of [0, 1]) {
   const program = `
+#include "audio_stream.h"
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -56,13 +57,22 @@ struct StaticQueue_t { char bytes[128]; };
 constexpr int kTaskStackBytes = 8192, kQueueDepth = 16, kMaxOscillators = 8, kMaxActiveTones = 12;
 constexpr UBaseType_t kTaskPriority = 24;
 constexpr unsigned MALLOC_CAP_INTERNAL = 1, MALLOC_CAP_8BIT = 2;
-struct Tone { int value = 0; };
+constexpr int kSampleRate = 44100;
+struct Tone { bool wakeOnly = false; };
+int wakes = 0;
+int xQueueSend(QueueHandle_t queue, const Tone *tone, int wait) {
+  assert(queue && tone->wakeOnly && wait == 0);
+  // A full queue already guarantees the worker will wake up.
+  return ++wakes == 1;
+}
 struct OscillatorState { int value = 0; };
 struct ActiveTone { int value = 0; };
 namespace audio {
-struct PcmStreamMixer {};
+using gea::platform::audio::PcmStreamMixer;
+using gea::platform::audio::OutputSession;
 struct OutputDriver {
-  static inline int level = 0;
+  static inline int level = 0, closes = 0;
+  static void close() { ++closes; }
   static int volume() { return level; }
   static void setVolume(int value) { level = value; }
 };
@@ -71,7 +81,8 @@ std::atomic<int> allocations{0}, frees{0}, creates{0}, queues{0};
 std::atomic<bool> failAllocation{false}, failCreation{false}, failQueue{false};
 std::mutex heapMutex;
 std::map<void *, std::size_t> live;
-std::int64_t esp_timer_get_time() { return 1234; }
+std::int64_t nowUs = 1234;
+std::int64_t esp_timer_get_time() { return nowUs; }
 void *heap_caps_malloc(std::size_t size, unsigned caps) {
   assert(size == kTaskStackBytes);
   assert(caps == (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
@@ -107,6 +118,9 @@ public:
   ${method('  int volume() const')}
   ${method('  void setVolume(int volumePercent)')}
   ${method('  bool ensureTask()')}
+  ${method('  std::uint64_t playPcmClip(')}
+  ${method('  void stopPcmStream(')}
+  ${method('  void finishFileOutput(')}
   ${source.slice(membersStart, membersEnd)}
 };
 int main() {
@@ -115,8 +129,10 @@ int main() {
   assert(controls.volume() == 71);
   assert(allocations == 0 && queues == 0 && creates == 0);
 
+  std::int16_t samples[] = {100, 200};
   failQueue = true;
-  assert(!controls.ensureTask());
+  assert(!controls.playPcmClip(samples, 2, 22050, 1));
+  assert(!controls.streams_.active() && wakes == 0);
   assert(allocations == 0 && queues == 1);
   failAllocation = true;
   assert(!controls.ensureTask());
@@ -130,6 +146,30 @@ int main() {
   assert(stack && allocations == 3 && creates == 2 && frees == 1);
   for (int i = 0; i < 20; ++i) assert(controls.ensureTask());
   assert(controls.audioTaskStack_ == stack && allocations == 3 && creates == 2 && queues == 2);
+
+  // No worker runs in this harness. Submissions must return even with a
+  // full wake queue. The real mixer must retain PCM until it is pulled.
+  auto a = controls.playPcmClip(samples, 2, 44100, 2);
+  auto b = controls.playPcmClip(samples, 2, 22050, 1);
+  assert(a && b && a != b && wakes == 2);
+  samples[0] = 0;
+  controls.stopPcmStream(a);
+  std::int16_t output[8]{};
+  assert(controls.streams_.mix(output, 4) == 4);
+  assert(output[0] == 100 && output[3] == 150 && output[7] == 200);
+  controls.streams_.didWrite(true);
+  assert(!controls.streams_.active());
+
+  controls.finishFileOutput(kSampleRate);
+  assert(!controls.driverOpen_ && audio::OutputDriver::closes == 1);
+  {
+    audio::OutputSession session;
+    controls.finishFileOutput(22050);
+    assert(!controls.driverOpen_ && audio::OutputDriver::closes == 2);
+    controls.finishFileOutput(kSampleRate);
+    assert(controls.driverOpen_ && audio::OutputDriver::closes == 2);
+  }
+  assert(!audio::OutputSession::active());
 
   AudioEngine concurrent;
   std::atomic<int> ready{0};
@@ -155,6 +195,7 @@ int main() {
 `
   const compiled = spawnSync(process.env.CXX || (windows ? 'clang++' : 'c++'), [
     '-std=c++20', '-O1', '-g', '-pthread', '-fsanitize=address,undefined',
+    '-I', fileURLToPath(new URL('../include/', import.meta.url)),
     '-x', 'c++', '-', '-o', binary,
   ], { input: program, encoding: 'utf8', env: { ...process.env, TMPDIR: build } })
   assert.ifError(compiled.error)
