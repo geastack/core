@@ -8,9 +8,10 @@ import ts from 'typescript'
 import { analyzeSourceHostBindings } from '../dist/analyze.js'
 import { createGeaHostShims } from '../dist/host-shims.js'
 
-// The app data service (bluetooth.peripheral) under each spelling an app may
-// use: the BLE and bluetooth exports of @geastack/core and navigator.bluetooth.
-const spellings = ['BLE.peripheral', 'bluetooth.peripheral', 'navigator.bluetooth.peripheral']
+// The peripheral data channel (bluetooth.peripheral.channel) under each
+// spelling an app may use: the BLE and bluetooth exports of @geastack/core and
+// navigator.bluetooth.
+const spellings = ['BLE.peripheral.channel', 'bluetooth.peripheral.channel', 'navigator.bluetooth.peripheral.channel']
 
 function objectsWithKey(value, key, found = []) {
   if (!value || typeof value !== 'object') return found
@@ -19,13 +20,13 @@ function objectsWithKey(value, key, found = []) {
   return found
 }
 
-test('every spelling of bluetooth.peripheral lowers to the navigator host calls, read() as bytes', () => {
+test('every spelling of bluetooth.peripheral.channel lowers to the navigator host calls, read() as bytes', () => {
   const shims = createGeaHostShims()
   for (const spelling of spellings) {
     const rows = objectsWithKey(shims, spelling)
-    for (const method of ['enable', 'bound', 'send', 'read']) {
+    for (const method of ['open', 'close', 'bound', 'send', 'read']) {
       assert.ok(
-        rows.some(row => row[method] === `gea::host::navigator.bluetooth.peripheral.${method}`),
+        rows.some(row => row[method] === `gea::host::navigator.bluetooth.peripheral.channel.${method}`),
         `${spelling}.${method} lowers to the host call`,
       )
     }
@@ -49,9 +50,9 @@ function app(t, text) {
 // every call quietly answers false.
 test('the BLE and bluetooth imports and navigator.bluetooth all bring in Bluetooth', (t) => {
   const sources = [
-    "import { BLE } from '@geastack/core'; BLE.peripheral.enable('a', 'b', 'c')",
-    "import { bluetooth } from '@geastack/core'; bluetooth.peripheral.enable('a', 'b', 'c')",
-    "navigator.bluetooth.peripheral.send(new Uint8Array(1))",
+    "import { BLE } from '@geastack/core'; BLE.peripheral.channel.open('a', 'b', 'c')",
+    "import { bluetooth } from '@geastack/core'; bluetooth.peripheral.channel.open('a', 'b', 'c')",
+    "navigator.bluetooth.peripheral.channel.send(new Uint8Array(1))",
   ]
   for (const text of sources) {
     t.mock.restoreAll()
@@ -66,7 +67,7 @@ const core = path.resolve(import.meta.dirname, '../../core')
 const source = ts.createSourceFile('host.ts', fs.readFileSync(path.resolve(core, 'runtime/host.ts'), 'utf8'), ts.ScriptTarget.Latest, true)
 const declaration = source.statements.find(statement => ts.isVariableStatement(statement) && statement.declarationList.declarations.some(d => d.name.getText(source) === 'BLE'))
 
-test('the BLE facade forwards peripheral calls to navigator.bluetooth', () => {
+test('the BLE facade forwards peripheral channel calls to navigator.bluetooth', () => {
   const peripheral = ts.forEachChild(declaration, function find(node) {
     if (ts.isPropertyAssignment(node) && node.name.getText(source) === 'peripheral') return node
     return ts.forEachChild(node, find)
@@ -75,18 +76,22 @@ test('the BLE facade forwards peripheral calls to navigator.bluetooth', () => {
   const code = ts.transpileModule(`globalThis.peripheral = ${peripheral.initializer.getText(source)}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
   const calls = []
   const received = new Uint8Array([7, 8])
-  const context = { navigator: { bluetooth: { peripheral: {
-    enable(...args) { calls.push(['enable', ...args]); return true },
+  const context = { navigator: { bluetooth: { peripheral: { channel: {
+    open(...args) { calls.push(['open', ...args]); return true },
+    close() { calls.push(['close']) },
     bound() { return true },
     send(bytes) { calls.push(['send', bytes]); return true },
     read() { return received },
-  } } } }
+  } } } } }
   runInNewContext(code, context)
-  assert.equal(context.peripheral.enable('s', 'n', 'w'), true)
-  assert.deepEqual(calls[0], ['enable', 's', 'n', 'w'])
-  assert.equal(context.peripheral.bound(), true)
+  const channel = context.peripheral.channel
+  assert.equal(channel.open('s', 'n', 'w'), true)
+  assert.deepEqual(calls[0], ['open', 's', 'n', 'w'])
+  assert.equal(channel.bound(), true)
   const bytes = new Uint8Array([1, 2, 3])
-  assert.equal(context.peripheral.send(bytes), true)
+  assert.equal(channel.send(bytes), true)
   assert.equal(calls[1][1], bytes)
-  assert.equal(context.peripheral.read(), received)
+  assert.equal(channel.read(), received)
+  channel.close()
+  assert.deepEqual(calls[2], ['close'])
 })

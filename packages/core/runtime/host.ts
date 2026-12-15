@@ -180,10 +180,13 @@ declare const navigator: {
       disconnect(): void
     }
     peripheral: {
-      enable(service: string, notify: string, write: string): boolean
-      bound(): boolean
-      send(bytes: Uint8Array): boolean
-      read(): Uint8Array
+      channel: {
+        open(service: string, notify: string, write: string): boolean
+        close(): void
+        bound(): boolean
+        send(bytes: Uint8Array): boolean
+        read(): Uint8Array
+      }
     }
     enabled(): boolean
     setEnabled(enabled: boolean): void
@@ -854,20 +857,26 @@ export const BLE: typeof navigator.bluetooth = {
       navigator.bluetooth.central.disconnect()
     },
   },
-  // App data service: this device serves one custom GATT service of the app's
-  // own, with a notify characteristic out and a write characteristic in.
+  // Local GATT server role (a Gea extension: Web Bluetooth is central-only).
+  // The data channel is one service of the app's own, with a notify
+  // characteristic out and a write characteristic in.
   peripheral: {
-    enable(service: string, notify: string, write: string): boolean {
-      return navigator.bluetooth.peripheral.enable(service, notify, write)
-    },
-    bound(): boolean {
-      return navigator.bluetooth.peripheral.bound()
-    },
-    send(bytes: Uint8Array): boolean {
-      return navigator.bluetooth.peripheral.send(bytes)
-    },
-    read(): Uint8Array {
-      return navigator.bluetooth.peripheral.read()
+    channel: {
+      open(service: string, notify: string, write: string): boolean {
+        return navigator.bluetooth.peripheral.channel.open(service, notify, write)
+      },
+      close(): void {
+        navigator.bluetooth.peripheral.channel.close()
+      },
+      bound(): boolean {
+        return navigator.bluetooth.peripheral.channel.bound()
+      },
+      send(bytes: Uint8Array): boolean {
+        return navigator.bluetooth.peripheral.channel.send(bytes)
+      },
+      read(): Uint8Array {
+        return navigator.bluetooth.peripheral.channel.read()
+      },
     },
   },
   enabled(): boolean {

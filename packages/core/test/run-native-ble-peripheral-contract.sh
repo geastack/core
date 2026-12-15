@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# bluetooth.peripheral (the app data service) compiled by geatsc and run
-# against the radio-less native backends: the BLE and bluetooth exports and a
-# store method all reach the host calls, with send() taking and read()
-# returning a Uint8Array.
+# bluetooth.peripheral.channel (the peripheral data channel) compiled by
+# geatsc and run against the radio-less native backends: the BLE and bluetooth
+# exports and a store method all reach the host calls, with send() taking and
+# read() returning a Uint8Array.
 set -euo pipefail
 [[ $# == 0 ]] || { echo 'No arguments' >&2;exit 2; }
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -15,10 +15,11 @@ export GEA_NATIVE_JOBS="${GEA_NATIVE_JOBS:-2}"
 node "$GEA_COMPILER_CLI" compile "$ROOT/packages/core/test/native-ble-peripheral-contract.ts" --out-dir "$BUILD_DIR" --project "$ROOT/packages/core/test/tsconfig-native-ble-peripheral.json" --plugin "$ROOT/packages/geatsc-plugin-gea/dist/index.js"
 source "$ROOT/packages/core/test/native-test-common.sh"
 gea_build_native_test "$BUILD_DIR" "$BUILD_DIR/native-ble-peripheral-contract-test" "$ROOT/packages/core/test/test_native_ble_peripheral_contract.cpp"
-expected='enable false
+expected='open false
 bound false
 send false
 read 0
+closed
 store send false
 store read 0'
 actual="$("$BUILD_DIR/native-ble-peripheral-contract-test")"

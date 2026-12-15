@@ -320,18 +320,26 @@ public:
   }
 };
 
+class BluetoothPeripheralChannel {
+public:
+  // Peripheral data channel -- see BluetoothPeripheralChannel in the TS API
+  // (index.d.ts) and peripheralChannelOpen() in ble.h.
+  bool open(const std::string &service, const std::string &notify, const std::string &write) const {
+    return gea::framework::bluetooth::HidBackend::peripheralChannelOpen(service, notify, write);
+  }
+  void close() const { gea::framework::bluetooth::HidBackend::peripheralChannelClose(); }
+  bool bound() const { return gea::framework::bluetooth::HidBackend::peripheralChannelBound(); }
+  bool send(const std::vector<std::uint8_t> &bytes) const {
+    return gea::framework::bluetooth::HidBackend::peripheralChannelSend(bytes);
+  }
+  std::vector<std::uint8_t> read() const { return gea::framework::bluetooth::HidBackend::peripheralChannelRead(); }
+};
+
+// The local GATT server role. Web Bluetooth only defines the central role, so
+// this is a Gea extension; today it holds the data channel.
 class BluetoothPeripheral {
 public:
-  // App data service -- see BluetoothPeripheral in the TS API (index.d.ts)
-  // and peripheralEnable() in ble.h.
-  bool enable(const std::string &service, const std::string &notify, const std::string &write) const {
-    return gea::framework::bluetooth::HidBackend::peripheralEnable(service, notify, write);
-  }
-  bool bound() const { return gea::framework::bluetooth::HidBackend::peripheralBound(); }
-  bool send(const std::vector<std::uint8_t> &bytes) const {
-    return gea::framework::bluetooth::HidBackend::peripheralSend(bytes);
-  }
-  std::vector<std::uint8_t> read() const { return gea::framework::bluetooth::HidBackend::peripheralRead(); }
+  BluetoothPeripheralChannel channel;
 };
 
 class BluetoothCentral {

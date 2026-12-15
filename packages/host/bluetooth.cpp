@@ -143,9 +143,10 @@ bool BluetoothHidDevice::configPairing() const { return driver()->configPairing(
 const char *BluetoothHidDevice::configPairCode() const { return driver()->configPairCode(); }
 void BluetoothHidDevice::configDismissPairing() const { driver()->configDismissPairing(); }
 void BluetoothHidDevice::configPushActivity(int index) const { driver()->configPushActivity(index); }
-bool BluetoothHidDevice::peripheralEnable(const char *service, const char *notify, const char *write) const { return driver()->peripheralEnable(service, notify, write); }
-bool BluetoothHidDevice::peripheralBound() const { return driver()->peripheralBound(); }
-bool BluetoothHidDevice::peripheralSend(const std::uint8_t *bytes, int length) const { return driver()->peripheralSend(bytes, length); }
-std::vector<std::uint8_t> BluetoothHidDevice::peripheralRead() const { return driver()->peripheralRead(); }
+bool BluetoothHidDevice::peripheralChannelOpen(const char *service, const char *notify, const char *write) const { return driver()->peripheralChannelOpen(service, notify, write); }
+void BluetoothHidDevice::peripheralChannelClose() const { driver()->peripheralChannelClose(); }
+bool BluetoothHidDevice::peripheralChannelBound() const { return driver()->peripheralChannelBound(); }
+bool BluetoothHidDevice::peripheralChannelSend(const std::uint8_t *bytes, int length) const { return driver()->peripheralChannelSend(bytes, length); }
+std::vector<std::uint8_t> BluetoothHidDevice::peripheralChannelRead() const { return driver()->peripheralChannelRead(); }
 
 }  // namespace gea::framework::bluetooth

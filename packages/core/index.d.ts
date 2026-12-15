@@ -1718,50 +1718,90 @@ export interface BluetoothCentral {
   disconnect(): void
 }
 
-export interface BluetoothPeripheral {
+/**
+ * A data channel this device serves as a GATT server: one primary service of
+ * the app's own with two characteristics, for talking to a companion (a Web
+ * Bluetooth page, a phone app) in the app's own byte format. Centrals receive
+ * the device's bytes as notifications on the `notify` characteristic and
+ * send theirs as writes, with or without response, to the `write`
+ * characteristic. Supported on ESP32; elsewhere open() returns false and the
+ * other calls do nothing.
+ *
+ * This is a Gea extension, not a web standard: Web Bluetooth only defines the
+ * central role, where the browser connects to a remote GATT server. The
+ * companion side of this channel is ordinary Web Bluetooth (`requestDevice`
+ * with the service UUID, `startNotifications()` on `notify`,
+ * `writeValueWithoutResponse()` on `write`).
+ *
+ * The service is unencrypted and unauthenticated, so a browser connects
+ * without bonding, and so can any device in range: anyone nearby can read
+ * the notifications and write to the app, and writes from every connection
+ * arrive in one stream. Treat what read() returns as untrusted input:
+ * validate it, and authenticate the peer in your own protocol before acting
+ * on it. Do not send secrets over it.
+ */
+export interface BluetoothPeripheralChannel {
   /**
-   * App data service: this device serves one custom GATT service of the app's
-   * own, for talking to a companion (a game, a Web Bluetooth page) in its own
-   * byte format. `notify` carries bytes from the device to every subscribed
-   * central; `write` takes bytes from peers. Supported on ESP32; elsewhere
-   * enable() returns false and the other calls are no-ops.
+   * Open the channel for this app, naming three 128-bit UUIDs: the service,
+   * its notify characteristic and its write characteristic
+   * (`"27D09841-A3F5-4D15-8738-7FED1E796131"`). True when the channel is
+   * open, or will be as soon as Bluetooth has registered the service; check
+   * it, and tell the user when it is false.
    *
-   * The service is unencrypted and unauthenticated, so a browser connects
-   * without bonding, and so can any device in range: anyone nearby can read
-   * what you send and write to the app, and writes from every connection
-   * arrive in one stream. Treat what read() returns as untrusted input:
-   * validate it, and authenticate the peer in your own protocol before
-   * acting on it. Do not send secrets over it.
+   * Called before Bluetooth starts on this boot (before your init()), the
+   * service is registered when it starts. Called after (BLE OTA starts
+   * Bluetooth at boot, or an earlier app on this boot did), the board
+   * rebuilds its GATT table to add the service, which drops every Bluetooth
+   * link, an OTA transfer or a bonded keyboard host included; they reconnect,
+   * and advertising resumes with the service. Opening again with the same
+   * UUIDs is free.
    *
-   * Name the three 128-bit UUIDs (`"27D09841-A3F5-4D15-8738-7FED1E796131"`)
-   * before Bluetooth first starts on this boot, which is earlier than your
-   * own init() when BLE OTA is on or an earlier app started Bluetooth; then
-   * enable() returns false. The GATT database is fixed once the Bluetooth
-   * host starts, and the service stays for the rest of the boot. Also false
-   * when a UUID does not parse.
+   * False when a UUID does not parse or a channel with other UUIDs is open
+   * (close() it first). If the board then cannot add the service (no room
+   * in a phone-link extension's table), it logs why and the channel stays
+   * closed: bound() never becomes true.
    *
-   * The service UUID is advertised in the scan response, so a central can
-   * filter on it; it replaces the BLE-MIDI UUID there when MIDI is enabled
-   * too, and is not advertised while a phone-link extension advertises.
+   * While the channel is open its service UUID is advertised in the scan
+   * response, so a central can filter on it; it replaces the BLE-MIDI UUID
+   * there when MIDI is enabled too, and is not advertised while a phone-link
+   * extension advertises.
    */
-  enable(service: string, notify: string, write: string): boolean
-  /** True while at least one central is subscribed to the notify characteristic. */
+  open(service: string, notify: string, write: string): boolean
+  /**
+   * Close the channel: unread writes are dropped, the peers that used it are
+   * disconnected, and until the next open() the service refuses writes,
+   * sends nothing and is not advertised. When an installed app is unloaded
+   * (a program switch under Home) its channel is closed for it, so the next
+   * app on this boot never inherits its peers or their bytes; it has to
+   * open() a channel of its own.
+   */
+  close(): void
+  /** True while the channel is open and at least one central is subscribed to the notify characteristic. */
   bound(): boolean
   /**
    * Send one notification to every subscribed central. The bytes must fit one
    * notification, ATT_MTU - 3 bytes (20 on the default 23-byte MTU, more once
    * the central negotiates a larger one) on every subscriber's link; longer
    * sends are not cut short, they send nothing and return false. Also false
-   * when nobody is subscribed.
+   * when the channel is closed, nobody is subscribed, or the bytes are empty.
    */
   send(bytes: Uint8Array): boolean
   /**
    * Drain what peers wrote since the last call, back to back, with no framing
-   * between writes. Up to 256 bytes and 64 writes are kept; a single write
-   * may be at most 256 bytes. When full, the oldest whole writes are dropped
-   * to make room, so you never get part of a write but may miss old ones.
+   * between writes. Up to 256 bytes and 64 writes are kept; a longer single
+   * write is refused with an ATT error (Invalid Attribute Value Length). When
+   * full, the oldest whole writes are dropped to make room, so you never get
+   * part of a write but may miss old ones.
    */
   read(): Uint8Array
+}
+
+/**
+ * The local GATT server (peripheral) role. Web Bluetooth defines no such
+ * role, so this is a Gea extension; today it offers one data channel.
+ */
+export interface BluetoothPeripheral {
+  readonly channel: BluetoothPeripheralChannel
 }
 
 export interface BluetoothController {

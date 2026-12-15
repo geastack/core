@@ -142,33 +142,44 @@ public:
 	// portal can highlight the matching control live. No-op default.
 	virtual void configPushActivity(int index) { (void)index; }
 
-	// App data service: one custom GATT service of the app's own, for talking
-	// to a companion (a game, a Web Bluetooth page) in its own byte format.
-	// It has two characteristics: `notify` carries bytes from the device to
-	// every subscribed central, `write` takes bytes from peers (with or
-	// without response). Unencrypted and unauthenticated, so a browser
-	// connects without bonding, and so can any device in range: what the peer
-	// writes is untrusted input. Optional capability with no-op defaults like
-	// MIDI/config.
+	// Peripheral data channel (navigator.bluetooth.peripheral.channel): one
+	// GATT service of the app's own with two characteristics, for talking to a
+	// companion (a Web Bluetooth page, a phone app) in its own byte format.
+	// `notify` carries notifications from the device to every subscribed
+	// central; `write` takes writes from peers (with or without response).
+	// Unencrypted and unauthenticated, so a browser connects without bonding,
+	// and so can any device in range: what a peer writes is untrusted input.
+	// Optional capability with no-op defaults like MIDI/config. Web Bluetooth
+	// only defines the central role; this local GATT server is a Gea extension.
 	//
-	// peripheralEnable() names the three 128-bit UUIDs. It must run before
-	// Bluetooth first starts this boot (BLE OTA at boot, or an earlier app,
-	// may start it before the app's init()): the GATT database is fixed once
-	// the host starts, and the service stays for the rest of the boot.
-	// Returns false when a UUID does not parse or it is too late. The service
-	// UUID is advertised in the scan response, so a central can filter on it.
-	virtual bool peripheralEnable(const char *service, const char *notify, const char *write)
+	// peripheralChannelOpen() names the three 128-bit UUIDs and opens the
+	// channel for the running app. Before Bluetooth starts, the service is
+	// registered when it starts. Once it runs (BLE OTA at boot, or an earlier
+	// app on this boot), a driver that can rebuilds its GATT table to add or
+	// replace the service, which drops every link. Returns false when a UUID
+	// does not parse or another channel is open; when the service then cannot
+	// be added, the driver logs it and the channel stays closed.
+	// The service UUID is advertised in the scan response while it is open.
+	virtual bool peripheralChannelOpen(const char *service, const char *notify, const char *write)
 	{
 		(void)service;
 		(void)notify;
 		(void)write;
 		return false;
 	}
-	// True while at least one central is subscribed to the notify characteristic.
-	virtual bool peripheralBound() const { return false; }
-	// One notification to every subscriber. False, sending nothing, when nobody
-	// is subscribed or the bytes do not fit ATT_MTU - 3 on every subscriber's link.
-	virtual bool peripheralSend(const std::uint8_t *bytes, int length)
+	// Closes the channel: unread writes are dropped, the links of the peers
+	// that used it are dropped, and until the next open() the service refuses
+	// writes, sends nothing and is not advertised. The host calls it when a
+	// program unloads (gea_host_bluetooth_release_program), so the next app on
+	// this boot never sees the previous app's peers or their bytes.
+	virtual void peripheralChannelClose() {}
+	// True while the channel is open and at least one central is subscribed to
+	// the notify characteristic.
+	virtual bool peripheralChannelBound() const { return false; }
+	// One notification to every subscriber. False, sending nothing, when the
+	// channel is closed, nobody is subscribed, or the bytes do not fit
+	// ATT_MTU - 3 on every subscriber's link.
+	virtual bool peripheralChannelSend(const std::uint8_t *bytes, int length)
 	{
 		(void)bytes;
 		(void)length;
@@ -177,7 +188,7 @@ public:
 	// Drains what peers wrote since the last call, back to back. The ESP32
 	// driver keeps up to 256 bytes and 64 writes (a write is at most 256
 	// bytes) and drops the oldest whole writes when full.
-	virtual std::vector<std::uint8_t> peripheralRead() { return {}; }
+	virtual std::vector<std::uint8_t> peripheralChannelRead() { return {}; }
 };
 
 class BluetoothHidDevice {
@@ -236,10 +247,11 @@ public:
 	const char *configPairCode() const;
 	void configDismissPairing() const;
 	void configPushActivity(int index) const;
-	bool peripheralEnable(const char *service, const char *notify, const char *write) const;
-	bool peripheralBound() const;
-	bool peripheralSend(const std::uint8_t *bytes, int length) const;
-	std::vector<std::uint8_t> peripheralRead() const;
+	bool peripheralChannelOpen(const char *service, const char *notify, const char *write) const;
+	void peripheralChannelClose() const;
+	bool peripheralChannelBound() const;
+	bool peripheralChannelSend(const std::uint8_t *bytes, int length) const;
+	std::vector<std::uint8_t> peripheralChannelRead() const;
 };
 
 // Generic GATT central: this device connects to any BLE peripheral (a voice

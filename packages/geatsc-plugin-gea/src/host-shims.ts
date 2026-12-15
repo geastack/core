@@ -1085,25 +1085,29 @@ export function createGeaHostShims(): HostShimDefinitions {
               "gea::host::navigator.bluetooth.config.dismissPairing",
             pushActivity: "gea::host::navigator.bluetooth.config.pushActivity",
           },
-          // App data service (navigator.bluetooth.peripheral): one custom GATT
-          // service served by this device. See BluetoothPeripheral in core index.d.ts.
-          "BLE.peripheral": {
-            enable: "gea::host::navigator.bluetooth.peripheral.enable",
-            bound: "gea::host::navigator.bluetooth.peripheral.bound",
-            send: "gea::host::navigator.bluetooth.peripheral.send",
-            read: "gea::host::navigator.bluetooth.peripheral.read",
+          // Peripheral data channel (navigator.bluetooth.peripheral.channel): one
+          // GATT service of the app's own, served by this device. See
+          // BluetoothPeripheralChannel in core index.d.ts.
+          "BLE.peripheral.channel": {
+            open: "gea::host::navigator.bluetooth.peripheral.channel.open",
+            close: "gea::host::navigator.bluetooth.peripheral.channel.close",
+            bound: "gea::host::navigator.bluetooth.peripheral.channel.bound",
+            send: "gea::host::navigator.bluetooth.peripheral.channel.send",
+            read: "gea::host::navigator.bluetooth.peripheral.channel.read",
           },
-          "bluetooth.peripheral": {
-            enable: "gea::host::navigator.bluetooth.peripheral.enable",
-            bound: "gea::host::navigator.bluetooth.peripheral.bound",
-            send: "gea::host::navigator.bluetooth.peripheral.send",
-            read: "gea::host::navigator.bluetooth.peripheral.read",
+          "bluetooth.peripheral.channel": {
+            open: "gea::host::navigator.bluetooth.peripheral.channel.open",
+            close: "gea::host::navigator.bluetooth.peripheral.channel.close",
+            bound: "gea::host::navigator.bluetooth.peripheral.channel.bound",
+            send: "gea::host::navigator.bluetooth.peripheral.channel.send",
+            read: "gea::host::navigator.bluetooth.peripheral.channel.read",
           },
-          "navigator.bluetooth.peripheral": {
-            enable: "gea::host::navigator.bluetooth.peripheral.enable",
-            bound: "gea::host::navigator.bluetooth.peripheral.bound",
-            send: "gea::host::navigator.bluetooth.peripheral.send",
-            read: "gea::host::navigator.bluetooth.peripheral.read",
+          "navigator.bluetooth.peripheral.channel": {
+            open: "gea::host::navigator.bluetooth.peripheral.channel.open",
+            close: "gea::host::navigator.bluetooth.peripheral.channel.close",
+            bound: "gea::host::navigator.bluetooth.peripheral.channel.bound",
+            send: "gea::host::navigator.bluetooth.peripheral.channel.send",
+            read: "gea::host::navigator.bluetooth.peripheral.channel.read",
           },
           // Generic GATT central (navigator.bluetooth.central): any peripheral,
           // any service. See BluetoothCentral in core index.d.ts.
@@ -3750,22 +3754,22 @@ export function createGeaHostShims(): HostShimDefinitions {
               returnType: "std::vector<gea::host::ResourceTiming>",
             },
           },
-          // So do the bytes a peer wrote to the app data service.
-          "BLE.peripheral": {
+          // So do the bytes a peer wrote to the peripheral data channel.
+          "BLE.peripheral.channel": {
             read: {
-              emit: "gea::host::navigator.bluetooth.peripheral.read({args})",
+              emit: "gea::host::navigator.bluetooth.peripheral.channel.read({args})",
               returnType: "std::vector<std::uint8_t>",
             },
           },
-          "bluetooth.peripheral": {
+          "bluetooth.peripheral.channel": {
             read: {
-              emit: "gea::host::navigator.bluetooth.peripheral.read({args})",
+              emit: "gea::host::navigator.bluetooth.peripheral.channel.read({args})",
               returnType: "std::vector<std::uint8_t>",
             },
           },
-          "navigator.bluetooth.peripheral": {
+          "navigator.bluetooth.peripheral.channel": {
             read: {
-              emit: "gea::host::navigator.bluetooth.peripheral.read({args})",
+              emit: "gea::host::navigator.bluetooth.peripheral.channel.read({args})",
               returnType: "std::vector<std::uint8_t>",
             },
           },
