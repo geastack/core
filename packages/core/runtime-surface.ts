@@ -99,6 +99,8 @@ export type {
   BluetoothMouse,
   BluetoothPeripheral,
   BluetoothPeripheralChannel,
+  BluetoothPeripheralChannelOptions,
+  BluetoothPeripheralSecurity,
   ButtonProps,
   CameraController,
   CameraProps,

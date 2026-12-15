@@ -153,7 +153,8 @@ const WRITE = "06A90D03-EC4F-475D-A5B7-72DD7862672E";
 
 // Open it before init() where you can: then the service is registered when
 // Bluetooth starts, and nothing has to reconnect.
-const open = BLE.peripheral.channel.open(SERVICE, NOTIFY, WRITE);
+// security is required: "open", "encrypted" or "authenticated".
+const open = BLE.peripheral.channel.open(SERVICE, NOTIFY, WRITE, { security: "encrypted" });
 BLE.init("My Device");
 if (open) {
   BLE.startAdvertising();
@@ -181,8 +182,23 @@ const write = await service.getCharacteristic(WRITE.toLowerCase());
 await write.writeValueWithoutResponse(new Uint8Array([4, 5]));
 ```
 
-- `open()` returns `false` when a UUID does not parse or another channel is
-  open. Check it.
+- `open()` returns `false`, registering and advertising nothing, when a UUID
+  does not parse, the board cannot enforce the requested security, or another
+  channel is open. Check it.
+- `security` says what a central's link needs before it may write to the
+  channel or subscribe to its notifications, and the Bluetooth stack enforces
+  it:
+  - `"open"`: nothing; any device in range connects without pairing. Fits a
+    public sensor or a game.
+  - `"encrypted"`: an encrypted link. An unpaired central is refused with an
+    insufficient-encryption error, and browsers then pair on their own. Any
+    device in range can still pair (Just Works), so this stops eavesdropping,
+    not strangers.
+  - `"authenticated"`: encrypted with authenticated (MITM-protected) pairing,
+    such as a passkey. ESP32 cannot pair that way yet, so there `open()`
+    returns `false`.
+
+  Bonding (keeping keys across connections) is separate: ESP32 always bonds.
 - Opened before Bluetooth starts on this boot, the service is registered when
   it starts. Opened after (BLE OTA starts Bluetooth at boot, or an earlier
   app did), the board rebuilds its GATT table to add the service, which drops
@@ -203,10 +219,9 @@ await write.writeValueWithoutResponse(new Uint8Array([4, 5]));
 - `read()` returns the writes back to back, with no framing between them. Up
   to 256 bytes and 64 writes are kept; a longer write is refused with an ATT
   error, and when full the oldest whole writes are dropped.
-- The service is unencrypted and unauthenticated, so a browser connects
-  without bonding, and so can any device in range. Treat what `read()` returns
-  as untrusted: validate it, authenticate the peer in your own protocol, and
-  send no secrets.
+- Writes from every qualifying connection arrive in one stream. Treat what
+  `read()` returns as untrusted: validate it, and authenticate the peer in
+  your own protocol before acting on it.
 
 ## Cryptography, Opus, files and menu bar mode
 

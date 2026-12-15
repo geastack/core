@@ -50,8 +50,8 @@ function app(t, text) {
 // every call quietly answers false.
 test('the BLE and bluetooth imports and navigator.bluetooth all bring in Bluetooth', (t) => {
   const sources = [
-    "import { BLE } from '@geastack/core'; BLE.peripheral.channel.open('a', 'b', 'c')",
-    "import { bluetooth } from '@geastack/core'; bluetooth.peripheral.channel.open('a', 'b', 'c')",
+    "import { BLE } from '@geastack/core'; BLE.peripheral.channel.open('a', 'b', 'c', { security: 'open' })",
+    "import { bluetooth } from '@geastack/core'; bluetooth.peripheral.channel.open('a', 'b', 'c', { security: 'open' })",
     "navigator.bluetooth.peripheral.channel.send(new Uint8Array(1))",
   ]
   for (const text of sources) {
@@ -85,8 +85,9 @@ test('the BLE facade forwards peripheral channel calls to navigator.bluetooth', 
   } } } } }
   runInNewContext(code, context)
   const channel = context.peripheral.channel
-  assert.equal(channel.open('s', 'n', 'w'), true)
-  assert.deepEqual(calls[0], ['open', 's', 'n', 'w'])
+  const options = { security: 'encrypted' }
+  assert.equal(channel.open('s', 'n', 'w', options), true)
+  assert.deepEqual(calls[0], ['open', 's', 'n', 'w', options])
   assert.equal(channel.bound(), true)
   const bytes = new Uint8Array([1, 2, 3])
   assert.equal(channel.send(bytes), true)

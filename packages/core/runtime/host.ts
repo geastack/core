@@ -181,7 +181,7 @@ declare const navigator: {
     }
     peripheral: {
       channel: {
-        open(service: string, notify: string, write: string): boolean
+        open(service: string, notify: string, write: string, options: { security: 'open' | 'encrypted' | 'authenticated' }): boolean
         close(): void
         bound(): boolean
         send(bytes: Uint8Array): boolean
@@ -862,8 +862,8 @@ export const BLE: typeof navigator.bluetooth = {
   // characteristic out and a write characteristic in.
   peripheral: {
     channel: {
-      open(service: string, notify: string, write: string): boolean {
-        return navigator.bluetooth.peripheral.channel.open(service, notify, write)
+      open(service: string, notify: string, write: string, options: { security: 'open' | 'encrypted' | 'authenticated' }): boolean {
+        return navigator.bluetooth.peripheral.channel.open(service, notify, write, options)
       },
       close(): void {
         navigator.bluetooth.peripheral.channel.close()

@@ -1,7 +1,7 @@
 // The peripheral data channel (bluetooth.peripheral.channel) compiled by
 // geatsc down to the native host calls: send() takes the bytes as a
 // Uint8Array and read() hands them back as one, through both exports and from
-// a store method. The harness has no radio (native_host_backends.cpp), so
+// a store method, and open() takes its { security } options. The harness has no radio (native_host_backends.cpp), so
 // every call answers "absent".
 import { BLE, bluetooth, Store } from '@geastack/core'
 
@@ -9,7 +9,9 @@ const SERVICE = '06A90D01-EC4F-475D-A5B7-72DD7862672E'
 const NOTIFY = '06A90D02-EC4F-475D-A5B7-72DD7862672E'
 const WRITE = '06A90D03-EC4F-475D-A5B7-72DD7862672E'
 
-console.log('open ' + String(BLE.peripheral.channel.open(SERVICE, NOTIFY, WRITE)))
+console.log('open ' + String(BLE.peripheral.channel.open(SERVICE, NOTIFY, WRITE, { security: 'open' })))
+console.log('open encrypted ' + String(bluetooth.peripheral.channel.open(SERVICE, NOTIFY, WRITE, { security: 'encrypted' })))
+console.log('open authenticated ' + String(BLE.peripheral.channel.open(SERVICE, NOTIFY, WRITE, { security: 'authenticated' })))
 console.log('bound ' + String(bluetooth.peripheral.channel.bound()))
 console.log('send ' + String(BLE.peripheral.channel.send(new Uint8Array([1, 2, 3]))))
 const bytes: Uint8Array = bluetooth.peripheral.channel.read()

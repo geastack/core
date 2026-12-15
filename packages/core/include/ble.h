@@ -5,6 +5,14 @@
 
 namespace gea::framework::bluetooth {
 
+// What a peripheral data channel requires of a link before a central may
+// write to it or subscribe to its notifications (BLE security mode 1):
+// Open: none. Encrypted: an encrypted link (level 2: any pairing, Just Works
+// included). Authenticated: an encrypted link with authenticated (MITM-
+// protected) pairing (level 3 or 4). Whether keys are kept across
+// connections (bonding) is the driver's own choice.
+enum class PeripheralChannelSecurity : std::uint8_t { Open, Encrypted, Authenticated };
+
 class BluetoothHidDriver {
 public:
 	virtual ~BluetoothHidDriver() = default;
@@ -147,24 +155,30 @@ public:
 	// companion (a Web Bluetooth page, a phone app) in its own byte format.
 	// `notify` carries notifications from the device to every subscribed
 	// central; `write` takes writes from peers (with or without response).
-	// Unencrypted and unauthenticated, so a browser connects without bonding,
-	// and so can any device in range: what a peer writes is untrusted input.
-	// Optional capability with no-op defaults like MIDI/config. Web Bluetooth
+	// The app picks the security the link must have (see
+	// PeripheralChannelSecurity), which the stack enforces on the write
+	// characteristic and on the notify characteristic's subscriptions. Even
+	// Encrypted lets any device in range pair (Just Works), so what a peer
+	// writes stays untrusted input. Optional capability with no-op defaults like MIDI/config. Web Bluetooth
 	// only defines the central role; this local GATT server is a Gea extension.
 	//
 	// peripheralChannelOpen() names the three 128-bit UUIDs and opens the
 	// channel for the running app. Before Bluetooth starts, the service is
 	// registered when it starts. Once it runs (BLE OTA at boot, or an earlier
 	// app on this boot), a driver that can rebuilds its GATT table to add or
-	// replace the service, which drops every link. Returns false when a UUID
-	// does not parse or another channel is open; when the service then cannot
-	// be added, the driver logs it and the channel stays closed.
-	// The service UUID is advertised in the scan response while it is open.
-	virtual bool peripheralChannelOpen(const char *service, const char *notify, const char *write)
+	// replace the service, which drops every link. Returns false, registering
+	// nothing, when a UUID does not parse, the driver cannot enforce
+	// `security`, or another channel (other UUIDs or security) is open; when
+	// the service then cannot be added, the driver logs it and the channel
+	// stays closed. The service UUID is advertised in the scan response while
+	// it is open.
+	virtual bool peripheralChannelOpen(const char *service, const char *notify, const char *write,
+	                                   PeripheralChannelSecurity security)
 	{
 		(void)service;
 		(void)notify;
 		(void)write;
+		(void)security;
 		return false;
 	}
 	// Closes the channel: unread writes are dropped, the links of the peers
@@ -247,7 +261,8 @@ public:
 	const char *configPairCode() const;
 	void configDismissPairing() const;
 	void configPushActivity(int index) const;
-	bool peripheralChannelOpen(const char *service, const char *notify, const char *write) const;
+	bool peripheralChannelOpen(const char *service, const char *notify, const char *write,
+	                           PeripheralChannelSecurity security) const;
 	void peripheralChannelClose() const;
 	bool peripheralChannelBound() const;
 	bool peripheralChannelSend(const std::uint8_t *bytes, int length) const;

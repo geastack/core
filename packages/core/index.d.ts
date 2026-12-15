@@ -1719,6 +1719,29 @@ export interface BluetoothCentral {
 }
 
 /**
+ * What a central's link needs before it may write to a peripheral data
+ * channel or subscribe to its notifications:
+ *
+ * - `"open"`: nothing. Any device in range can connect, read the
+ *   notifications and write, without pairing. Fits a public sensor or a game.
+ * - `"encrypted"`: an encrypted link. A central that is not paired is refused
+ *   with an insufficient-encryption error, and browsers then pair on their
+ *   own. Any device in range can still pair (Just Works), so this stops
+ *   eavesdropping, not strangers; send no secrets.
+ * - `"authenticated"`: an encrypted link with authenticated (MITM-protected)
+ *   pairing, such as a passkey the user confirms. On a board that cannot pair
+ *   that way (ESP32 today) open() returns false and registers nothing.
+ *
+ * Whether pairing keys are kept across connections (bonding) is the board's
+ * choice, not part of this: ESP32 always bonds.
+ */
+export type BluetoothPeripheralSecurity = "open" | "encrypted" | "authenticated"
+export interface BluetoothPeripheralChannelOptions {
+  /** Required: there is no default, so no app ends up with an open channel by accident. */
+  security: BluetoothPeripheralSecurity
+}
+
+/**
  * A data channel this device serves as a GATT server: one primary service of
  * the app's own with two characteristics, for talking to a companion (a Web
  * Bluetooth page, a phone app) in the app's own byte format. Centrals receive
@@ -1733,12 +1756,12 @@ export interface BluetoothCentral {
  * with the service UUID, `startNotifications()` on `notify`,
  * `writeValueWithoutResponse()` on `write`).
  *
- * The service is unencrypted and unauthenticated, so a browser connects
- * without bonding, and so can any device in range: anyone nearby can read
- * the notifications and write to the app, and writes from every connection
- * arrive in one stream. Treat what read() returns as untrusted input:
- * validate it, and authenticate the peer in your own protocol before acting
- * on it. Do not send secrets over it.
+ * The app states the security a central's link needs before it may write
+ * to the channel or subscribe to its notifications (see
+ * BluetoothPeripheralSecurity); the Bluetooth stack enforces it. Writes from
+ * every qualifying connection arrive in one stream, so treat what read()
+ * returns as untrusted input: validate it, and authenticate the peer in your
+ * own protocol before acting on it.
  */
 export interface BluetoothPeripheralChannel {
   /**
@@ -1754,10 +1777,13 @@ export interface BluetoothPeripheralChannel {
    * rebuilds its GATT table to add the service, which drops every Bluetooth
    * link, an OTA transfer or a bonded keyboard host included; they reconnect,
    * and advertising resumes with the service. Opening again with the same
-   * UUIDs is free.
+   * UUIDs and security is free; other security is another service, added the
+   * same way.
    *
-   * False when a UUID does not parse or a channel with other UUIDs is open
-   * (close() it first). If the board then cannot add the service (no room
+   * False, and nothing is registered or advertised, when a UUID does not
+   * parse, the board cannot enforce `options.security`, or a channel with
+   * other UUIDs or security is open (close() it first). If the board then
+   * cannot add the service (no room
    * in a phone-link extension's table), it logs why and the channel stays
    * closed: bound() never becomes true.
    *
@@ -1766,7 +1792,7 @@ export interface BluetoothPeripheralChannel {
    * there when MIDI is enabled too, and is not advertised while a phone-link
    * extension advertises.
    */
-  open(service: string, notify: string, write: string): boolean
+  open(service: string, notify: string, write: string, options: BluetoothPeripheralChannelOptions): boolean
   /**
    * Close the channel: unread writes are dropped, the peers that used it are
    * disconnected, and until the next open() the service refuses writes,

@@ -237,8 +237,14 @@ void HidBackend::configPushActivity(double index) {
 }
 
 // Peripheral data channel (navigator.bluetooth.peripheral.channel).
-bool HidBackend::peripheralChannelOpen(const std::string &service, const std::string &notify, const std::string &write) {
-  return bluetooth().hid().peripheralChannelOpen(service.c_str(), notify.c_str(), write.c_str());
+bool HidBackend::peripheralChannelOpen(const std::string &service, const std::string &notify, const std::string &write,
+                                       const std::string &security) {
+  PeripheralChannelSecurity level;
+  if (security == "open") level = PeripheralChannelSecurity::Open;
+  else if (security == "encrypted") level = PeripheralChannelSecurity::Encrypted;
+  else if (security == "authenticated") level = PeripheralChannelSecurity::Authenticated;
+  else return false;
+  return bluetooth().hid().peripheralChannelOpen(service.c_str(), notify.c_str(), write.c_str(), level);
 }
 
 void HidBackend::peripheralChannelClose() {

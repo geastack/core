@@ -16,6 +16,8 @@ node "$GEA_COMPILER_CLI" compile "$ROOT/packages/core/test/native-ble-peripheral
 source "$ROOT/packages/core/test/native-test-common.sh"
 gea_build_native_test "$BUILD_DIR" "$BUILD_DIR/native-ble-peripheral-contract-test" "$ROOT/packages/core/test/test_native_ble_peripheral_contract.cpp"
 expected='open false
+open encrypted false
+open authenticated false
 bound false
 send false
 read 0

@@ -100,7 +100,7 @@ void HidBackend::configPushActivity(double /*index*/) {}
 
 // Peripheral data channel: no radio, so nothing to open and nobody to talk to.
 bool HidBackend::peripheralChannelOpen(const std::string & /*service*/, const std::string & /*notify*/,
-                                       const std::string & /*write*/) { return false; }
+                                       const std::string & /*write*/, const std::string & /*security*/) { return false; }
 void HidBackend::peripheralChannelClose() {}
 bool HidBackend::peripheralChannelBound() { return false; }
 bool HidBackend::peripheralChannelSend(const std::vector<std::uint8_t> & /*bytes*/) { return false; }

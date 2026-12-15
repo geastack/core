@@ -324,8 +324,19 @@ class BluetoothPeripheralChannel {
 public:
   // Peripheral data channel -- see BluetoothPeripheralChannel in the TS API
   // (index.d.ts) and peripheralChannelOpen() in ble.h.
-  bool open(const std::string &service, const std::string &notify, const std::string &write) const {
-    return gea::framework::bluetooth::HidBackend::peripheralChannelOpen(service, notify, write);
+  // options: the app's { security } record (a Ref to it), or any value with
+  // a `security` string.
+  template <typename Options>
+  bool open(const std::string &service, const std::string &notify, const std::string &write,
+            const Options &options) const {
+    std::string security;
+    if constexpr (requires { options->security; }) {
+      if (!options) return false;
+      security = options->security;
+    } else {
+      security = options.security;
+    }
+    return gea::framework::bluetooth::HidBackend::peripheralChannelOpen(service, notify, write, security);
   }
   void close() const { gea::framework::bluetooth::HidBackend::peripheralChannelClose(); }
   bool bound() const { return gea::framework::bluetooth::HidBackend::peripheralChannelBound(); }
