@@ -236,6 +236,23 @@ void HidBackend::configPushActivity(double index) {
   bluetooth().hid().configPushActivity(HidValue::from(index));
 }
 
+// App data service (navigator.bluetooth.peripheral).
+bool HidBackend::peripheralEnable(const std::string &service, const std::string &notify, const std::string &write) {
+  return bluetooth().hid().peripheralEnable(service.c_str(), notify.c_str(), write.c_str());
+}
+
+bool HidBackend::peripheralBound() {
+  return bluetooth().hid().peripheralBound();
+}
+
+bool HidBackend::peripheralSend(const std::vector<std::uint8_t> &bytes) {
+  return bluetooth().hid().peripheralSend(bytes.data(), static_cast<int>(bytes.size()));
+}
+
+std::vector<std::uint8_t> HidBackend::peripheralRead() {
+  return bluetooth().hid().peripheralRead();
+}
+
 // Generic GATT central (navigator.bluetooth.central).
 namespace {
 std::string text(const char *value) { return value ? value : ""; }

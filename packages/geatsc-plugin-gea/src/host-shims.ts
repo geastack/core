@@ -1085,6 +1085,26 @@ export function createGeaHostShims(): HostShimDefinitions {
               "gea::host::navigator.bluetooth.config.dismissPairing",
             pushActivity: "gea::host::navigator.bluetooth.config.pushActivity",
           },
+          // App data service (navigator.bluetooth.peripheral): one custom GATT
+          // service served by this device. See BluetoothPeripheral in core index.d.ts.
+          "BLE.peripheral": {
+            enable: "gea::host::navigator.bluetooth.peripheral.enable",
+            bound: "gea::host::navigator.bluetooth.peripheral.bound",
+            send: "gea::host::navigator.bluetooth.peripheral.send",
+            read: "gea::host::navigator.bluetooth.peripheral.read",
+          },
+          "bluetooth.peripheral": {
+            enable: "gea::host::navigator.bluetooth.peripheral.enable",
+            bound: "gea::host::navigator.bluetooth.peripheral.bound",
+            send: "gea::host::navigator.bluetooth.peripheral.send",
+            read: "gea::host::navigator.bluetooth.peripheral.read",
+          },
+          "navigator.bluetooth.peripheral": {
+            enable: "gea::host::navigator.bluetooth.peripheral.enable",
+            bound: "gea::host::navigator.bluetooth.peripheral.bound",
+            send: "gea::host::navigator.bluetooth.peripheral.send",
+            read: "gea::host::navigator.bluetooth.peripheral.read",
+          },
           // Generic GATT central (navigator.bluetooth.central): any peripheral,
           // any service. See BluetoothCentral in core index.d.ts.
           "BLE.central": {
@@ -3728,6 +3748,25 @@ export function createGeaHostShims(): HostShimDefinitions {
             getEntriesByType: {
               emit: "gea::host::performance.getEntriesByType({args})",
               returnType: "std::vector<gea::host::ResourceTiming>",
+            },
+          },
+          // So do the bytes a peer wrote to the app data service.
+          "BLE.peripheral": {
+            read: {
+              emit: "gea::host::navigator.bluetooth.peripheral.read({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+          },
+          "bluetooth.peripheral": {
+            read: {
+              emit: "gea::host::navigator.bluetooth.peripheral.read({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+          },
+          "navigator.bluetooth.peripheral": {
+            read: {
+              emit: "gea::host::navigator.bluetooth.peripheral.read({args})",
+              returnType: "std::vector<std::uint8_t>",
             },
           },
           // BLE central byte reads come back as native byte vectors, never boxed.

@@ -343,6 +343,10 @@ public:
   static std::string configPairCode();
   static void configDismissPairing();
   static void configPushActivity(double index);
+  static bool peripheralEnable(const std::string &service, const std::string &notify, const std::string &write);
+  static bool peripheralBound();
+  static bool peripheralSend(const std::vector<std::uint8_t> &bytes);
+  static std::vector<std::uint8_t> peripheralRead();
 };
 
 class CentralBackend {

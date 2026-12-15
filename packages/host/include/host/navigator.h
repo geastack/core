@@ -320,6 +320,20 @@ public:
   }
 };
 
+class BluetoothPeripheral {
+public:
+  // App data service -- see BluetoothPeripheral in the TS API (index.d.ts)
+  // and peripheralEnable() in ble.h.
+  bool enable(const std::string &service, const std::string &notify, const std::string &write) const {
+    return gea::framework::bluetooth::HidBackend::peripheralEnable(service, notify, write);
+  }
+  bool bound() const { return gea::framework::bluetooth::HidBackend::peripheralBound(); }
+  bool send(const std::vector<std::uint8_t> &bytes) const {
+    return gea::framework::bluetooth::HidBackend::peripheralSend(bytes);
+  }
+  std::vector<std::uint8_t> read() const { return gea::framework::bluetooth::HidBackend::peripheralRead(); }
+};
+
 class BluetoothCentral {
 public:
   // Generic GATT central role -- see BluetoothCentral in the TS API
@@ -376,6 +390,7 @@ public:
   BluetoothConnections connections;
   BluetoothConfig config;
   BluetoothCentral central;
+  BluetoothPeripheral peripheral;
 
   const Bluetooth &operator()() const { return *this; }
   bool enabled() const {

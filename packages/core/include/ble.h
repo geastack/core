@@ -141,6 +141,43 @@ public:
 	// service sends a CTRL notification (opcode 0xA0 + index) so a subscribed
 	// portal can highlight the matching control live. No-op default.
 	virtual void configPushActivity(int index) { (void)index; }
+
+	// App data service: one custom GATT service of the app's own, for talking
+	// to a companion (a game, a Web Bluetooth page) in its own byte format.
+	// It has two characteristics: `notify` carries bytes from the device to
+	// every subscribed central, `write` takes bytes from peers (with or
+	// without response). Unencrypted and unauthenticated, so a browser
+	// connects without bonding, and so can any device in range: what the peer
+	// writes is untrusted input. Optional capability with no-op defaults like
+	// MIDI/config.
+	//
+	// peripheralEnable() names the three 128-bit UUIDs. It must run before
+	// Bluetooth first starts this boot (BLE OTA at boot, or an earlier app,
+	// may start it before the app's init()): the GATT database is fixed once
+	// the host starts, and the service stays for the rest of the boot.
+	// Returns false when a UUID does not parse or it is too late. The service
+	// UUID is advertised in the scan response, so a central can filter on it.
+	virtual bool peripheralEnable(const char *service, const char *notify, const char *write)
+	{
+		(void)service;
+		(void)notify;
+		(void)write;
+		return false;
+	}
+	// True while at least one central is subscribed to the notify characteristic.
+	virtual bool peripheralBound() const { return false; }
+	// One notification to every subscriber. False, sending nothing, when nobody
+	// is subscribed or the bytes do not fit ATT_MTU - 3 on every subscriber's link.
+	virtual bool peripheralSend(const std::uint8_t *bytes, int length)
+	{
+		(void)bytes;
+		(void)length;
+		return false;
+	}
+	// Drains what peers wrote since the last call, back to back. The ESP32
+	// driver keeps up to 256 bytes and 64 writes (a write is at most 256
+	// bytes) and drops the oldest whole writes when full.
+	virtual std::vector<std::uint8_t> peripheralRead() { return {}; }
 };
 
 class BluetoothHidDevice {
@@ -199,6 +236,10 @@ public:
 	const char *configPairCode() const;
 	void configDismissPairing() const;
 	void configPushActivity(int index) const;
+	bool peripheralEnable(const char *service, const char *notify, const char *write) const;
+	bool peripheralBound() const;
+	bool peripheralSend(const std::uint8_t *bytes, int length) const;
+	std::vector<std::uint8_t> peripheralRead() const;
 };
 
 // Generic GATT central: this device connects to any BLE peripheral (a voice

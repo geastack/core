@@ -179,6 +179,12 @@ declare const navigator: {
       requestRead(service: string, characteristic: string): void
       disconnect(): void
     }
+    peripheral: {
+      enable(service: string, notify: string, write: string): boolean
+      bound(): boolean
+      send(bytes: Uint8Array): boolean
+      read(): Uint8Array
+    }
     enabled(): boolean
     setEnabled(enabled: boolean): void
     connected(): boolean
@@ -846,6 +852,22 @@ export const BLE: typeof navigator.bluetooth = {
     },
     disconnect(): void {
       navigator.bluetooth.central.disconnect()
+    },
+  },
+  // App data service: this device serves one custom GATT service of the app's
+  // own, with a notify characteristic out and a write characteristic in.
+  peripheral: {
+    enable(service: string, notify: string, write: string): boolean {
+      return navigator.bluetooth.peripheral.enable(service, notify, write)
+    },
+    bound(): boolean {
+      return navigator.bluetooth.peripheral.bound()
+    },
+    send(bytes: Uint8Array): boolean {
+      return navigator.bluetooth.peripheral.send(bytes)
+    },
+    read(): Uint8Array {
+      return navigator.bluetooth.peripheral.read()
     },
   },
   enabled(): boolean {

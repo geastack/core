@@ -97,6 +97,7 @@ export type {
   BluetoothKeyboard,
   BluetoothMidi,
   BluetoothMouse,
+  BluetoothPeripheral,
   ButtonProps,
   CameraController,
   CameraProps,

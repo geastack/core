@@ -1718,6 +1718,52 @@ export interface BluetoothCentral {
   disconnect(): void
 }
 
+export interface BluetoothPeripheral {
+  /**
+   * App data service: this device serves one custom GATT service of the app's
+   * own, for talking to a companion (a game, a Web Bluetooth page) in its own
+   * byte format. `notify` carries bytes from the device to every subscribed
+   * central; `write` takes bytes from peers. Supported on ESP32; elsewhere
+   * enable() returns false and the other calls are no-ops.
+   *
+   * The service is unencrypted and unauthenticated, so a browser connects
+   * without bonding, and so can any device in range: anyone nearby can read
+   * what you send and write to the app, and writes from every connection
+   * arrive in one stream. Treat what read() returns as untrusted input:
+   * validate it, and authenticate the peer in your own protocol before
+   * acting on it. Do not send secrets over it.
+   *
+   * Name the three 128-bit UUIDs (`"27D09841-A3F5-4D15-8738-7FED1E796131"`)
+   * before Bluetooth first starts on this boot, which is earlier than your
+   * own init() when BLE OTA is on or an earlier app started Bluetooth; then
+   * enable() returns false. The GATT database is fixed once the Bluetooth
+   * host starts, and the service stays for the rest of the boot. Also false
+   * when a UUID does not parse.
+   *
+   * The service UUID is advertised in the scan response, so a central can
+   * filter on it; it replaces the BLE-MIDI UUID there when MIDI is enabled
+   * too, and is not advertised while a phone-link extension advertises.
+   */
+  enable(service: string, notify: string, write: string): boolean
+  /** True while at least one central is subscribed to the notify characteristic. */
+  bound(): boolean
+  /**
+   * Send one notification to every subscribed central. The bytes must fit one
+   * notification, ATT_MTU - 3 bytes (20 on the default 23-byte MTU, more once
+   * the central negotiates a larger one) on every subscriber's link; longer
+   * sends are not cut short, they send nothing and return false. Also false
+   * when nobody is subscribed.
+   */
+  send(bytes: Uint8Array): boolean
+  /**
+   * Drain what peers wrote since the last call, back to back, with no framing
+   * between writes. Up to 256 bytes and 64 writes are kept; a single write
+   * may be at most 256 bytes. When full, the oldest whole writes are dropped
+   * to make room, so you never get part of a write but may miss old ones.
+   */
+  read(): Uint8Array
+}
+
 export interface BluetoothController {
   readonly keyboard: BluetoothKeyboard
   readonly mouse: BluetoothMouse
@@ -1726,6 +1772,7 @@ export interface BluetoothController {
   readonly connections: BluetoothConnections
   readonly config: BluetoothConfig
   readonly central: BluetoothCentral
+  readonly peripheral: BluetoothPeripheral
   enabled(): boolean
   setEnabled(enabled: boolean): void
   connected(): boolean
