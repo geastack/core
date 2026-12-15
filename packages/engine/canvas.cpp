@@ -5130,28 +5130,6 @@ void Canvas::drawImage(
 	if (!pixels_ || !src) return;
 	if (dst_w <= 0 || dst_h <= 0 || src_w <= 0 || src_h <= 0) return;
 
-	// Opaque ImageData at exactly 2x. Keep the source phase when a display
-	// strip or clip begins halfway through a pair. Never filter photo draws here.
-	if (pixelDouble && !alpha && globalAlpha_ == 255 && !imageTint_ &&
-	    dst_w == 2LL * src_w && dst_h == 2LL * src_h) {
-		const auto &clip = clipStack_[clipDepth_];
-		const int x0 = std::max(dx, std::max(0, int(clip.x0)));
-		const int y0 = std::max(dy, std::max(0, int(clip.y0)));
-		const int x1 = std::min(dx + dst_w, std::min(int(width_), int(clip.x1) + 1));
-		const int y1 = std::min(dy + dst_h, std::min(int(height_), int(clip.y1) + 1));
-		if (x0 >= x1 || y0 >= y1) return;
-		for (int y = y0; y < y1; ++y) {
-			const auto *row = src + ((y - dy) >> 1) * src_w;
-#if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
-			if (landscapeRot_) {
-				for (int x = x0; x < x1; ++x) rotSet(x, y, row[(x - dx) >> 1]);
-				continue;
-			}
-#endif
-#if GEA_PIXEL_STORAGE_PACKED
-			auto *dst = packedRow(rowToPhysical(y));
-			for (int x = x0; x < x1; ++x) pixel::packed::set(dst, x, row[(x - dx) >> 1]);
-#else
 	// One bilinear sample per 2x2 block at 8x magnification. Keep two
 	// nearest vertical interpolants in registers as the window advances.
 	if (bilinearBlocks && !alpha && globalAlpha_ == 255 && !imageTint_ &&
@@ -5277,9 +5255,44 @@ void Canvas::drawImage(
 		return;
 	}
 
+	// Opaque ImageData at exactly 2x. Keep the source phase when a display
+	// strip or clip begins halfway through a pair. Never filter photo draws here.
+	if (pixelDouble && !alpha && globalAlpha_ == 255 && !imageTint_ &&
+	    dst_w == 2LL * src_w && dst_h == 2LL * src_h) {
+		const auto &clip = clipStack_[clipDepth_];
+		const int x0 = std::max(dx, std::max(0, int(clip.x0)));
+		const int y0 = std::max(dy, std::max(0, int(clip.y0)));
+		const int x1 = std::min(dx + dst_w, std::min(int(width_), int(clip.x1) + 1));
+		const int y1 = std::min(dy + dst_h, std::min(int(height_), int(clip.y1) + 1));
+		if (x0 >= x1 || y0 >= y1) return;
+		for (int y = y0; y < y1; ++y) {
+			const auto *row = src + ((y - dy) >> 1) * src_w;
+#if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+			if (landscapeRot_) {
+				for (int x = x0; x < x1; ++x) rotSet(x, y, row[(x - dx) >> 1]);
+				continue;
+			}
+#endif
+#if GEA_PIXEL_STORAGE_PACKED
+			auto *dst = packedRow(rowToPhysical(y));
+			for (int x = x0; x < x1; ++x) pixel::packed::set(dst, x, row[(x - dx) >> 1]);
+#else
 			auto *dst = pixels_ + rowToPhysical(y) * stride_;
 			int x = x0;
 			const auto *in = row + ((x - dx) >> 1);
+			// Expand both rows together. Resolve each physical row separately
+			// because consecutive logical rows can straddle the scroll origin.
+			if (((y - dy) & 1) == 0 && y + 1 < y1 && ((x - dx) & 1) == 0) {
+				auto *other = pixels_ + rowToPhysical(y + 1) * stride_;
+				for (; x + 1 < x1; x += 2) {
+					const auto color = *in++;
+					dst[x] = dst[x + 1] = color;
+					other[x] = other[x + 1] = color;
+				}
+				if (x < x1) dst[x] = other[x] = *in;
+				++y;
+				continue;
+			}
 			if ((x - dx) & 1) dst[x++] = *in++;
 			for (; x + 1 < x1; x += 2) {
 				const auto color = *in++;
@@ -5302,19 +5315,6 @@ void Canvas::drawImage(
 		if (globalAlpha_ == 255 && hwScaledBlit(src, src_w, src_h, dx, dy, dst_w, dst_h)) return;
 #endif
 		const std::uint8_t tint = imageTint_;
-			// Expand both rows together. Resolve each physical row separately
-			// because consecutive logical rows can straddle the scroll origin.
-			if (((y - dy) & 1) == 0 && y + 1 < y1 && ((x - dx) & 1) == 0) {
-				auto *other = pixels_ + rowToPhysical(y + 1) * stride_;
-				for (; x + 1 < x1; x += 2) {
-					const auto color = *in++;
-					dst[x] = dst[x + 1] = color;
-					other[x] = other[x + 1] = color;
-				}
-				if (x < x1) dst[x] = other[x] = *in;
-				++y;
-				continue;
-			}
 		imageTint_ = 0;
 		drawImage(src, alpha, src_w, src_h, dx, dy, dst_w, dst_h);
 		imageTint_ = tint;
