@@ -13,6 +13,9 @@
 #include "host/backends.h"
 #include "host/gpio.h"
 #include "host/menu.h"
+#if __has_include("host/lora.h")
+#include "host/lora.h"
+#endif
 #include "host/system.h"
 #include "host/worker.h"
 #include "ui/canvas_element.h"
@@ -384,6 +387,10 @@ void Application::frame(int timestampMs)
 	// Pin edges and menu clicks first, so state they change renders in this frame.
 	gea::host::gpio::runCallbacks();
 	gea::host::menu::runCallbacks();
+#if __has_include("host/lora.h")
+	gea::host::LoRa.pump(gea::host::LoRa.driver);
+	gea::host::LoRaWAN.pump(gea::host::LoRaWAN.driver);
+#endif
 	applicationFramePhaseSet(ApplicationFramePhase::AnimationFrameCallbacks);
 	gea::host::runAnimationFrameCallbacks(timestampMs);
 	drainProgramMicrotasks();
@@ -425,6 +432,10 @@ void Application::frame(int timestampMs)
 	// Menu clicks (MenuItem onClick) run at the same point, for the same reason.
 	gea::host::gpio::runCallbacks();
 	gea::host::menu::runCallbacks();
+#if __has_include("host/lora.h")
+	gea::host::LoRa.pump(gea::host::LoRa.driver);
+	gea::host::LoRaWAN.pump(gea::host::LoRaWAN.driver);
+#endif
 
 	startUs = phaseClockUs();
 	applicationFramePhaseSet(ApplicationFramePhase::AnimationFrameCallbacks);

@@ -64,6 +64,9 @@ export type {
 export type {
   UartOptions,
   UartController,
+  LoRaRadioOptions, LoRaRawOptions, LoRaSecureOptions, LoRaPacket, LoRaWANPacket, LoRaWANOptions,
+  LoRaWANController,
+  LoRaController,
   EspNowController,
   AccelerometerController,
   AccelerometerReading,

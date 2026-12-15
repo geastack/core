@@ -7,6 +7,7 @@
 // below. lib.dom's GeolocationPositionError also carries PERMISSION_DENIED /
 // POSITION_UNAVAILABLE / TIMEOUT, which our host object never sets.
 import type {
+  LoRaRawOptions, LoRaSecureOptions, LoRaPacket, LoRaWANPacket, LoRaWANOptions,
   UartOptions,
   MagnetometerReading,
   CanvasRenderingContext2D,
@@ -411,6 +412,32 @@ declare const __gea_Uart: {
   write(port: number, buffer: Uint8Array): number
   available(port: number): number
   writable(port: number): number
+}
+declare const __gea_LoRaWAN: {
+  join(joinEui: Uint8Array, devEui: Uint8Array, appKey: Uint8Array, nwkKey: Uint8Array): boolean
+  joined(): boolean
+  send(port: number, bytes: Uint8Array, confirmed: boolean): boolean
+  receive(bytes: Uint8Array): number
+  downlinkPort(): number
+  close(): boolean
+  complete(callback: (status: number) => void): void
+  listen(callback: () => void): number
+  unsubscribe(id: number): void
+}
+declare const __gea_LoRa: {
+  available(): boolean
+  open(frequencyHz: number, sf: number, bandwidth: number, rate: number, power: number, preamble: number, sync: number, crc: boolean): boolean
+  openSecure(frequencyHz: number, address: string, key: Uint8Array, sf: number, bandwidth: number, rate: number, power: number, preamble: number, sync: number, crc: boolean): boolean
+  sendTo(address: string, bytes: Uint8Array): boolean
+  sender(): string
+  send(bytes: Uint8Array): boolean
+  receive(bytes: Uint8Array): number
+  rssi(): number
+  snr(): number
+  close(): boolean
+  complete(callback: (status: number) => void): void
+  listen(callback: () => void): number
+  unsubscribe(id: number): void
 }
 declare const __gea_EspNow: {
   open(channel: number, rate: number): boolean
@@ -1326,6 +1353,91 @@ export const Magnetometer = {
     const values = new Float64Array(5)
     const valid = typeof __gea_Magnetometer !== 'undefined' && __gea_Magnetometer.read(index, values)
     return { x: values[0], y: values[1], z: values[2], valid, saturatedAxes: values[3], timestampUs: values[4] }
+  },
+}
+
+function finishLoRaWAN(accepted: boolean): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (!accepted) {
+      reject(new Error('LoRaWAN unavailable, busy or invalid request'))
+      return
+    }
+    __gea_LoRaWAN.complete((status: number) => {
+      if (status === 0) resolve()
+      else reject(new Error('LoRaWAN error ' + status))
+    })
+  })
+}
+
+export const LoRaWAN = {
+  joined(): boolean { return typeof __gea_LoRaWAN !== 'undefined' && __gea_LoRaWAN.joined() },
+  join(options: LoRaWANOptions): Promise<void> {
+    return finishLoRaWAN(typeof __gea_LoRaWAN !== 'undefined' && options.region === 'EU868' && __gea_LoRaWAN.join(options.joinEui, options.devEui, options.appKey, options.nwkKey ?? new Uint8Array(0)))
+  },
+  send(port: number, bytes: Uint8Array, confirmed = false): Promise<void> {
+    return finishLoRaWAN(typeof __gea_LoRaWAN !== 'undefined' && __gea_LoRaWAN.send(port, bytes, confirmed))
+  },
+  close(): Promise<void> {
+    return finishLoRaWAN(typeof __gea_LoRaWAN !== 'undefined' && __gea_LoRaWAN.close())
+  },
+  onMessage(handler: (packet: LoRaWANPacket) => void): () => void {
+    if (typeof __gea_LoRaWAN === 'undefined') return () => {}
+    const buffer = new Uint8Array(255)
+    const id = __gea_LoRaWAN.listen(() => {
+      const length = __gea_LoRaWAN.receive(buffer)
+      if (length > 0) handler({ data: buffer.slice(0, length), port: __gea_LoRaWAN.downlinkPort() })
+    })
+    return () => __gea_LoRaWAN.unsubscribe(id)
+  },
+}
+
+function finishLoRa(accepted: boolean): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (!accepted) {
+      reject(new Error('LoRa unavailable, busy or invalid request'))
+      return
+    }
+    __gea_LoRa.complete((status: number) => {
+      if (status === 0) resolve()
+      else reject(new Error('LoRa error ' + status))
+    })
+  })
+}
+
+export const LoRa = {
+  available(): boolean { return typeof __gea_LoRa !== 'undefined' && __gea_LoRa.available() },
+  open(options: number | LoRaRawOptions | LoRaSecureOptions): Promise<void> {
+    if (typeof __gea_LoRa === 'undefined') return finishLoRa(false)
+    if (typeof options === 'number') return finishLoRa(__gea_LoRa.open(options, 7, 125000, 5, 10, 8, 0x12, true))
+    const sf = options.spreadingFactor ?? 7
+    const bandwidth = options.bandwidth ?? 125000
+    const rate = options.codingRate ?? 5
+    const power = options.transmitPower ?? 10
+    const preamble = options.preambleLength ?? (sf < 7 ? 12 : 8)
+    const sync = options.syncWord ?? 0x12
+    const crc = options.crc ?? true
+    if (options.address === undefined && options.key === undefined)
+      return finishLoRa(__gea_LoRa.open(options.frequency, sf, bandwidth, rate, power, preamble, sync, crc))
+    if (options.address == null || options.key == null) return finishLoRa(false)
+    return finishLoRa(__gea_LoRa.openSecure(options.frequency, options.address, options.key, sf, bandwidth, rate, power, preamble, sync, crc))
+  },
+  sendTo(address: string, bytes: Uint8Array): Promise<void> {
+    return finishLoRa(typeof __gea_LoRa !== 'undefined' && __gea_LoRa.sendTo(address, bytes))
+  },
+  send(bytes: Uint8Array): Promise<void> {
+    return finishLoRa(typeof __gea_LoRa !== 'undefined' && __gea_LoRa.send(bytes))
+  },
+  close(): Promise<void> {
+    return finishLoRa(typeof __gea_LoRa !== 'undefined' && __gea_LoRa.close())
+  },
+  onMessage(handler: (packet: LoRaPacket) => void): () => void {
+    if (typeof __gea_LoRa === 'undefined') return () => {}
+    const buffer = new Uint8Array(255)
+    const id = __gea_LoRa.listen(() => {
+      const length = __gea_LoRa.receive(buffer)
+      if (length > 0) handler({ data: buffer.slice(0, length), from: __gea_LoRa.sender(), rssi: __gea_LoRa.rssi(), snr: __gea_LoRa.snr() })
+    })
+    return () => __gea_LoRa.unsubscribe(id)
   },
 }
 

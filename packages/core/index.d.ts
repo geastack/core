@@ -2311,6 +2311,69 @@ export interface EspNowController {
 }
 export declare const EspNow: EspNowController
 
+export interface LoRaRadioOptions {
+  /** Carrier frequency in Hz. */
+  frequency: number
+  /** 5–12, default 7. */
+  spreadingFactor?: number
+  /** Bandwidth in Hz, default 125000. */
+  bandwidth?: number
+  /** Denominator of 4/5 through 4/8, default 5. */
+  codingRate?: number
+  /** Output power in dBm, default 10. */
+  transmitPower?: number
+  /** Symbols, default 8. Use at least 12 for SF5 or SF6. */
+  preambleLength?: number
+  /** One byte, default 0x12. */
+  syncWord?: number
+  /** Payload CRC, default true. Independent of secure authentication. */
+  crc?: boolean
+}
+export interface LoRaRawOptions extends LoRaRadioOptions {
+  address?: never
+  key?: never
+}
+export interface LoRaSecureOptions extends LoRaRadioOptions {
+  /** 1–16 ASCII letters, digits, underscores or hyphens. */
+  address: string
+  /** Dedicated random 32-byte shared secret. Rotate after erasing counter storage. */
+  key: Uint8Array
+}
+/** from is empty in raw mode. Secure addresses are authenticated by the shared key. */
+export interface LoRaPacket { from: string; data: Uint8Array; rssi: number; snr: number }
+export interface LoRaWANPacket { data: Uint8Array; port: number }
+/** EUIs are 8 bytes, MSB first. Keys are 16 bytes. Supply nwkKey only for 1.1. */
+export interface LoRaWANOptions {
+  region: 'EU868'
+  joinEui: Uint8Array
+  devEui: Uint8Array
+  appKey: Uint8Array
+  nwkKey?: Uint8Array
+}
+/** One radio operation at a time. Await completion before switching modes.
+ * onMessage replaces the current handler and returns an unsubscribe function. */
+export interface LoRaWANController {
+  joined(): boolean
+  join(options: LoRaWANOptions): Promise<void>
+  send(port: number, bytes: Uint8Array, confirmed?: boolean): Promise<void>
+  close(): Promise<void>
+  onMessage(handler: (packet: LoRaWANPacket) => void): () => void
+}
+export declare const LoRaWAN: LoRaWANController
+
+/** One radio operation at a time. Await completion before switching modes.
+ * onMessage replaces the current handler and returns an unsubscribe function. */
+export interface LoRaController {
+  available(): boolean
+  open(options: number | LoRaRawOptions | LoRaSecureOptions): Promise<void>
+  /** Secure mode only. 1–194 bytes. */
+  sendTo(address: string, bytes: Uint8Array): Promise<void>
+  send(bytes: Uint8Array): Promise<void>
+  close(): Promise<void>
+  onMessage(handler: (packet: LoRaPacket) => void): () => void
+}
+export declare const LoRa: LoRaController
+
 export interface LedController {
   // A WS2812/NeoPixel strand on one pin — what "the onboard LED" is on most
   // modern ESP32 modules.
