@@ -136,6 +136,7 @@ export type {
   HttpModule,
   HttpRequestHandler,
   HttpServer,
+  ImageData,
   ImageData565,
   ImageProps,
   ImageSource,
