@@ -2171,6 +2171,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           // with no call plan at all, even though this binding, the runtime method,
           // and the receiver's own native carrier were all in place.
           getElementById: {
+            stringArguments: [0],
             emit: "gea::embedded::ui::Document::instance().getElementById(({arg0}))",
             returnType: "gea::embedded::ui::NodeHandle",
           },
