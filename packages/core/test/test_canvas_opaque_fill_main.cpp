@@ -1,6 +1,7 @@
 #include "canvas.h"
 #include "pixel.h"
 #include "display.h"
+#include "display_present.h"
 #include "native_test_harness.h"
 #include "ui/document.h"
 #include "ui/internal.h"
@@ -126,6 +127,38 @@ int main() {
   namespace pixel = gea::framework::graphics::pixel;
   const auto base = pixel::nativeFromRrggbbaa(0x123456ff);
   const auto color = pixel::nativeFromRrggbbaa(0xc19bffff);
+  {
+    namespace present = gea::framework::display_present;
+    using namespace gea::platform::display;
+    DisplayPresentCommand commands[2]{};
+    commands[0].type = DisplayPresentCommandType::Clear;
+    commands[0].clear.color = base;
+    commands[1].type = DisplayPresentCommandType::DrawImageScaled;
+    auto &scale = commands[1].drawImageScaled;
+    std::vector<pixel::native_t> grid(32 * 32, base);
+    scale.pixels = grid.data();
+    scale.srcWidth = scale.srcHeight = 32;
+    scale.w = scale.h = 256;
+    scale.tintColor = base;
+    scale.alpha = 255;
+    scale.bilinearBlocks = true;
+    present::Frame before, after;
+    grid[3 * 32 + 3] = color;
+    assert(present::extractFrame(commands, 2, before));
+    grid[3 * 32 + 3] = base;
+    grid[30 * 32 + 30] = color;
+    assert(present::extractFrame(commands, 2, after));
+    present::Rect regions[8]{};
+    int count = 0;
+    for (const auto *frame : {&before, &after})
+      present::addCommandBounds(frame->commands[1], regions, &count, 8, 256, 256);
+    const auto covered = [&](int v) {
+      for (int i = 0; i < count; ++i)
+        if (regions[i].x0 <= v && v <= regions[i].x1 && regions[i].y0 <= v && v <= regions[i].y1) return true;
+      return false;
+    };
+    assert(covered(24) && covered(35) && covered(240) && !covered(128));
+  }
   // Odd widths and strides put row ends inside a packed byte on every packed
   // depth (2, 4 and 8 px/byte), so partial leading and trailing bytes are hit.
   for (const int stride : {19, 24, 29}) {
@@ -150,6 +183,43 @@ int main() {
       canvas.bindPixels(bound, 19, 11, stride);
       if (scrolling)
         canvas.setScrollRegion(2, 7, 3);
+#if GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565
+      // Check the fused filter against independent vertical and horizontal
+      // interpolation. Include a clip cutting both axes inside a 2x2 block.
+      const pixel::native_t grid[] = {color, base, 0xffff, base, 0, color};
+      const auto spread = [](pixel::native_t c) {
+        const auto v = unsigned(pixel::standard565(c));
+        return int((v | (v << 16)) & 0x07e0f81f);
+      };
+      const auto blend = [](int a, int b, int weight) {
+        return (a + (((b - a) * weight) >> 3)) & 0x07e0f81f;
+      };
+      for (int inset : {0, 1, 3}) {
+        canvas.clear(base);
+        canvas.setImageTint(base, 0);
+        canvas.pushClip(inset, inset, 19 - inset * 2, 11 - inset * 2);
+        canvas.drawImage(grid, nullptr, 3, 2, 0, 0, 24, 16, true, true);
+        canvas.popClip();
+        for (int y = 0; y < 11; ++y) {
+          int band[3];
+          const int cy = y / 8, fy = (y / 2) % 4;
+          const int adj = fy < 2 ? 0 : 1;
+          for (int i = 0; i < 3; ++i)
+            band[i] = blend(spread(grid[cy * 3 + i]), spread(grid[adj * 3 + i]), fy == 0 || fy == 3 ? 3 : 1);
+          for (int x = 0; x < stride; ++x) {
+            auto expected = base;
+            if (x >= inset && x < 19 - inset && y >= inset && y < 11 - inset) {
+              const int cx = x / 8, fx = (x / 2) % 4;
+              const int other = fx < 2 ? std::max(0, cx - 1) : std::min(2, cx + 1);
+              const int v = blend(band[cx], band[other], fx == 0 || fx == 3 ? 3 : 1);
+              expected = pixel::native565((v | (v >> 16)) & 0xffff);
+            }
+            assert(at(canvas.rowToPhysical(y), x) == expected);
+          }
+        }
+      }
+      canvas.clear(base);
+#endif
       canvas.pushClip(0, 2, 19, 4);
       canvas.fillRect(-5, -5, 30, 30, color);
       for (int row = 0; row < 11; ++row) {
@@ -173,6 +243,18 @@ int main() {
       for (int y = 0; y < 11; ++y) {
         for (int x = 0; x < stride; ++x) {
           const auto expected = x >= 2 && x < 6 && y >= 2 && y < 5
+              ? tile[((y - 1) / 2) * 3 + (x - 1) / 2] : base;
+          assert(at(canvas.rowToPhysical(y), x) == expected);
+        }
+      }
+      // One full row pair, an odd final column, and a single trailing row.
+      canvas.clear(base);
+      canvas.pushClip(1, 1, 5, 3);
+      canvas.drawImage(tile, nullptr, 3, 2, 1, 1, 6, 4, true);
+      canvas.popClip();
+      for (int y = 0; y < 11; ++y) {
+        for (int x = 0; x < stride; ++x) {
+          const auto expected = x >= 1 && x < 6 && y >= 1 && y < 4
               ? tile[((y - 1) / 2) * 3 + (x - 1) / 2] : base;
           assert(at(canvas.rowToPhysical(y), x) == expected);
         }

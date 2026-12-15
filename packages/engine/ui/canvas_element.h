@@ -132,6 +132,7 @@ struct CanvasPresentCommand {
 	// DrawImageScaled: the image mixed with `color` at tint/255 (0: none).
 	std::uint8_t tint = 0;
 	bool pixelDouble = false;
+	bool bilinearBlocks = false;
 	std::string text;
 	std::vector<std::uint16_t> xs;
 	std::vector<std::uint16_t> ys;
@@ -186,6 +187,7 @@ struct CanvasContextState {
 	// imageTintColor_ (the fillStyle) at imageTint_/255 (0: none).
 	std::uint8_t imageTint_ = 0;
 	bool pixelDouble_ = false;
+	bool bilinearBlocks_ = false;
 	gea::framework::graphics::pixel::native_t imageTintColor_ = 0;
 	int batchDepth_ = 0;
 	bool fillStyleCached_ = false;
@@ -319,7 +321,7 @@ public:
 	// drawImage at full opacity whatever globalAlpha is: putImageData.
 	void putImage(int imageId, int dx, int dy);
 	// putImage scaled into (dx, dy, dw, dh): drawImageData.
-	void putImage(int imageId, int dx, int dy, int dw, int dh);
+	void putImage(int imageId, int dx, int dy, int dw, int dh, bool bilinearBlocks = false);
 	// Draws `height` rows of `width` opaque pixels, row r read from
 	// `pixels + r * stride`, at (dx, dy). The rows must stay valid until the
 	// frame is presented: they are recorded, not copied. This is a sub-rectangle

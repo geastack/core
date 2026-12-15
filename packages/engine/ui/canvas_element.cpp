@@ -919,7 +919,8 @@ void CanvasRenderingContext2D::appendPresentDrawImageScaled(int imageId, const g
 	command.alpha = state_->globalAlpha_;
 	command.tint = state_->imageTint_;
 	command.pixelDouble = state_->pixelDouble_;
-	command.color = state_->imageTint_ ? state_->imageTintColor_ : 0;
+	command.bilinearBlocks = state_->bilinearBlocks_;
+	command.color = (state_->imageTint_ || state_->bilinearBlocks_) ? state_->imageTintColor_ : 0;
 	state_->batchDirty_ = true;
 }
 void CanvasRenderingContext2D::appendPresentDrawImageRotated90CW(const gea::framework::graphics::pixel::native_t *, const std::uint8_t *, int, int, int, int, int, int) {}
@@ -986,7 +987,7 @@ bool CanvasRenderingContext2D::presentBatch()
 			displayCommand.drawImageScaled = {command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight,
 			                                  command.x,      command.y,           command.w,        command.h,
 			                                  command.alpha,  command.radius,      command.color,    command.tint,
-				static_cast<std::uint8_t>(command.imageReference.id() < 255 ? command.imageReference.id() + 1 : 0), command.pixelDouble};
+				static_cast<std::uint8_t>(command.imageReference.id() < 255 ? command.imageReference.id() + 1 : 0), command.pixelDouble, command.bilinearBlocks};
 			break;
 		default:
 			continue;
@@ -1192,7 +1193,7 @@ void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy)
 	drawImage(imageId, dx, dy);
 	state_->globalAlpha_ = previousAlpha;
 }
-void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy, int dw, int dh)
+void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy, int dw, int dh, bool bilinearBlocks)
 {
 	// drawImageData: putImage scaled. The image is opaque; a globalAlpha below 1
 	// shows it at that alpha over a backdrop of the fillStyle colour, mixed in
@@ -1201,11 +1202,13 @@ void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy, int dw, int
 	state_->imageTint_ = static_cast<std::uint8_t>(255 - previousAlpha);
 	state_->imageTintColor_ = state_->fillStyle_;
 	state_->pixelDouble_ = previousAlpha == 255;
+	state_->bilinearBlocks_ = bilinearBlocks && previousAlpha == 255;
 	state_->globalAlpha_ = 255;
 	drawImage(imageId, dx, dy, dw, dh);
 	state_->globalAlpha_ = previousAlpha;
 	state_->imageTint_ = 0;
 	state_->pixelDouble_ = false;
+	state_->bilinearBlocks_ = false;
 }
 void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy, int dw, int dh)
 {
@@ -1647,7 +1650,8 @@ void CanvasRenderingContext2D::appendPresentDrawImageScaled(int imageId, const g
 	command.alpha = state_->globalAlpha_;
 	command.tint = state_->imageTint_;
 	command.pixelDouble = state_->pixelDouble_;
-	command.color = state_->imageTint_ ? state_->imageTintColor_ : 0;
+	command.bilinearBlocks = state_->bilinearBlocks_;
+	command.color = (state_->imageTint_ || state_->bilinearBlocks_) ? state_->imageTintColor_ : 0;
 	state_->batchDirty_ = true;
 }
 
@@ -1769,7 +1773,7 @@ void CanvasRenderingContext2D::replayPresentBatchToCanvas(gea::framework::graphi
 			else {
 				surface.setImageTint(command.color, command.tint);
 				surface.drawImage(command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight,
-				                  command.x, command.y, command.w, command.h, command.pixelDouble);
+				                  command.x, command.y, command.w, command.h, command.pixelDouble, command.bilinearBlocks);
 				surface.setImageTint(0, 0);
 			}
 			break;
@@ -1860,7 +1864,7 @@ CanvasRenderingContext2D::displayPresentCommands() const
 				command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight, command.x,
 				command.y,		command.w,			 command.h,		   command.alpha,	  command.radius,
 				command.color,	command.tint,
-				static_cast<std::uint8_t>(command.imageReference.id() < 255 ? command.imageReference.id() + 1 : 0), command.pixelDouble};
+				static_cast<std::uint8_t>(command.imageReference.id() < 255 ? command.imageReference.id() + 1 : 0), command.pixelDouble, command.bilinearBlocks};
 			break;
 		case CanvasPresentCommandType::DrawImageRotated90CW:
 			displayCommand.type = gea::platform::display::DisplayPresentCommandType::DrawImageRotated90CW;
@@ -2642,7 +2646,7 @@ void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy)
 	state_->globalAlpha_ = previousAlpha;
 }
 
-void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy, int dw, int dh)
+void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy, int dw, int dh, bool bilinearBlocks)
 {
 	// drawImageData: putImage scaled. The image is opaque; a globalAlpha below 1
 	// shows it at that alpha over a backdrop of the fillStyle colour, mixed in
@@ -2651,11 +2655,13 @@ void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy, int dw, int
 	state_->imageTint_ = static_cast<std::uint8_t>(255 - previousAlpha);
 	state_->imageTintColor_ = state_->fillStyle_;
 	state_->pixelDouble_ = previousAlpha == 255;
+	state_->bilinearBlocks_ = bilinearBlocks && previousAlpha == 255;
 	state_->globalAlpha_ = 255;
 	drawImage(imageId, dx, dy, dw, dh);
 	state_->globalAlpha_ = previousAlpha;
 	state_->imageTint_ = 0;
 	state_->pixelDouble_ = false;
+	state_->bilinearBlocks_ = false;
 }
 void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy, int dw, int dh)
 {
@@ -2677,7 +2683,7 @@ void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy, int dw, in
 	if (!surface) return;
 	applyDrawState(*surface);
 	surface->setImageTint(state_->imageTintColor_, state_->imageTint_);
-	surface->drawImage(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, dw, dh, state_->pixelDouble_);
+	surface->drawImage(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, dw, dh, state_->pixelDouble_, state_->bilinearBlocks_);
 	surface->setImageTint(0, 0);
 	gCanvasPerfStats.drawImageUs += nowUs() - started;
 	markDrawDirty();

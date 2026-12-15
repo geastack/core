@@ -2264,12 +2264,13 @@ bool Canvas::hwScaledBlit(const pixel::native_t *src, int src_w, int src_h, int 
 	const canvas_hw::Picture picture{pixels_, stride_, height_};
 	if (!canvas_hw::usable(picture)) return refused("picture not cache-line aligned");
 	const std::int64_t t0 = esp_timer_get_time();
-	// The whole image is resampled, also for a part of it (a canvas shown
-	// scaled whose changed region is redrawn): the scaler's output follows the
-	// job's size and start, so only the whole-image job gives a part exactly
-	// the pixels it has in the whole image. Only the part is copied.
-	if (!canvas_hw::scale(picture, x0, rowToPhysical(y0), src, src_w, src_h, dst_w, dst_h, x0 - dx, y0 - dy, x1 - x0 + 1, y1 - y0 + 1,
-	                      imageTintColor_, imageTint_))
+	// The regional scaler handles untinted magnification. Keep the whole-image
+	// path for tinted and downscaled draws.
+	const bool regional = !imageTint_ && dst_w > src_w && dst_h > src_h;
+	if (!(regional ? canvas_hw::scaleRegion(picture, x0, rowToPhysical(y0), src, src_w, src_h, dst_w, dst_h, x0 - dx, y0 - dy,
+	                                        x1 - x0 + 1, y1 - y0 + 1)
+	               : canvas_hw::scale(picture, x0, rowToPhysical(y0), src, src_w, src_h, dst_w, dst_h, x0 - dx, y0 - dy,
+	                                  x1 - x0 + 1, y1 - y0 + 1, imageTintColor_, imageTint_)))
 		return refused("ratio out of reach or the PPA failed");
 	if (!toldDone) {
 		toldDone = true;
@@ -5124,7 +5125,7 @@ void Canvas::drawImage(
 
 void Canvas::drawImage(
 	const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h,
-	int dx, int dy, int dst_w, int dst_h, bool pixelDouble)
+	int dx, int dy, int dst_w, int dst_h, bool pixelDouble, bool bilinearBlocks)
 {
 	if (!pixels_ || !src) return;
 	if (dst_w <= 0 || dst_h <= 0 || src_w <= 0 || src_h <= 0) return;
@@ -5151,6 +5152,131 @@ void Canvas::drawImage(
 			auto *dst = packedRow(rowToPhysical(y));
 			for (int x = x0; x < x1; ++x) pixel::packed::set(dst, x, row[(x - dx) >> 1]);
 #else
+	// One bilinear sample per 2x2 block at 8x magnification. Keep two
+	// nearest vertical interpolants in registers as the window advances.
+	if (bilinearBlocks && !alpha && globalAlpha_ == 255 && !imageTint_ &&
+	    dst_w == 8LL * src_w && dst_h == 8LL * src_h) {
+		const auto &clip = clipStack_[clipDepth_];
+		const int x0 = std::max(dx, std::max(0, int(clip.x0)));
+		const int y0 = std::max(dy, std::max(0, int(clip.y0)));
+		const int x1 = std::min(dx + dst_w, std::min(int(width_), int(clip.x1) + 1));
+		const int y1 = std::min(dy + dst_h, std::min(int(height_), int(clip.y1) + 1));
+		if (x0 >= x1 || y0 >= y1) return;
+#if GEA_CANVAS_HW
+		// Only the explicit block filter permits a hardware 8x resize.
+		// Preserve the normal scale policy for photographs and other images.
+		const canvas_hw::Picture picture{pixels_, stride_, height_};
+		// Strip displays can replay a fraction of the image into a small
+		// buffer. Scale only its source rows plus the filter neighbours,
+		// then copy the clipped result in the canvas's physical row order.
+		const auto resize = [&]() {
+			if (!GEA_CANVAS_HW_ENABLED || 1LL * dst_w * dst_h > 1024 * 1024) return false;
+			const int first = std::max(0, (y0 - dy) / 8 - 1);
+			const int end = std::min(src_h, (y1 - dy + 7) / 8 + 1);
+			const int rows = (end - first) * 8;
+			constexpr int factor = 8 * PPA_LL_SRM_SCALING_FRAG_MAX;
+			std::size_t bytes = 0;
+			auto *tile = canvas_hw::detail::scratch(0, std::size_t(dst_w) * rows, &bytes);
+			if (!tile || !canvas_hw::detail::srm(src, src_w, src_h, 0, first, src_w, end - first,
+			                                     canvas_hw::kSwap, tile, bytes, dst_w, rows, 0, 0, factor, factor, false))
+				return false;
+			for (int y = y0; y < y1; ++y)
+				canvas_hw::detail::rowFromScratch(pixels_ + rowToPhysical(y) * stride_ + x0,
+				    tile + (y - dy - first * 8) * dst_w + x0 - dx, x1 - x0);
+			canvas_hw::stats().scales++;
+			return true;
+		};
+		const bool accelerated = resize();
+		static std::atomic<unsigned> successes{0}, fallbacks{0};
+		const auto n = ++(accelerated ? successes : fallbacks);
+		if (n == 1 || n % 240 == 0)
+			std::printf("[block-scale] PPA=%u CPU=%u src=%dx%d clip=%dx%d region=%d aligned=%d\n",
+			            successes.load(), fallbacks.load(), src_w, src_h, x1-x0, y1-y0, regionH_, int(canvas_hw::usable(picture)));
+		if (accelerated) {
+			markDirtyClipped(x0, y0, x1 - 1, y1 - 1);
+			return;
+		}
+#endif
+		// Split green away from red and blue. Unsigned wrap is intentional:
+		// bits above the three channels disappear after the shift and mask.
+		const auto spread = [](pixel::native_t p) {
+			const auto v = std::uint32_t(pixel::standard565(pixel::fromNative(p)));
+			return (v | (v << 16)) & 0x07e0f81fu;
+		};
+		const auto mix = [](std::uint32_t a, std::uint32_t b, unsigned w) {
+			return (a + (((b - a) * w) >> 3)) & 0x07e0f81fu;
+		};
+		const auto pack = [](std::uint32_t v) {
+			return pixel::toNative(pixel::native565((v | (v >> 16)) & 0xffff));
+		};
+		// In this mode the caller has cleared to fillStyle, carried in the
+		// image colour field even when tint is zero. Test the complete filter
+		// footprint before omitting any stores.
+		const auto background = spread(imageTintColor_);
+		for (int y = y0; y < y1;) {
+			const int cy = (y - dy) >> 3;
+			const int phase = ((y - dy) >> 1) & 3;
+			const int adj = phase < 2 ? std::max(0, cy - 1) : std::min(src_h - 1, cy + 1);
+			const unsigned weight = (phase == 0 || phase == 3) ? 3 : 1;
+			const auto *a = src + cy * src_w;
+			const auto *b = src + adj * src_w;
+			const auto vertical = [&](int i) { return mix(spread(a[i]), spread(b[i]), weight); };
+			const bool two = ((y - dy) & 1) == 0 && y + 1 < y1;
+#if !GEA_PIXEL_STORAGE_PACKED
+			auto *row = pixels_ + rowToPhysical(y) * stride_;
+			auto *second = two ? pixels_ + rowToPhysical(y + 1) * stride_ : row;
+#endif
+			int i = (x0 - dx) >> 3;
+			auto prev = vertical(std::max(0, i - 1));
+			auto mid = vertical(i);
+			for (int x = dx + i * 8; x < x1; x += 8, ++i) {
+				const auto next = i + 1 < src_w ? vertical(i + 1) : mid;
+				if (prev == background && mid == background && next == background) continue;
+				const auto p0 = pack(mix(mid, prev, 3));
+				const auto p1 = pack(mix(mid, prev, 1));
+				const auto p2 = pack(mix(mid, next, 1));
+				const auto p3 = pack(mix(mid, next, 3));
+				prev = mid;
+				mid = next;
+#if !GEA_PIXEL_STORAGE_PACKED
+				if (x >= x0 && x + 8 <= x1
+#if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+				    && !landscapeRot_
+#endif
+				) {
+					for (auto *out : {row + x, second + x}) {
+						out[0] = out[1] = p0;
+						out[2] = out[3] = p1;
+						out[4] = out[5] = p2;
+						out[6] = out[7] = p3;
+					}
+					continue;
+				}
+#endif
+				const pixel::native_t samples[] = {p0, p1, p2, p3};
+				for (int k = std::max(x, x0); k < std::min(x + 8, x1); ++k) {
+					const auto color = samples[(k - x) >> 1];
+#if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+					if (landscapeRot_) {
+						rotSet(k, y, color);
+						if (two) rotSet(k, y + 1, color);
+						continue;
+					}
+#endif
+#if GEA_PIXEL_STORAGE_PACKED
+					pixel::packed::set(packedRow(rowToPhysical(y)), k, color);
+					if (two) pixel::packed::set(packedRow(rowToPhysical(y + 1)), k, color);
+#else
+					row[k] = second[k] = color;
+#endif
+				}
+			}
+			y += two ? 2 : 1;
+		}
+		markDirtyClipped(x0, y0, x1 - 1, y1 - 1);
+		return;
+	}
+
 			auto *dst = pixels_ + rowToPhysical(y) * stride_;
 			int x = x0;
 			const auto *in = row + ((x - dx) >> 1);
@@ -5176,6 +5302,19 @@ void Canvas::drawImage(
 		if (globalAlpha_ == 255 && hwScaledBlit(src, src_w, src_h, dx, dy, dst_w, dst_h)) return;
 #endif
 		const std::uint8_t tint = imageTint_;
+			// Expand both rows together. Resolve each physical row separately
+			// because consecutive logical rows can straddle the scroll origin.
+			if (((y - dy) & 1) == 0 && y + 1 < y1 && ((x - dx) & 1) == 0) {
+				auto *other = pixels_ + rowToPhysical(y + 1) * stride_;
+				for (; x + 1 < x1; x += 2) {
+					const auto color = *in++;
+					dst[x] = dst[x + 1] = color;
+					other[x] = other[x + 1] = color;
+				}
+				if (x < x1) dst[x] = other[x] = *in;
+				++y;
+				continue;
+			}
 		imageTint_ = 0;
 		drawImage(src, alpha, src_w, src_h, dx, dy, dst_w, dst_h);
 		imageTint_ = tint;

@@ -1487,6 +1487,8 @@ const imageData565InteropSource: string[] = [
   "#include <memory>",
   "namespace gea {",
   "template <typename T> class TypedArray;",
+  "struct ClampedUint8;",
+  "namespace detail { template<class T> T typedArrayElement(double); }",
   "class ArrayBuffer;",
   "template <typename T> struct Ref;",
   "template <typename T, typename... Arguments> inline Ref<T> makeRef(Arguments&&... arguments);",
@@ -1633,7 +1635,7 @@ const imageData565InteropSource: string[] = [
   "// into the box, opaque like putImageData (the display may scale in hardware).",
   "template <typename D, typename X, typename Y, typename W, typename H>",
   "inline void canvasDrawImageData(gea::embedded::ui::CanvasRenderingContext2D &ctx, const ImageData565T<D> &image, const X &x, const Y &y,",
-  "                                const W &w, const H &h) {",
+  "                                const W &w, const H &h, bool bilinearBlocks = false) {",
   "  if (image.id < 0) return;",
   "  if constexpr (!imageData565ZeroCopy) {",
   "    if (!image.staging) return;",
@@ -1642,7 +1644,7 @@ const imageData565InteropSource: string[] = [
   "    gea::framework::graphics::pixel::native_t *dst = image.staging;",
   "    for (std::size_t i = 0; i < count; ++i) dst[i] = gea::framework::graphics::pixel::toNative(src[i]);",
   "  }",
-  "  ctx.putImage(image.id, canvasInt(x), canvasInt(y), canvasInt(w), canvasInt(h));",
+  "  ctx.putImage(image.id, canvasInt(x), canvasInt(y), canvasInt(w), canvasInt(h), bilinearBlocks);",
   "}",
   "",
   "// `putImageData(image, dx, dy, dirtyX, dirtyY, dirtyWidth, dirtyHeight)`: only",
@@ -1689,6 +1691,95 @@ const imageData565InteropSource: string[] = [
   "  ctx.drawPixelRows(rows, width, rw, rh, canvasInt(x) + rx, canvasInt(y) + ry);",
   "}",
   "",
+  ...`// A regular ImageData keeps observable RGBA bytes. Only the compiler can
+// request a packed image after proving there are no byte readers or aliases.
+template<class D = void> struct CanvasImageDataT {
+  using byte = std::conditional_t<std::is_void_v<D>, gea::ClampedUint8, gea::ClampedUint8>;
+  using array_type = gea::TypedArray<byte>;
+  double width = 0, height = 0;
+  std::size_t count = 0;
+  gea::Ref<array_type> data;
+  gea::framework::graphics::pixel::native_t *pixels = nullptr;
+  int id = -1;
+  std::shared_ptr<void> slot;
+};
+using CanvasImageData = CanvasImageDataT<>;
+
+template<class W, class H>
+inline auto canvasCreateImageData(gea::embedded::ui::CanvasRenderingContext2D &, W w, H h, bool packed = false) {
+  using namespace gea::framework::graphics;
+  CanvasImageDataT<std::conditional_t<true, void, W>> out;
+  const auto width = std::abs(static_cast<std::int64_t>(canvasInt(w)));
+  const auto height = std::abs(static_cast<std::int64_t>(canvasInt(h)));
+  if (!width || !height || width * height > 0x1fffffff) return out;
+  const auto count = static_cast<std::size_t>(width * height);
+  out.width = width;
+  out.height = height;
+  if (!packed) out.data = gea::makeRef<typename decltype(out)::array_type>(count * 4);
+  auto *pixels = static_cast<pixel::native_t *>(gea::framework::memory::Allocator::allocatePreferSpiram(count * sizeof(pixel::native_t), 128));
+  if (!pixels) return out;
+  std::fill_n(pixels, count, pixel::native_t{});
+  out.id = ImageStore::instance().registerBuffer(pixels, width, height, -1, true);
+  if (out.id < 0) { gea::framework::memory::Allocator::free(pixels); return out; }
+  out.count = count;
+  out.pixels = pixels;
+  out.slot = imageData565Slot(out.id);
+  return out;
+}
+
+template<class D, class I, class R, class G, class B>
+inline void canvasStoreOpaque(gea::embedded::ui::CanvasRenderingContext2D &, const CanvasImageDataT<D>& image, I i, R r, G g, B b) {
+  using Byte = typename CanvasImageDataT<D>::byte;
+  if (!(i >= 0 && i < image.count)) return;
+  const auto clamp = [](auto x) -> std::uint32_t {
+    if constexpr (std::is_integral_v<decltype(x)>) return x <= 0 ? 0 : x >= 255 ? 255 : x;
+    return gea::detail::typedArrayElement<Byte>(x).bits;
+  };
+  image.pixels[static_cast<std::size_t>(i)] = gea::framework::graphics::pixel::nativeFromRgba8888(
+      clamp(r) | (clamp(g) << 8) | (clamp(b) << 16) | 0xff000000u);
+}
+
+template<class D>
+inline void canvasUploadPixels(const CanvasImageDataT<D>& image, int x, int y, int w, int h) {
+  using namespace gea::framework::graphics;
+  if (!image.data || !image.pixels) return;
+  const auto *src = (*image.data).data();
+  const auto stride = static_cast<std::size_t>(image.width);
+  for (int row = y; row < y+h; ++row) {
+    auto i = row * stride + x;
+    for (int col = 0; col < w; ++col, ++i) {
+      const auto *p = src + i*4;
+      image.pixels[i] = pixel::nativeFromRgba8888(p[0].bits | (p[1].bits << 8) | (p[2].bits << 16) | (std::uint32_t(p[3].bits) << 24));
+    }
+  }
+}
+
+template<class D, class X, class Y>
+inline void canvasPutImageData(gea::embedded::ui::CanvasRenderingContext2D &ctx, const CanvasImageDataT<D>& image, X x, Y y) {
+  if (image.id < 0) return;
+  canvasUploadPixels(image, 0, 0, image.width, image.height);
+  ctx.putImage(image.id, canvasInt(x), canvasInt(y));
+}
+
+template<class D, class X, class Y, class RX, class RY, class RW, class RH>
+inline void canvasPutImageData(gea::embedded::ui::CanvasRenderingContext2D &ctx, const CanvasImageDataT<D>& image,
+                               X x, Y y, RX rx, RY ry, RW rw, RH rh) {
+  if (image.id < 0) return;
+  const std::int64_t a = canvasInt(rx), b = canvasInt(ry), c = a + canvasInt(rw), d = b + canvasInt(rh);
+  const auto left = std::max<std::int64_t>(0, std::min(a,c)), top = std::max<std::int64_t>(0, std::min(b,d));
+  const auto right = std::min<std::int64_t>(image.width, std::max(a,c)), bottom = std::min<std::int64_t>(image.height, std::max(b,d));
+  if (left >= right || top >= bottom) return;
+  canvasUploadPixels(image, left, top, right-left, bottom-top);
+  const int stride = image.width;
+  ctx.drawPixelRows(image.pixels + top*stride + left, stride, right-left, bottom-top, canvasInt(x)+left, canvasInt(y)+top);
+}
+
+template<class D, class X, class Y, class W, class H>
+inline void canvasDrawPixels(gea::embedded::ui::CanvasRenderingContext2D &ctx, const CanvasImageDataT<D>& image, X x, Y y, W w, H h) {
+  if (image.id < 0) return;
+  canvasUploadPixels(image, 0, 0, image.width, image.height);
+  ctx.putImage(image.id, canvasInt(x), canvasInt(y), canvasInt(w), canvasInt(h), true);
+}`.split("\n"),
 ];
 
 const domTextContentSetterSource = [

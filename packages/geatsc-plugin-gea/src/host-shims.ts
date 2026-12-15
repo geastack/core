@@ -447,6 +447,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           // `ctx.createImageData565(w, h)` yields this record (width, height, the
           // `data16` Uint16Array, and the image-store slot it is drawn through);
           // see `imageData565InteropSource` in cpp-ir.ts.
+          ImageData: "gea_ir::CanvasImageData",
           ImageData565: "gea_ir::ImageData565",
           // `touch.read()` yields this concrete {touching,x,y} struct. Without the
           // native mapping the binding boxes it to a gea_cpp_value whose fields the
@@ -2820,7 +2821,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             {
               emit: "({receiver}).width",
               returnType: "double",
-              receiverTypes: IMAGE_DATA_565_RECEIVER_TYPES,
+              receiverTypes: [...IMAGE_DATA_565_RECEIVER_TYPES, "gea_ir::CanvasImageData", "ImageData"],
             },
           ],
           height: [
@@ -2834,7 +2835,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             {
               emit: "({receiver}).height",
               returnType: "double",
-              receiverTypes: IMAGE_DATA_565_RECEIVER_TYPES,
+              receiverTypes: [...IMAGE_DATA_565_RECEIVER_TYPES, "gea_ir::CanvasImageData", "ImageData"],
             },
           ],
           data16: [
@@ -3106,6 +3107,11 @@ export function createGeaHostShims(): HostShimDefinitions {
             },
           ],
           data: [
+            {
+              emit: "({receiver}).data",
+              returnType: "gea::Ref<gea::TypedArray<gea::ClampedUint8>>",
+              receiverTypes: ["gea_ir::CanvasImageData", "ImageData"],
+            },
             {
               emit: "([&]() -> gea::Optional<std::string> { const auto* value = ({receiver}).characterData(); return value ? gea::Optional<std::string>(*value) : gea::Optional<std::string>{}; }())",
               returnType: "gea::Optional<std::string>",
@@ -3435,6 +3441,10 @@ export function createGeaHostShims(): HostShimDefinitions {
           drawImageRotated90CW:
             "gea_ir::canvasDrawImageRotated90CW($receiver, $args)",
           drawImageTiledX: "gea_ir::canvasDrawImageTiledX($receiver, $args)",
+          createImageData: "gea_ir::canvasCreateImageData($receiver, $args)",
+          __createPackedImage: "gea_ir::canvasCreateImageData($receiver, $args, true)",
+          __storeOpaque: "gea_ir::canvasStoreOpaque($receiver, $args)",
+          __drawPixels: "gea_ir::canvasDrawPixels($receiver, $args)",
           createImageData565:
             "gea_ir::canvasCreateImageData565($receiver, $args)",
           panelBufferCount: "gea_ir::canvasPanelBufferCount($receiver /*$args*/)",

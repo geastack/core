@@ -122,6 +122,9 @@ struct Command {
 	// DrawImageScaled: the image mixed with `color` at tint/255 (0: none).
 	std::uint8_t tint = 0;
 	bool pixelDouble = false;
+	bool bilinearBlocks = false;
+	// A snapshot, since the next frame can overwrite the same image in place.
+	std::uint8_t occupied[8]{};
 	const gea::framework::graphics::pixel::native_t *pixels = nullptr;
 	const std::uint8_t *alphaPixels = nullptr;
 	int srcWidth = 0;
@@ -294,6 +297,18 @@ inline void addRect(Rect *rects, int *count, int capacity, Rect rect, int width,
 inline void addCommandBounds(const Command &command, Rect *rects, int *count, int capacity, int width, int height)
 {
 	using Type = gea::platform::display::DisplayPresentCommandType;
+	if (command.type == Type::DrawImageScaled && command.bilinearBlocks) {
+		const int tw = ((command.srcWidth + 7) / 8) * 8;
+		const int th = ((command.srcHeight + 7) / 8) * 8;
+		for (int y = 0; y < 8; ++y) {
+			for (int x = 0; x < 8; ++x) {
+				if (!(command.occupied[y] & (1u << x))) continue;
+				addRect(rects, count, capacity, rectFromBox(command.x + x * tw, command.y + y * th,
+				        std::min(tw, command.w - x * tw), std::min(th, command.h - y * th)), width, height);
+			}
+		}
+		return;
+	}
 	if (command.type == Type::FillCirclesRgb565) {
 		const auto *circles = command.circleEntries();
 		const int limit = command.circlesCount;
@@ -371,8 +386,8 @@ inline bool commandsEqual(const Command &a, const Command &b)
 	case Type::DrawImageRotated90CW:
 		return a.pixels == b.pixels && a.alphaPixels == b.alphaPixels &&
 		       a.srcWidth == b.srcWidth && a.srcHeight == b.srcHeight &&
-		       a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.tint == b.tint && a.pixelDouble == b.pixelDouble &&
-		       a.radius == b.radius && (a.tint == 0 || a.color == b.color) && imagePixelsStable(a);
+		       a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.tint == b.tint && a.pixelDouble == b.pixelDouble && a.bilinearBlocks == b.bilinearBlocks &&
+		       a.radius == b.radius && ((a.tint == 0 && !a.bilinearBlocks) || a.color == b.color) && imagePixelsStable(a);
 	case Type::DrawImageTiledX:
 		return a.pixels == b.pixels && a.alphaPixels == b.alphaPixels &&
 		       a.srcWidth == b.srcWidth && a.srcHeight == b.srcHeight &&
@@ -572,7 +587,26 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 			out.radius = command.drawImageScaled.radius;
 			out.tint = command.drawImageScaled.tint;
 			out.pixelDouble = command.drawImageScaled.pixelDouble;
-			out.color = command.drawImageScaled.tint ? command.drawImageScaled.tintColor : 0;
+			out.bilinearBlocks = command.drawImageScaled.bilinearBlocks && !out.alphaPixels && !out.radius &&
+			                     !out.tint && out.alpha == 255 && out.w == 8LL * out.srcWidth && out.h == 8LL * out.srcHeight;
+			out.color = (command.drawImageScaled.tint || command.drawImageScaled.bilinearBlocks) ? command.drawImageScaled.tintColor : 0;
+			if (out.bilinearBlocks) {
+				// Include one source cell on every side for the filter footprint.
+				const int tw = (out.srcWidth + 7) / 8, th = (out.srcHeight + 7) / 8;
+				for (int y = 0; y < out.srcHeight; y += th) {
+					for (int x = 0; x < out.srcWidth; x += tw) {
+						const int right = std::min(x + tw + 1, out.srcWidth);
+						const int bottom = std::min(y + th + 1, out.srcHeight);
+						bool active = false;
+						for (int j = std::max(y - 1, 0); j < bottom && !active; ++j) {
+							const auto *row = out.pixels + std::size_t(j) * out.srcWidth;
+							for (int k = std::max(x - 1, 0); k < right; ++k)
+								if (row[k] != out.color) { active = true; break; }
+						}
+						if (active) out.occupied[y / th] |= 1u << (x / tw);
+					}
+				}
+			}
 			break;
 		case gea::platform::display::DisplayPresentCommandType::DrawImageRotated90CW:
 			if (!command.drawImageRotated90CW.pixels || command.drawImageRotated90CW.srcWidth <= 0 ||
@@ -878,7 +912,7 @@ inline void rasterCommandRows(gea::framework::graphics::Canvas &canvas,
 			                 command.x - ox, command.y - oy);
 		else
 			canvas.drawImage(command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight,
-			                 command.x - ox, command.y - oy, command.w, command.h, command.pixelDouble);
+			                 command.x - ox, command.y - oy, command.w, command.h, command.pixelDouble, command.bilinearBlocks);
 		canvas.setImageTint(0, 0);
 		break;
 	case Type::DrawImageRotated90CW:

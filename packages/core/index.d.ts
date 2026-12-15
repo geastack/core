@@ -1372,6 +1372,20 @@ export interface ImageProps extends DataAttributes {
   onFrame?: (frame: number) => void
 }
 
+export interface ImageData {
+  readonly width: number
+  readonly height: number
+  readonly data: Uint8ClampedArray
+}
+
+declare global {
+  /** Offscreen pixel upload followed by a scaled draw. */
+  interface OffscreenCanvas {
+    getContext(kind: '2d'): { putImageData(image: ImageData, dx: number, dy: number): void } | null
+  }
+  var OffscreenCanvas: { new (width: number, height: number): OffscreenCanvas }
+}
+
 export interface ImageData565 {
   readonly width: number
   readonly height: number
@@ -1733,6 +1747,16 @@ export interface AudioController {
 export declare const Audio: AudioController
 
 export interface CanvasRenderingContext2D {
+  createImageData(width: number, height: number): ImageData
+  putImageData(image: ImageData, dx: number, dy: number): void
+  putImageData(image: ImageData, dx: number, dy: number, dirtyX: number, dirtyY: number, dirtyWidth: number, dirtyHeight: number): void
+  drawImage(image: OffscreenCanvas, dx: number, dy: number, width: number, height: number): void
+  /** @internal Compiler-only operations for a closed image producer. */
+  __createPackedImage(width: number, height: number): ImageData
+  /** @internal */
+  __storeOpaque(image: ImageData, index: number, r: number, g: number, b: number): void
+  /** @internal */
+  __drawPixels(image: ImageData, dx: number, dy: number, width: number, height: number): void
   fillStyle: string | number
   strokeStyle: string | number
   globalAlpha: number
@@ -1873,7 +1897,10 @@ export interface CanvasRenderingContext2D {
    * into the image before it is scaled (on the accelerator too), so drawing it
    * again under a clip gives exactly the pixels the whole draw gave there.
    */
-  drawImageData(image: ImageData565, dx: number, dy: number, width: number, height: number): void
+  // At 8× and full opacity, bilinearBlocksOnFill selects a hardware resize
+  // or bilinear sampling at 2×2 block centres. Clear to the current fillStyle
+  // first: flat blocks of that colour may be skipped.
+  drawImageData(image: ImageData565, dx: number, dy: number, width: number, height: number, bilinearBlocksOnFill?: boolean): void
   /** Draw only the dirty rectangle of an `ImageData565`, at (dx + dirtyX, dy + dirtyY). */
   putImageData(
     image: ImageData565,

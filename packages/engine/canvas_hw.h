@@ -608,6 +608,56 @@ inline bool scale(const Picture &p, int x, int row0, const pixel::native_t *src,
 	return detail::timed(ok, t0, static_cast<std::size_t>(w) * h);
 }
 
+// As scale, for a visible part of the image (a canvas shown scaled whose
+// changed region is redrawn): the image is resampled only as far as the part
+// needs, not whole. The scaler's filter phase follows where its source block
+// starts (a block started on a later macro block comes out a step off the
+// whole image's pixels), so the job always starts at the image's origin and is
+// the whole-image job cut short: one macro block past the part, so the filter
+// across the cut stays out of what is copied. A two-pass ratio, or a part that
+// needs (nearly) all of the image, is left to scale.
+inline bool scaleRegion(const Picture &p, int x, int row0, const pixel::native_t *src, int srcW, int srcH, int dstW, int dstH, int vx,
+                        int vy, int w, int h)
+{
+	if (dstW <= srcW || dstH <= srcH || dstW > srcW * kMaxMagnification || dstH > srcH * kMaxMagnification) return false;
+	const AxisPlan ax = planAxis(srcW, dstW);
+	const AxisPlan ay = planAxis(srcH, dstH);
+	if (!ax.ok() || !ay.ok() || ax.twoPass() || ay.twoPass()) return scale(p, x, row0, src, srcW, srcH, dstW, dstH, vx, vy, w, h);
+	static const int mb = ppa_ll_srm_get_mb_size(PPA_LL_GET_HW) == PPA_LL_SRM_MB_SIZE_16_16 ? 16 : 32;
+	const int frag = PPA_LL_SRM_SCALING_FRAG_MAX;
+	// The part in the resampled image's pixels, and the macro blocks under it.
+	const int ix0 = vx + ax.crop(dstW), iy0 = vy + ay.crop(dstH);
+	const int outX = mb * ax.k1 / frag, outY = mb * ay.k1 / frag;
+	if (outX <= 0 || outY <= 0) return false;
+	const int bx0 = 0, by0 = 0;
+	const int bx1 = std::min((srcW + mb - 1) / mb, (ix0 + w - 1) / outX + 2);
+	const int by1 = std::min((srcH + mb - 1) / mb, (iy0 + h - 1) / outY + 2);
+	const int sx = bx0 * mb, sy = by0 * mb;
+	const int sw = std::min(srcW, bx1 * mb) - sx, sh = std::min(srcH, by1 * mb) - sy;
+	if (sw <= 0 || sh <= 0) return false;
+	if (static_cast<long long>(sw) * sh * 4 >= static_cast<long long>(srcW) * srcH * 3)
+		return scale(p, x, row0, src, srcW, srcH, dstW, dstH, vx, vy, w, h);
+	const int ow = detail::srmOut(sw, ax.k1), oh = detail::srmOut(sh, ay.k1);
+	const int ox = bx0 * outX, oy = by0 * outY;
+	const int cx = ix0 - ox, cy = iy0 - oy;
+	if (cx < 0 || cy < 0 || cx + w > ow || cy + h > oh) return scale(p, x, row0, src, srcW, srcH, dstW, dstH, vx, vy, w, h);
+	const std::int64_t t0 = esp_timer_get_time();
+	std::size_t bytes = 0;
+	pixel::native_t *s1 = detail::scratch(0, static_cast<std::size_t>(ow) * oh, &bytes);
+	if (!s1 || !detail::srm(src, srcW, srcH, sx, sy, sw, sh, kSwap, s1, bytes, ow, oh, 0, 0, ax.k1, ay.k1, false)) {
+		stats().failed++;
+		return false;
+	}
+	bool ok = true;
+	if (h > 2) ok = detail::finish(s1, ow, oh, cx, cy + 1, p, x, row0 + 1, w, h - 2, kSwap);
+	if (ok) {
+		for (const int r : {0, h - 1})
+			detail::rowFromScratch(detail::row(p, row0 + r) + x, s1 + static_cast<std::size_t>(cy + r) * ow + cx, w);
+		stats().scales++;
+	}
+	return detail::timed(ok, t0, static_cast<std::size_t>(w) * h);
+}
+
 
 }  // namespace gea::framework::graphics::canvas_hw
 
