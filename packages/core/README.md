@@ -147,9 +147,9 @@ API that registers any services and characteristics.
 ```ts
 import { BLE } from "@geastack/core";
 
-const SERVICE = "27D09841-A3F5-4D15-8738-7FED1E796131";
-const NOTIFY = "27D09842-A3F5-4D15-8738-7FED1E796131";
-const WRITE = "27D09843-A3F5-4D15-8738-7FED1E796131";
+const SERVICE = "06A90D01-EC4F-475D-A5B7-72DD7862672E";
+const NOTIFY = "06A90D02-EC4F-475D-A5B7-72DD7862672E";
+const WRITE = "06A90D03-EC4F-475D-A5B7-72DD7862672E";
 
 // Open it before init() where you can: then the service is registered when
 // Bluetooth starts, and nothing has to reconnect.

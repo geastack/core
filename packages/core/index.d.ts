@@ -1744,7 +1744,7 @@ export interface BluetoothPeripheralChannel {
   /**
    * Open the channel for this app, naming three 128-bit UUIDs: the service,
    * its notify characteristic and its write characteristic
-   * (`"27D09841-A3F5-4D15-8738-7FED1E796131"`). True when the channel is
+   * (`"06A90D01-EC4F-475D-A5B7-72DD7862672E"`). True when the channel is
    * open, or will be as soon as Bluetooth has registered the service; check
    * it, and tell the user when it is false.
    *

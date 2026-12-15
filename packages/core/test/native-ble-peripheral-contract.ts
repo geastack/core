@@ -5,9 +5,9 @@
 // every call answers "absent".
 import { BLE, bluetooth, Store } from '@geastack/core'
 
-const SERVICE = '27D09841-A3F5-4D15-8738-7FED1E796131'
-const NOTIFY = '27D09842-A3F5-4D15-8738-7FED1E796131'
-const WRITE = '27D09843-A3F5-4D15-8738-7FED1E796131'
+const SERVICE = '06A90D01-EC4F-475D-A5B7-72DD7862672E'
+const NOTIFY = '06A90D02-EC4F-475D-A5B7-72DD7862672E'
+const WRITE = '06A90D03-EC4F-475D-A5B7-72DD7862672E'
 
 console.log('open ' + String(BLE.peripheral.channel.open(SERVICE, NOTIFY, WRITE)))
 console.log('bound ' + String(bluetooth.peripheral.channel.bound()))
