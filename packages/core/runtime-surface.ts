@@ -224,3 +224,5 @@ export type {
   WebSocketMessageEvent,
   WiFiController,
 } from './index'
+
+export * from './runtime/sensor'

@@ -3937,3 +3937,5 @@ export interface PcmAudioStreamConstructor {
 declare global {
   const PcmAudioStream: PcmAudioStreamConstructor
 }
+
+export * from './runtime/sensor'
