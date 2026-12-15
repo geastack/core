@@ -254,6 +254,8 @@ public:
 	                                    int family_id, int size_px, pixel::native_t background);
 	// Font metrics only: no pixels or canvas state, so callers need no surface.
 	static int measureTextFontFamily(const char *text, int family_id, int size_px);
+	static bool measureTextInkX(const char *text, int family_id, int size_px, int &left, int &right);
+	static bool measureTextInkY(const char *text, int family_id, int size_px, int &top, int &bottom);
 	static int measureTextInkCenterFontFamily(const char *text, int family_id, int size_px);
 	static void measureTextFont(const char *text, int max_width, int font_id, int *out_w, int *out_h);
 	void fillRoundedRect(int x, int y, int w, int h, int tl, int tr, int br, int bl, pixel::native_t color);

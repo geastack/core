@@ -107,7 +107,12 @@ struct HeapCapsFree {
 
 static constexpr int kInlineCircleEntryCapacity = 32;
 
+using VerticalRun = gea::platform::display::DisplayVerticalRun;
+
 struct Command {
+    // Consecutive one-pixel strokes of a single paint, in painter order.
+    // x/y/w/h enclose the whole group for damage and chunk rejection.
+    std::vector<VerticalRun> verticalRuns;
 	// Value-initialising a vector element must not first zero a whole
 	// circle batch for every image, text or rectangle. Fields below carry
 	// their own defaults and only circle batches engage the inline array.
@@ -325,12 +330,13 @@ inline void addCommandBounds(const Command &command, Rect *rects, int *count, in
 // rewritten in place, so equal pointers say nothing about equal pixels.
 inline bool imagePixelsStable(const Command &command)
 {
-	return !gea::framework::graphics::ImageStore::instance().pixelsMayChange(command.pixels);
+	return !gea::framework::graphics::ImageStore::instance().pixelsMayChange(command.pixels, command.imageReference.id());
 }
 
 inline bool commandsEqual(const Command &a, const Command &b)
 {
 	if (a.type != b.type || a.alpha != b.alpha) return false;
+    if (!a.verticalRuns.empty() || !b.verticalRuns.empty()) return false;
 	using Type = gea::platform::display::DisplayPresentCommandType;
 	switch (a.type) {
 	case Type::Clear:
@@ -399,12 +405,12 @@ inline bool commandsEqual(const Command &a, const Command &b)
 	return false;
 }
 
-inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *commands, int commandCount, Frame &frame, bool bitmapSemantics = false)
+inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *commands, int commandCount, Frame &frame, bool bitmapSemantics = false, bool groupStrokes = false)
 {
 	frame.bitmapSemantics = bitmapSemantics;
 	frame.clear();
 	if (!commands || commandCount <= 0) return false;
-	frame.commands.reserve(static_cast<std::size_t>(commandCount));
+	frame.commands.reserve(static_cast<std::size_t>(groupStrokes ? std::min(commandCount, 64) : commandCount));
 	for (int i = 0; i < commandCount; i++) {
 		const auto &command = commands[i];
 		// Construct in place: even a single image command contains inline batch storage.
@@ -423,6 +429,24 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 			out.h = command.fillRectRgb565.h;
 			out.color = command.fillRectRgb565.color;
 			out.alpha = command.fillRectRgb565.alpha;
+			if (groupStrokes && command.fillRectRgb565.extraCount > 0) {
+				const auto &rect = command.fillRectRgb565;
+				if (out.w != 1 || !rect.extraRuns) return reject();
+				out.verticalRuns.reserve(rect.extraCount + 1);
+				out.verticalRuns.push_back({out.x, out.y, out.h});
+				out.verticalRuns.insert(out.verticalRuns.end(), rect.extraRuns, rect.extraRuns + rect.extraCount);
+				int right = out.x, bottom = out.y;
+				for (const auto &r : out.verticalRuns) {
+					if (r.x < -32768 || r.x > 32767 || r.y < -32768 || r.y > 32767 ||
+					    r.height <= 0 || r.height > 65535) return reject();
+					out.x = std::min(out.x, r.x);
+					out.y = std::min(out.y, r.y);
+					right = std::max(right, r.x + 1);
+					bottom = std::max(bottom, r.y + r.height);
+				}
+				out.w = right - out.x;
+				out.h = bottom - out.y;
+			}
 			break;
 		case gea::platform::display::DisplayPresentCommandType::StrokeRectRgb565:
 			out.x = command.strokeRectRgb565.x;
@@ -562,6 +586,7 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 		case gea::platform::display::DisplayPresentCommandType::DrawImage:
 			if (!command.drawImage.pixels || command.drawImage.srcWidth <= 0 || command.drawImage.srcHeight <= 0) return reject();
 			out.pixels = command.drawImage.pixels;
+			if (command.drawImage.imageSlotPlusOne > 0) imageHint = command.drawImage.imageSlotPlusOne - 1;
 			out.alphaPixels = command.drawImage.alphaPixels;
 			out.srcWidth = command.drawImage.srcWidth;
 			out.srcHeight = command.drawImage.srcHeight;
@@ -648,8 +673,9 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 			out.alpha = command.fillText.alpha;
 			break;
 		}
-		out.imageReference = gea::framework::graphics::ImageReference(
-			gea::framework::graphics::ImageStore::instance().idForPixels(out.pixels, imageHint));
+		if (out.pixels)
+			out.imageReference = gea::framework::graphics::ImageReference(
+				gea::framework::graphics::ImageStore::instance().idForPixels(out.pixels, imageHint));
 	}
 	return true;
 }
@@ -659,6 +685,7 @@ inline bool frameHasOpaqueBase(const Frame &frame, int width, int height)
 	if (frame.commands.empty()) return false;
 	const Command &first = frame.commands.front();
 	using Type = gea::platform::display::DisplayPresentCommandType;
+	if (!first.verticalRuns.empty()) return false;
 	if (first.type == Type::Clear) return true;
 	if (first.alpha != 255) return false;
 	Rect bounds;
@@ -809,7 +836,14 @@ inline void rasterCommandRows(gea::framework::graphics::Canvas &canvas,
 	case Type::Clear:
 		break;
 	case Type::FillRectRgb565:
-		// Present replay fills a fresh flush chunk from scratch, so Canvas::fillRect's
+		if (!command.verticalRuns.empty()) {
+             for (const auto &r : command.verticalRuns) {
+                 if (r.y >= row + chunkRows || r.y + r.height <= row) continue;
+                 canvas.fillRect(r.x - ox, r.y - oy, 1, r.height, command.color);
+             }
+             break;
+         }
+        // Present replay fills a fresh flush chunk from scratch, so Canvas::fillRect's
 		// persistent-surface optimizations (per-pixel dst-compare to skip unchanged pixels +
 		// run-based markDirty) are pure overhead here — every pixel is new and the present
 		// already owns the dirty region. Opaque rects (the full-screen background + floor

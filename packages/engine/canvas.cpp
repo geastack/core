@@ -4043,6 +4043,48 @@ void Canvas::drawTextFontFamilyOnBackground(const char *text, int x, int y, pixe
 // the atlas: both ask `FontRegistry::rasterizedFamily`, which is exactly what the
 // no-atlas `drawTextFontFamily` above asks, and an invalid font answers 0 either
 // way.
+// Horizontal ink bounds, including glyph overhang and kerning. A strip
+// outside this interval can skip the entire draw, even for italic text.
+bool Canvas::measureTextInkX(const char *text, int family_id, int size_px, int &left, int &right)
+{
+	if (!text || family_id < 0) return false;
+	const auto font = FontRegistry::rasterizedFamily(family_id, size_px);
+	if (!font.valid()) return false;
+	int pen = 0;
+	left = right = 0;
+	for (const char *p = text; *p;) {
+		const int cp = nextUtf8Codepoint(p);
+		if (cp == '\n') { pen = 0; continue; }
+		Glyph glyph{};
+		if (font.glyph(cp, &glyph)) {
+			left = std::min(left, pen + glyph.bearingX);
+			right = std::max(right, pen + glyph.bearingX + glyph.width);
+		}
+		pen += font.advance(cp, peekUtf8Codepoint(p));
+	}
+	return true;
+}
+
+bool Canvas::measureTextInkY(const char *text, int family_id, int size_px, int &top, int &bottom)
+{
+    if (!text || family_id < 0) return false;
+    const auto font = FontRegistry::rasterizedFamily(family_id, size_px);
+    if (!font.valid()) return false;
+    int line = 0;
+    top = INT32_MAX;
+    bottom = INT32_MIN;
+    for (const char *p = text; *p;) {
+        const int cp = nextUtf8Codepoint(p);
+        if (cp == '\n') { line += font.lineHeight(); continue; }
+        Glyph glyph{};
+        if (!font.glyph(cp, &glyph) || glyph.height <= 0) continue;
+        const int y = line + font.ascender() - glyph.bearingY;
+        top = std::min(top, y);
+        bottom = std::max(bottom, y + glyph.height - 1);
+    }
+    return top <= bottom;
+}
+
 int Canvas::measureTextFontFamily(const char *text, int family_id, int size_px)
 {
 	if (!text) return 0;

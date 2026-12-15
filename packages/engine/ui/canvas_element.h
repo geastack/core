@@ -104,6 +104,7 @@ enum class CanvasPresentCommandType : std::uint8_t {
 };
 
 struct CanvasPresentCommand {
+	std::vector<gea::platform::display::DisplayVerticalRun> extraStrokes;
 	gea::framework::graphics::ImageReference imageReference;
 	CanvasPresentCommandType type = CanvasPresentCommandType::Clear;
 	gea::framework::graphics::pixel::native_t clearColor = 0;
@@ -377,7 +378,7 @@ private:
 	bool recordingPresentBatch() const;
 	void prepareBitmapOnlyDraw();
 	bool retainNumericBatch();
-	std::vector<gea::platform::display::DisplayPresentCommand> displayPresentCommands() const;
+	std::vector<gea::platform::display::DisplayPresentCommand> displayPresentCommands(bool compact = false) const;
 	void appendPresentClear(gea::framework::graphics::pixel::native_t color);
 	void appendPresentFillRect(int x, int y, int w, int h, gea::framework::graphics::pixel::native_t color);
 	void appendPresentStrokeRect(int x, int y, int w, int h, gea::framework::graphics::pixel::native_t color);
@@ -428,7 +429,7 @@ private:
 	                            int srcWidth,
 	                            int srcHeight,
 	                            int x,
-	                            int y);
+	                            int y, int imageId = -1);
 	void appendPresentDrawImageScaled(int imageId, const gea::framework::graphics::pixel::native_t *pixels,
 	                                  const std::uint8_t *alphaPixels,
 	                                  int srcWidth,

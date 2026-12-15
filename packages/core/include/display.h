@@ -84,6 +84,8 @@ enum class DisplayPresentCommandType : uint8_t {
 	FillTrianglesRgb565
 };
 
+struct DisplayVerticalRun { int x, y, height; };
+
 struct DisplayPresentCommand {
 	DisplayPresentCommandType type = DisplayPresentCommandType::Clear;
 	union {
@@ -97,6 +99,8 @@ struct DisplayPresentCommand {
 			int h;
 			gea::framework::graphics::pixel::native_t color;
 			uint8_t alpha;
+			const DisplayVerticalRun *extraRuns;
+			int extraCount;
 		} fillRectRgb565;
 		struct {
 			int x;
@@ -152,6 +156,7 @@ struct DisplayPresentCommand {
 			int x;
 			int y;
 			uint8_t alpha;
+			int imageSlotPlusOne;
 		} drawImage;
 		struct {
 			const gea::framework::graphics::pixel::native_t *pixels;

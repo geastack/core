@@ -137,6 +137,12 @@ public:
 	// app rewrites in place. The present diff never treats such an image as
 	// unchanged from the previous frame.
 	bool pixelsMayChange(const pixel::native_t *pixels) const;
+	bool pixelsMayChange(const pixel::native_t *pixels, int hint) const
+	{
+		if (pixels && hint >= 0 && hint < kImageMax && used_[hint] && images_[hint].pixels == pixels)
+			return images_[hint].mutablePixels;
+		return pixelsMayChange(pixels);
+	}
 
 	int width(int id) const;
 	int height(int id) const;
