@@ -154,7 +154,11 @@ namespace {
 // Without PSRAM the sprites would eat internal RAM, so only large text caches.
 #ifndef GEA_EMBEDDED_TEXT_SPRITE_SLOTS
 #if defined(CONFIG_SPIRAM) && CONFIG_SPIRAM
+#if GEA_EMBEDDED_DISPLAY_LAYER_CACHE
+#define GEA_EMBEDDED_TEXT_SPRITE_SLOTS 64
+#else
 #define GEA_EMBEDDED_TEXT_SPRITE_SLOTS 32
+#endif
 #else
 #define GEA_EMBEDDED_TEXT_SPRITE_SLOTS 4
 #endif

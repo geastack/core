@@ -50,9 +50,8 @@ const outCpp = path.resolve(readOption('--out-cpp') ?? fail('missing --out-cpp <
 // app, so each is named `lottie/<file>`; the file name carries its hash.
 const lottieDir = readOption('--lottie-dir')
 const manifestPath = path.join(appDir, 'package.json')
-const compileTimeOnly = compileTimeOnlyAssetPaths(
-  fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : {},
-)
+const manifest = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : {}
+const compileTimeOnly = compileTimeOnlyAssetPaths(manifest)
 
 // An entry ending in `/` is a folder none of whose files is embedded.
 const compileTimeOnlyDirs = new Set()
@@ -347,6 +346,38 @@ if (assets.length === 0) {
   parts.push('  return false;')
   parts.push('}')
   parts.push('')
+}
+
+// Keep the encoded asset for byte APIs. Only immutable opaque backgrounds can
+// be read directly from the S3 flash mapping without a decoder or alpha plane.
+const esp = manifest.gea?.targets?.esp32
+if (!bundle && [esp, ...Object.values(esp?.boards ?? {})].some(b => b?.display?.layerCache === true)) {
+  const cases = []
+  let remaining = 3 * 1024 * 1024
+  parts.push('#ifdef ESP_PLATFORM', '#include "sdkconfig.h"', '#if CONFIG_IDF_TARGET_ESP32S3 && GEA_EMBEDDED_DISPLAY_LAYER_CACHE')
+  for (const { symbol, data } of bundleEntries.values()) {
+    if (data.length < 33 || data.toString('hex', 0, 8) !== '89504e470d0a1a0a' ||
+        data[24] !== 8 || data[25] !== 2 || data.includes('tRNS') || data.includes('acTL')) continue
+    const w = data.readUInt32BE(16), h = data.readUInt32BE(20)
+    if (w * h < 65536 || w * h * 2 > remaining) continue
+    const sharp = (await import('sharp')).default
+    const { data: rgb, info } = await sharp(data, { ignoreIcc: true }).raw().toBuffer({ resolveWithObject: true })
+    if (info.channels !== 3 || info.width !== w || info.height !== h) continue
+    remaining -= w * h * 2
+    parts.push(`alignas(16) static const unsigned short ${symbol}_panel[] = {`)
+    for (let y = 0, i = 0; y < h; ++y) {
+      const row = []
+      for (let x = 0; x < w; ++x, i += 3) {
+        const c = ((rgb[i] >> 3) << 11) | ((rgb[i+1] >> 2) << 5) | (rgb[i+2] >> 3)
+        row.push((c >> 8) | ((c & 255) << 8))
+      }
+      parts.push(row.join(',') + ',')
+    }
+    parts.push('};')
+    cases.push(`  if (src == ${symbol} && len == ${symbol}_len && w == ${w} && h == ${h}) return ${symbol}_panel;`)
+  }
+  parts.push('extern "C" __attribute__((weak)) const unsigned short *gea_embedded_rgb565(const unsigned char *src, unsigned long len, int w, int h) {',
+    ...cases, '  return nullptr;', '}', '#endif', '#endif')
 }
 
 writeFileIfChanged(outCpp, parts.join('\n'))

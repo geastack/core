@@ -1837,9 +1837,17 @@ CanvasRenderingContext2D::displayPresentCommands(bool compact) const
 
 	std::vector<gea::platform::display::DisplayPresentCommand> commands;
 	std::size_t capacity = state_->presentCommandCount_;
-    if (!compact) for (std::size_t i = 0; i < state_->presentCommandCount_; ++i)
-        if (state_->presentCommands_[i].type == CanvasPresentCommandType::FillRectRgb565)
-            capacity += state_->presentCommands_[i].extraStrokes.size();
+	// Only large runs justify a separate vector in the replay frame.
+	// Keep short runs as individual commands even if their alpha happens
+	// to match for one frame during an animation.
+	auto grouped = [compact](const CanvasPresentCommand &c) {
+		return compact && c.extraStrokes.size() >= 15;
+	};
+	for (std::size_t i = 0; i < state_->presentCommandCount_; ++i) {
+		const auto &c = state_->presentCommands_[i];
+		if (c.type == CanvasPresentCommandType::FillRectRgb565 && !grouped(c))
+			capacity += c.extraStrokes.size();
+	}
     commands.reserve(capacity);
 	for (std::size_t commandIndex = 0; commandIndex < state_->presentCommandCount_; ++commandIndex)
 	{
@@ -1924,12 +1932,12 @@ CanvasRenderingContext2D::displayPresentCommands(bool compact) const
 									   command.fontSizePx,	 command.alpha};
 			break;
 		}
-		if (compact && command.type == CanvasPresentCommandType::FillRectRgb565) {
+		if (command.type == CanvasPresentCommandType::FillRectRgb565 && grouped(command)) {
 			displayCommand.fillRectRgb565.extraRuns = command.extraStrokes.data();
 			displayCommand.fillRectRgb565.extraCount = static_cast<int>(command.extraStrokes.size());
 		}
 		commands.push_back(displayCommand);
-        if (!compact && command.type == CanvasPresentCommandType::FillRectRgb565) {
+        if (command.type == CanvasPresentCommandType::FillRectRgb565 && !grouped(command)) {
             for (const auto &r : command.extraStrokes) {
                 displayCommand.fillRectRgb565.x = r.x;
                 displayCommand.fillRectRgb565.y = r.y;
