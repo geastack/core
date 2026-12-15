@@ -42,6 +42,25 @@ test('I2C shares defaults and does a single repeated-start transfer into the req
   assert.deepEqual(calls, [[118, -1, -1, 100000], [5, 208, 1], [5, 0, 0], [5, 3], [5, 2], [5, 9, 1], [5]])
 })
 
+test('timer, GPIO and combined wake sources are validated before shutdown', () => {
+  const calls = []
+  const { Power } = runtime('device-power', { __gea_DevicePower: {
+    sleep(...args) { calls.push(args); return true },
+    reason() { return 2 },
+    external(on) { return on },
+    radioSleep() { return false },
+  } })
+  for (const bad of [{}, { seconds: -1 }, { seconds: NaN }, { wakePin: 64 }, { wakePin: 1.2 }])
+    assert.throws(() => Power.deepSleep(bad), /Invalid/)
+  Power.deepSleep({ seconds: 3 })
+  Power.deepSleep({ wakePin: 0 })
+  Power.deepSleep({ seconds: 60, wakePin: 21, wakeHigh: true })
+  assert.deepEqual(calls, [[3, -1, false], [0, 0, false], [60, 21, true]])
+  assert.equal(Power.wakeReason(), 'gpio')
+  assert.equal(Power.sleepRadio(), false)
+  assert.equal(Power.setExternalPower(true), true)
+})
+
 test('register helpers use the same I2C bus and enforce byte boundaries', () => {
   const calls = []
   const { I2C } = runtime('i2c', { __gea_I2C: {

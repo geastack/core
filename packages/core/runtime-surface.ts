@@ -227,3 +227,4 @@ export type {
 
 export * from './runtime/i2c'
 export * from './runtime/sensor'
+export * from './runtime/device-power'

@@ -8,12 +8,20 @@ namespace device_io {
 int open(int address, int data, int clock, int hz);
 void close(int handle);
 bool transfer(int handle, const uint8_t *tx, size_t n, uint8_t *rx, size_t m);
+bool sleep(double seconds, int pin, bool high);
+int reason();
+bool external(bool on);
+bool radioSleep();
 }
 #else
 namespace device_io {
 inline int open(int, int, int, int) { return 0; }
 inline void close(int) {}
 inline bool transfer(int, const uint8_t *, size_t, uint8_t *, size_t) { return false; }
+inline bool sleep(double, int, bool) { return false; }
+inline int reason() { return 0; }
+inline bool external(bool) { return false; }
+inline bool radioSleep() { return false; }
 }
 #endif
 
@@ -31,4 +39,11 @@ struct I2CFacade {
   }
 };
 inline constexpr I2CFacade I2C{};
+struct DevicePowerFacade {
+  bool sleep(double seconds, double pin, bool high) const { return device_io::sleep(seconds, pin, high); }
+  double reason() const { return device_io::reason(); }
+  bool external(bool on) const { return device_io::external(on); }
+  bool radioSleep() const { return device_io::radioSleep(); }
+};
+inline constexpr DevicePowerFacade DevicePower{};
 }
