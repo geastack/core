@@ -120,6 +120,7 @@ function frame() {
   const bytes = BLE.central.read(SERVICE, MEASUREMENT); // notifications since the last frame
   requestAnimationFrame(frame);
 }
+requestAnimationFrame(frame);
 ```
 
 Scan results stay one entry per peripheral (`scanIdAt`, `scanNameAt`,
