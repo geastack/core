@@ -1,3 +1,4 @@
+/// <reference path="./embedded-i2c.d.ts" />
 /// <reference path="./css.d.ts" />
 
 export type * from './workers'
@@ -3938,4 +3939,5 @@ declare global {
   const PcmAudioStream: PcmAudioStreamConstructor
 }
 
+export * from './runtime/i2c'
 export * from './runtime/sensor'

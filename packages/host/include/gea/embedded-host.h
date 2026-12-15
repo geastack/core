@@ -28,6 +28,7 @@
 #include "host/buttons.h"
 #include "host/gpio.h"
 #include "host/uart.h"
+#include "host/device_io.h"
 #include "host/lora.h"
 #include "host/esp_now.h"
 #include "host/magnetometer.h"

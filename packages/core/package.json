@@ -34,6 +34,7 @@
   "files": [
     "app_frame_perf.cpp",
     "css.d.ts",
+    "embedded-i2c.d.ts",
     "workers.d.ts",
     "audio-worklet.d.ts",
     "typed-arrays.d.ts",

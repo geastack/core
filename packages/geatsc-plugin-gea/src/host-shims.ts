@@ -663,6 +663,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           __gea_LoRa: "gea::host::LoRa",
           __gea_EspNow: "gea::host::EspNow",
           __gea_Magnetometer: "gea::host::Magnetometer",
+          __gea_I2C: "gea::host::I2C",
           __gea_Uart: "gea::host::Uart",
           __gea_Led: "gea::host::Led",
           __gea_Clock: "gea::host::Clock",
@@ -1640,6 +1641,11 @@ export function createGeaHostShims(): HostShimDefinitions {
             send: "gea::host::EspNow.send",
             receive: "gea::host::EspNow.receive",
           },
+          __gea_I2C: {
+            open: "gea::host::I2C.open",
+            close: "gea::host::I2C.close",
+            transfer: "gea::host::I2C.transfer",
+          },
           __gea_Uart: {
             open: "gea::host::Uart.open",
             isOpen: "gea::host::Uart.isOpen",
@@ -1933,6 +1939,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           __gea_LoRa: ["sender", "available", "open", "rssi", "snr", "close", "unsubscribe"],
           __gea_EspNow: ["open", "isOpen", "canSend", "setMaxTxPower", "getMaxTxPower", "close"],
           __gea_Magnetometer: ["open", "close", "count"],
+          __gea_I2C: ["open", "close"],
           __gea_Uart: ["open", "isOpen", "close", "available", "writable"],
           Led: ["set", "off", "attach", "setPixel", "show", "detach"],
           __gea_Led: ["set", "off", "attach", "setPixel", "show", "detach"],

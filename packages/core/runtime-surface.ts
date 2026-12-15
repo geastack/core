@@ -225,4 +225,5 @@ export type {
   WiFiController,
 } from './index'
 
+export * from './runtime/i2c'
 export * from './runtime/sensor'

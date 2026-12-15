@@ -166,6 +166,7 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ...geaLoRaWANHostMethods.map((method): [string, string[]] => [`gea::host::LoRaWAN.${method}`, geaHostDeclarations]),
       ...geaLoRaHostMethods.map((method): [string, string[]] => [`gea::host::LoRa.${method}`, geaHostDeclarations]),
       ...geaEspNowHostMethods.map((method): [string, string[]] => [`gea::host::EspNow.${method}`, geaHostDeclarations]),
+      ...['open', 'close', 'transfer'].map((method): [string, string[]] => [`gea::host::I2C.${method}`, geaHostDeclarations]),
       ...geaUartHostMethods.map((method): [string, string[]] => [`gea::host::Uart.${method}`, geaHostDeclarations]),
       ...geaLedHostMethods.map((method): [string, string[]] => [`gea::host::Led.${method}`, geaHostDeclarations]),
       ...geaClockHostMethods.map((method): [string, string[]] => [`gea::host::Clock.${method}`, geaHostDeclarations]),
