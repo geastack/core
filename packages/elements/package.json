@@ -41,6 +41,6 @@
   },
   "sideEffects": false,
   "dependencies": {
-    "@geastack/core": "^0.1.92"
+    "@geastack/core": "^0.1.96"
   }
 }

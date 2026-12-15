@@ -186,6 +186,30 @@ constexpr std::uint16_t toRgb565(std::uint16_t pixel)
 #endif
 }
 
+// ImageData565 keeps 16-bit words even on displays using a different format.
+// Convert a packed value at the producer, without exchanging adjacent pixels.
+constexpr std::int32_t native565(std::int32_t word)
+{
+#if GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565
+	return fromRgb565(static_cast<std::uint16_t>(word));
+#else
+	return static_cast<std::uint16_t>(word);
+#endif
+}
+
+constexpr std::int32_t standard565(std::int32_t word) { return native565(word); }
+
+constexpr std::int32_t native565Pair(std::uint32_t pair)
+{
+#if GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565 && GEA_EMBEDDED_PIXEL_PANEL_ENDIAN
+	return static_cast<std::int32_t>(((pair & 0x00ff00ffu) << 8) | ((pair >> 8) & 0x00ff00ffu));
+#else
+	return static_cast<std::int32_t>(pair);
+#endif
+}
+
+constexpr std::int32_t standard565Pair(std::uint32_t pair) { return native565Pair(pair); }
+
 constexpr std::uint16_t rgb565FromRgb888(int r, int g, int b)
 {
 	return static_cast<std::uint16_t>(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));

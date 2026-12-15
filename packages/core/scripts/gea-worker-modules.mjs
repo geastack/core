@@ -1,8 +1,9 @@
+import { inertPluginInstance } from "@geastack/compiler/plugin";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const require = createRequire(new URL("../package.json", import.meta.url));
 const { parse } = require("@babel/parser");
@@ -190,3 +191,62 @@ export function validateWorkletRegistrations(ts, entry, implementation) {
     if (!source.isDeclarationFile && fs.realpathSync(source.fileName) !== platformFile) visit(source);
   }
 }
+
+// Installed only for a cooperative worker's compilation, including its
+// imported helpers. Keep yields at source statement boundaries: an IRQ could
+// interrupt malloc, atomics or the middle of a runtime reference-count update.
+const checkpoint = "__geaWorkerCheckpoint";
+export function workerLoopCheckpoints({ fileName, text }) {
+  if (/\.d\.[cm]?ts$/.test(fileName) || !/\b(for|while|do)\b/.test(text))
+    return null;
+  const ast = parse(text, {
+    sourceType: "unambiguous",
+    plugins: ["typescript", ...(/\.[jt]sx$/.test(fileName) ? ["jsx"] : [])],
+  });
+  const edits = [];
+  traverse(ast, {
+    Loop(loop) {
+      if (loop.scope.hasBinding(checkpoint))
+        throw new Error(`${fileName}: reserved worker binding ${checkpoint}`);
+      const body = loop.node.body;
+      const call = `${checkpoint}();`;
+      if (body.type === "BlockStatement") {
+        edits.push([body.start + 1, call]);
+      } else {
+        edits.push([body.start, "{" + call], [body.end, "}"]);
+      }
+    },
+  });
+  if (!edits.length) return null;
+  for (const [at, insert] of edits.sort((a, b) => b[0] - a[0]))
+    text = text.slice(0, at) + insert + text.slice(at);
+  if (/\.[cm]?jsx?$/.test(fileName)) {
+    // JavaScript rejects TypeScript signature declarations. Import the
+    // ambient host function from this installation's worker declarations.
+    const types = fileURLToPath(new URL("../workers.d.ts", import.meta.url));
+    const specifier = types.slice(0, -5).replaceAll("\\", "/");
+    return text + `\nimport { ${checkpoint} } from ${JSON.stringify(specifier)};\n`;
+  }
+  return text + `\ndeclare function ${checkpoint}(): void;\n`;
+}
+
+export const geatscPlugin = {
+  name: "gea-cooperative-worker",
+  instantiate() {
+    return {
+      ...inertPluginInstance,
+      transformSource: workerLoopCheckpoints,
+      capabilities: {
+        ...inertPluginInstance.capabilities,
+        hostFunctions: new Map([[checkpoint, "geaWorkerPoll"]]),
+        hostPreambles: new Map([
+          ["geaWorkerPoll", [
+            'extern "C" void gea_worker_checkpoint();',
+            'extern "C" volatile bool gea_worker_tick;',
+            'inline void geaWorkerPoll() { if (gea_worker_tick) gea_worker_checkpoint(); }',
+          ]],
+        ]),
+      },
+    };
+  },
+};

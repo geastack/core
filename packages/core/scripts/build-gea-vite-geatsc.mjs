@@ -4804,6 +4804,9 @@ if (nativeModules.size) {
       '--entry-symbol', module.symbol, '--isolate-symbols', '--realm-storage',
       '--plugin-option', `gea.microtasks-namespace=gea::framework::app::generated::gea_${module.kind}_${module.id}`,
     ]
+    if (module.kind === 'worker' && hasFlag('--cooperative-workers')) {
+      moduleArgs.push('--plugin', path.join(coreRoot, 'scripts/gea-worker-modules.mjs'))
+    }
     if (cxxStandard) moduleArgs.push('--cxx-standard', cxxStandard)
     run('node', [...geatscNodeArgs, ...moduleArgs])
     const list = fs.readFileSync(path.join(moduleOut, 'geatsc-sources.txt'), 'utf8').split(/\r?\n/).filter(Boolean)

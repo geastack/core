@@ -3594,6 +3594,10 @@ export function createGeaHostShims(): HostShimDefinitions {
           clearTimeout: "gea::host::clearTimeout",
           setInterval: "gea::host::setInterval",
           clearInterval: "gea::host::clearInterval",
+          native565: "gea::framework::graphics::pixel::native565",
+          standard565: "gea::framework::graphics::pixel::standard565",
+          native565Pair: "gea::framework::graphics::pixel::native565Pair",
+          standard565Pair: "gea::framework::graphics::pixel::standard565Pair",
           // Author a native pixel directly. Lowers to the constexpr
           // nativeColorValue(r,g,b), so literal args fold to a native pixel constant at
           // build time and the result is a NativeColor marker (see the Rgb565
@@ -3632,6 +3636,10 @@ export function createGeaHostShims(): HostShimDefinitions {
         embeddedHostFunctionReturnTypes: {
           matchMedia: "gea::embedded::ui::MediaQueryMatch",
           getComputedStyle: "gea::embedded::ui::NativeComputedStyle",
+          native565: "std::int32_t",
+          standard565: "std::int32_t",
+          native565Pair: "std::int32_t",
+          standard565Pair: "std::int32_t",
           // Native-pixel marker. Registered so an inferred `const COLORS =
           // [rgb565(...), ...]` (no annotation) still lowers to a
           // `std::vector<NativeColor>`, and the value flows native through the canvas

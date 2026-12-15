@@ -5124,10 +5124,48 @@ void Canvas::drawImage(
 
 void Canvas::drawImage(
 	const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h,
-	int dx, int dy, int dst_w, int dst_h)
+	int dx, int dy, int dst_w, int dst_h, bool pixelDouble)
 {
 	if (!pixels_ || !src) return;
 	if (dst_w <= 0 || dst_h <= 0 || src_w <= 0 || src_h <= 0) return;
+
+	// Opaque ImageData at exactly 2x. Keep the source phase when a display
+	// strip or clip begins halfway through a pair. Never filter photo draws here.
+	if (pixelDouble && !alpha && globalAlpha_ == 255 && !imageTint_ &&
+	    dst_w == 2LL * src_w && dst_h == 2LL * src_h) {
+		const auto &clip = clipStack_[clipDepth_];
+		const int x0 = std::max(dx, std::max(0, int(clip.x0)));
+		const int y0 = std::max(dy, std::max(0, int(clip.y0)));
+		const int x1 = std::min(dx + dst_w, std::min(int(width_), int(clip.x1) + 1));
+		const int y1 = std::min(dy + dst_h, std::min(int(height_), int(clip.y1) + 1));
+		if (x0 >= x1 || y0 >= y1) return;
+		for (int y = y0; y < y1; ++y) {
+			const auto *row = src + ((y - dy) >> 1) * src_w;
+#if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+			if (landscapeRot_) {
+				for (int x = x0; x < x1; ++x) rotSet(x, y, row[(x - dx) >> 1]);
+				continue;
+			}
+#endif
+#if GEA_PIXEL_STORAGE_PACKED
+			auto *dst = packedRow(rowToPhysical(y));
+			for (int x = x0; x < x1; ++x) pixel::packed::set(dst, x, row[(x - dx) >> 1]);
+#else
+			auto *dst = pixels_ + rowToPhysical(y) * stride_;
+			int x = x0;
+			const auto *in = row + ((x - dx) >> 1);
+			if ((x - dx) & 1) dst[x++] = *in++;
+			for (; x + 1 < x1; x += 2) {
+				const auto color = *in++;
+				dst[x] = color;
+				dst[x + 1] = color;
+			}
+			if (x < x1) dst[x] = *in;
+#endif
+		}
+		markDirtyClipped(x0, y0, x1 - 1, y1 - 1);
+		return;
+	}
 
 	// An image tint (setImageTint): the PPA mixes it into the source before it
 	// scales it; anywhere else the image is drawn and its box then mixed with

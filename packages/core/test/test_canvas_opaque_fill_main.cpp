@@ -23,6 +23,18 @@ namespace pixel = gea::framework::graphics::pixel;
 using namespace gea::embedded::ui;
 using namespace gea::embedded::test;
 
+// A pair is two consecutive ImageData565 words, including when written
+// through a Uint32Array. Swapping the entire 32-bit value reverses them.
+static_assert(pixel::standard565(pixel::native565(0xf81f)) == 0xf81f);
+static_assert(pixel::standard565Pair(pixel::native565Pair(0x07e0f800u)) == 0x07e0f800);
+#if GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565 && GEA_EMBEDDED_PIXEL_PANEL_ENDIAN
+static_assert(pixel::native565(0x0843) == 0x4308);
+static_assert(static_cast<std::uint32_t>(pixel::native565Pair(0x07e0f800u)) == 0xe00700f8u);
+#else
+static_assert(pixel::native565(0x0843) == 0x0843);
+static_assert(pixel::native565Pair(0x07e0f800u) == 0x07e0f800);
+#endif
+
 void checkRect(int x, int y, int width, int height, pixel::native_t expected) {
   for (int row = y; row < y + height; ++row) {
     for (int column = x; column < x + width; ++column) {
@@ -152,6 +164,20 @@ int main() {
       for (int physical = 0; physical < 11; ++physical)
         for (int column = 0; column < stride; ++column)
           assert(at(physical, column) == base);
+      // Both axes start on the second half of a doubled sample. A screen
+      // strip must keep the original sampling phase, including odd widths.
+      const pixel::native_t tile[] = {color, base, color, base, color, base};
+      canvas.pushClip(2, 2, 4, 3);
+      canvas.drawImage(tile, nullptr, 3, 2, 1, 1, 6, 4, true);
+      canvas.popClip();
+      for (int y = 0; y < 11; ++y) {
+        for (int x = 0; x < stride; ++x) {
+          const auto expected = x >= 2 && x < 6 && y >= 2 && y < 5
+              ? tile[((y - 1) / 2) * 3 + (x - 1) / 2] : base;
+          assert(at(canvas.rowToPhysical(y), x) == expected);
+        }
+      }
+      canvas.clear(base);
       canvas.setGlobalAlpha(127);
       canvas.fillRect(0, 0, 19, 11, color);
       const auto blended = pixel::blendNative(color, base, 127);

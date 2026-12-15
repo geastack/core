@@ -131,6 +131,7 @@ struct CanvasPresentCommand {
 	std::uint8_t alpha = 255;
 	// DrawImageScaled: the image mixed with `color` at tint/255 (0: none).
 	std::uint8_t tint = 0;
+	bool pixelDouble = false;
 	std::string text;
 	std::vector<std::uint16_t> xs;
 	std::vector<std::uint16_t> ys;
@@ -184,6 +185,7 @@ struct CanvasContextState {
 	// drawImageData under way at a globalAlpha below 1: the image mixed with
 	// imageTintColor_ (the fillStyle) at imageTint_/255 (0: none).
 	std::uint8_t imageTint_ = 0;
+	bool pixelDouble_ = false;
 	gea::framework::graphics::pixel::native_t imageTintColor_ = 0;
 	int batchDepth_ = 0;
 	bool fillStyleCached_ = false;
