@@ -98,6 +98,14 @@ void HidBackend::configDismissPairing() {}
 void HidBackend::configPushActivity(double /*index*/) {}
 
 
+// Peripheral data channel: no radio, so nothing to open and nobody to talk to.
+bool HidBackend::peripheralChannelOpen(const std::string & /*service*/, const std::string & /*notify*/,
+                                       const std::string & /*write*/, const std::string & /*security*/) { return false; }
+void HidBackend::peripheralChannelClose() {}
+bool HidBackend::peripheralChannelBound() { return false; }
+bool HidBackend::peripheralChannelSend(const std::vector<std::uint8_t> & /*bytes*/) { return false; }
+std::vector<std::uint8_t> HidBackend::peripheralChannelRead() { return {}; }
+
 // Generic GATT central: no adapter, so the radio reports itself unsupported.
 std::string CentralBackend::state() { return "unsupported"; }
 void CentralBackend::startScan(const std::string & /*services*/) {}

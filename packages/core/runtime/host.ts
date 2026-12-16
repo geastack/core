@@ -179,6 +179,15 @@ declare const navigator: {
       requestRead(service: string, characteristic: string): void
       disconnect(): void
     }
+    peripheral: {
+      channel: {
+        open(service: string, notify: string, write: string, options: { security: 'open' | 'encrypted' | 'authenticated' }): boolean
+        close(): void
+        bound(): boolean
+        send(bytes: Uint8Array): boolean
+        read(): Uint8Array
+      }
+    }
     enabled(): boolean
     setEnabled(enabled: boolean): void
     connected(): boolean
@@ -846,6 +855,28 @@ export const BLE: typeof navigator.bluetooth = {
     },
     disconnect(): void {
       navigator.bluetooth.central.disconnect()
+    },
+  },
+  // Local GATT server role (a Gea extension: Web Bluetooth is central-only).
+  // The data channel is one service of the app's own, with a notify
+  // characteristic out and a write characteristic in.
+  peripheral: {
+    channel: {
+      open(service: string, notify: string, write: string, options: { security: 'open' | 'encrypted' | 'authenticated' }): boolean {
+        return navigator.bluetooth.peripheral.channel.open(service, notify, write, options)
+      },
+      close(): void {
+        navigator.bluetooth.peripheral.channel.close()
+      },
+      bound(): boolean {
+        return navigator.bluetooth.peripheral.channel.bound()
+      },
+      send(bytes: Uint8Array): boolean {
+        return navigator.bluetooth.peripheral.channel.send(bytes)
+      },
+      read(): Uint8Array {
+        return navigator.bluetooth.peripheral.channel.read()
+      },
     },
   },
   enabled(): boolean {

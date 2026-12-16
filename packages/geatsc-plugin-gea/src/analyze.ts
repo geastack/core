@@ -98,6 +98,8 @@ const importBindingNames = new Map<string, string>([
   ['Apps', 'apps'],
   ['BLE', 'ble'],
   ['BLEServer', 'ble'],
+  // The same controller under its lowercase export name.
+  ['bluetooth', 'ble'],
   // Phone notification sync runs on the NimBLE stack.
   ['PhoneLink', 'ble'],
   ['WiFi', 'wifi'],
@@ -173,6 +175,8 @@ const hostGlobalCalls: Array<[pattern: RegExp, binding: string]> = [
   [/(?<![.\w$])fetch\s*\(/, 'fetch'],
   [/(?<![.\w$])new\s+WebSocket\s*\(/, 'websocket'],
   [/(?<![.\w$])new\s+(?:window\.|globalThis\.)?RTCPeerConnection\s*\(/, 'rtc'],
+  // `navigator.bluetooth` is the same controller as the `BLE` import.
+  [/(?<![.\w$])navigator\s*\.\s*bluetooth\b/, 'ble'],
   [/(?<![.\w$])navigator\s*\.\s*mediaDevices\s*\.\s*getUserMedia\s*\(/, 'audio'],
   [/(?<![.\w$])navigator\s*\.\s*mediaDevices\s*\.\s*enumerateDevices\s*\(/, 'audio'],
   [/(?<![.\w$])new\s+(?:window\.|globalThis\.)?(?:AudioContext|PcmAudioStream)\s*\(/, 'audio'],

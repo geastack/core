@@ -343,6 +343,13 @@ public:
   static std::string configPairCode();
   static void configDismissPairing();
   static void configPushActivity(double index);
+  // security: "open", "encrypted" or "authenticated"; anything else is false.
+  static bool peripheralChannelOpen(const std::string &service, const std::string &notify, const std::string &write,
+                                    const std::string &security);
+  static void peripheralChannelClose();
+  static bool peripheralChannelBound();
+  static bool peripheralChannelSend(const std::vector<std::uint8_t> &bytes);
+  static std::vector<std::uint8_t> peripheralChannelRead();
 };
 
 class CentralBackend {

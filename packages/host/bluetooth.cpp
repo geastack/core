@@ -143,5 +143,13 @@ bool BluetoothHidDevice::configPairing() const { return driver()->configPairing(
 const char *BluetoothHidDevice::configPairCode() const { return driver()->configPairCode(); }
 void BluetoothHidDevice::configDismissPairing() const { driver()->configDismissPairing(); }
 void BluetoothHidDevice::configPushActivity(int index) const { driver()->configPushActivity(index); }
+bool BluetoothHidDevice::peripheralChannelOpen(const char *service, const char *notify, const char *write,
+                                               PeripheralChannelSecurity security) const {
+  return driver()->peripheralChannelOpen(service, notify, write, security);
+}
+void BluetoothHidDevice::peripheralChannelClose() const { driver()->peripheralChannelClose(); }
+bool BluetoothHidDevice::peripheralChannelBound() const { return driver()->peripheralChannelBound(); }
+bool BluetoothHidDevice::peripheralChannelSend(const std::uint8_t *bytes, int length) const { return driver()->peripheralChannelSend(bytes, length); }
+std::vector<std::uint8_t> BluetoothHidDevice::peripheralChannelRead() const { return driver()->peripheralChannelRead(); }
 
 }  // namespace gea::framework::bluetooth

@@ -861,6 +861,12 @@ function lowerHostFacadeCall(context: StoreMethodLowerContext, path: string | nu
     'BLE.central.disconnect': { target: 'gea::host::navigator.bluetooth.central.disconnect' },
     'bluetooth.central.select': { target: 'gea::host::navigator.bluetooth.central.select', hints: ['string'] },
     'bluetooth.central.disconnect': { target: 'gea::host::navigator.bluetooth.central.disconnect' },
+    'BLE.peripheral.channel.open': { target: 'gea::host::navigator.bluetooth.peripheral.channel.open', hints: ['string', 'string', 'string'] },
+    'bluetooth.peripheral.channel.open': { target: 'gea::host::navigator.bluetooth.peripheral.channel.open', hints: ['string', 'string', 'string'] },
+    'BLE.peripheral.channel.close': { target: 'gea::host::navigator.bluetooth.peripheral.channel.close' },
+    'bluetooth.peripheral.channel.close': { target: 'gea::host::navigator.bluetooth.peripheral.channel.close' },
+    'BLE.peripheral.channel.bound': { target: 'gea::host::navigator.bluetooth.peripheral.channel.bound' },
+    'bluetooth.peripheral.channel.bound': { target: 'gea::host::navigator.bluetooth.peripheral.channel.bound' },
 
     // BLE connection registry — mirrors `BLE.connections` in host-shims.ts.
     'BLE.connections.count': { target: 'gea::host::navigator.bluetooth.connections.count' },
