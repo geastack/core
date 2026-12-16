@@ -316,7 +316,14 @@ function copyCompatSourceTree(srcDir, dstDir, envDefines = {}, linkOnly = () => 
           }))
         }
       } else if (linkOnly(childRel.split(path.sep).join('/'))) {
-        fs.symlinkSync(path.resolve(src), dst)
+        // Windows file symlinks require Developer Mode or elevated rights.
+        // Staging a copy still keeps the asset out of the firmware bundle.
+        try {
+          fs.symlinkSync(path.resolve(src), dst)
+        } catch (error) {
+          if (process.platform !== 'win32' || error.code !== 'EPERM') throw error
+          fs.copyFileSync(src, dst, fs.constants.COPYFILE_EXCL)
+        }
       } else {
         fs.copyFileSync(src, dst)
         if (path.extname(entry.name) === '.css') copyCssUrlAssets(src, dst)
