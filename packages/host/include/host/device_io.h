@@ -8,10 +8,10 @@ namespace gea::host {
 #ifdef ESP_PLATFORM
 namespace device_io {
 using Completion = std::function<void(bool, const uint8_t *)>;
-bool submit(int handle, const uint8_t *tx, size_t n, size_t m, Completion done);
+bool submit(int handle, const uint8_t *tx, size_t n, size_t m, bool stop, Completion done);
 int open(int address, int data, int clock, int hz);
 void close(int handle);
-bool transfer(int handle, const uint8_t *tx, size_t n, uint8_t *rx, size_t m);
+bool transfer(int handle, const uint8_t *tx, size_t n, uint8_t *rx, size_t m, bool stop);
 bool sleep(double seconds, int pin, bool high);
 int reason();
 bool external(bool on);
@@ -21,7 +21,7 @@ bool radioSleep();
 namespace device_io {
 inline int open(int, int, int, int) { return 0; }
 inline void close(int) {}
-inline bool transfer(int, const uint8_t *, size_t, uint8_t *, size_t) { return false; }
+inline bool transfer(int, const uint8_t *, size_t, uint8_t *, size_t, bool) { return false; }
 inline bool sleep(double, int, bool) { return false; }
 inline int reason() { return 0; }
 inline bool external(bool) { return false; }
@@ -36,10 +36,10 @@ struct I2CFacade {
   }
   void close(double handle) const { device_io::close(handle); }
   template<class Tx, class Rx>
-  bool submit(double handle, const Tx &tx, const Rx &rx, std::function<void(double)> done) const {
+  bool submit(double handle, const Tx &tx, const Rx &rx, std::function<void(double)> done, bool stop = true) const {
 #ifdef ESP_PLATFORM
     (void)rx.data();
-    return device_io::submit(handle, tx.data(), tx.size(), rx.size(),
+    return device_io::submit(handle, tx.data(), tx.size(), rx.size(), stop,
       [buffer = rx.buffer(), offset = size_t(rx.byteOffset()), length = rx.size(), done = std::move(done)]
       (bool ok, const uint8_t *bytes) {
         if (length && buffer->detached()) ok = false;
@@ -51,10 +51,10 @@ struct I2CFacade {
 #endif
   }
   template<class Tx, class Rx>
-  bool transfer(double handle, const Tx &tx, const Rx &rx) const {
+  bool transfer(double handle, const Tx &tx, const Rx &rx, bool stop = true) const {
     (void)rx.data(); // Check for a detached view before taking the writable address.
     auto *out = rx.size() ? rx.buffer()->data() + static_cast<size_t>(rx.byteOffset()) : nullptr;
-    return device_io::transfer(handle, tx.data(), tx.size(), out, rx.size());
+    return device_io::transfer(handle, tx.data(), tx.size(), out, rx.size(), stop);
   }
 };
 inline constexpr I2CFacade I2C{};

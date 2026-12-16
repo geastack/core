@@ -1,8 +1,20 @@
 declare const __gea_I2C: {
   open(address: number, data: number, clock: number, hz: number): number
-  submit(handle: number, tx: Uint8Array, rx: Uint8Array, callback: (status: number) => void): boolean
-  transfer(handle: number, tx: Uint8Array, rx: Uint8Array): boolean
+  submit(handle: number, tx: Uint8Array, rx: Uint8Array, callback: (status: number) => void, stop: boolean): boolean
+  transfer(handle: number, tx: Uint8Array, rx: Uint8Array, stop: boolean): boolean
   close(handle: number): void
+}
+
+/** ECMA-419 Byte Buffer. Only the addressed bytes of a view are transferred. */
+export type I2CByteBuffer = ArrayBuffer | SharedArrayBuffer | Uint8Array | Int8Array | DataView
+
+function byteView(value: I2CByteBuffer): Uint8Array {
+  if (value instanceof Uint8Array) return value
+  if (ArrayBuffer.isView(value)) {
+    if ('BYTES_PER_ELEMENT' in value && value.BYTES_PER_ELEMENT !== 1) throw new TypeError('Expected an I2C byte buffer')
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+  }
+  return new Uint8Array(value)
 }
 
 export interface I2COptions {
@@ -47,49 +59,48 @@ export class AsyncI2C {
   private exchange(tx: Uint8Array, rx: Uint8Array, stop: boolean): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       if (this.closed) { reject(new Error('I2C closed')); return }
-      if (!stop) { reject(new Error('Use writeRead for repeated START')); return }
       const accepted = __gea_I2C.submit(this.handle, tx, rx, (status: number) => {
         this.pending--
         if (this.closed && this.pending === 0) __gea_I2C.close(this.handle)
         if (status === 0) resolve()
         else reject(new Error('I2C transfer failed'))
-      })
+      }, stop)
       if (accepted) this.pending++
       else reject(new Error('I2C queue full or unavailable'))
     })
   }
 
   read(length: number, stop?: boolean): Promise<ArrayBuffer>
-  read(buffer: Uint8Array, stop?: boolean): Promise<number>
+  read(buffer: I2CByteBuffer, stop?: boolean): Promise<number>
   read(length: number, callback: Completion<ArrayBuffer>): void
-  read(buffer: Uint8Array, callback: Completion<number>): void
+  read(buffer: I2CByteBuffer, callback: Completion<number>): void
   read(length: number, stop: boolean, callback: Completion<ArrayBuffer>): void
-  read(buffer: Uint8Array, stop: boolean, callback: Completion<number>): void
-  read(rx: number | Uint8Array, option: boolean | Completion<ArrayBuffer | number> = true, cb?: Completion<ArrayBuffer | number>): Promise<ArrayBuffer | number> | void {
+  read(buffer: I2CByteBuffer, stop: boolean, callback: Completion<number>): void
+  read(rx: number | I2CByteBuffer, option: boolean | Completion<ArrayBuffer | number> = true, cb?: Completion<ArrayBuffer | number>): Promise<ArrayBuffer | number> | void {
     return this.receive(this.empty, rx, typeof option === 'boolean' ? option : true, typeof option === 'function' ? option : cb)
   }
 
-  write(tx: Uint8Array, stop?: boolean): Promise<void>
-  write(tx: Uint8Array, callback: Completion<void>): void
-  write(tx: Uint8Array, stop: boolean, callback: Completion<void>): void
-  write(tx: Uint8Array, option: boolean | Completion<void> = true, cb?: Completion<void>): Promise<void> | void {
+  write(tx: I2CByteBuffer, stop?: boolean): Promise<void>
+  write(tx: I2CByteBuffer, callback: Completion<void>): void
+  write(tx: I2CByteBuffer, stop: boolean, callback: Completion<void>): void
+  write(tx: I2CByteBuffer, option: boolean | Completion<void> = true, cb?: Completion<void>): Promise<void> | void {
     const callback = typeof option === 'function' ? option : cb
-    const result = this.exchange(tx, this.empty, typeof option === 'boolean' ? option : true)
+    const result = this.exchange(byteView(tx), this.empty, typeof option === 'boolean' ? option : true)
     if (!callback) return result
     result.then(() => callback(null), (error: Error) => callback(error))
   }
 
-  writeRead(tx: Uint8Array, length: number): Promise<ArrayBuffer>
-  writeRead(tx: Uint8Array, rx: Uint8Array): Promise<number>
-  writeRead(tx: Uint8Array, length: number, callback: Completion<ArrayBuffer>): void
-  writeRead(tx: Uint8Array, rx: Uint8Array, callback: Completion<number>): void
-  writeRead(tx: Uint8Array, rx: number | Uint8Array, cb?: Completion<ArrayBuffer | number>): Promise<ArrayBuffer | number> | void {
+  writeRead(tx: I2CByteBuffer, length: number): Promise<ArrayBuffer>
+  writeRead(tx: I2CByteBuffer, rx: I2CByteBuffer): Promise<number>
+  writeRead(tx: I2CByteBuffer, length: number, callback: Completion<ArrayBuffer>): void
+  writeRead(tx: I2CByteBuffer, rx: I2CByteBuffer, callback: Completion<number>): void
+  writeRead(tx: I2CByteBuffer, rx: number | I2CByteBuffer, cb?: Completion<ArrayBuffer | number>): Promise<ArrayBuffer | number> | void {
     return this.receive(tx, rx, true, cb)
   }
 
-  private receive(tx: Uint8Array, rx: number | Uint8Array, stop: boolean, cb?: Completion<ArrayBuffer | number>): Promise<ArrayBuffer | number> | void {
-    const bytes = typeof rx === 'number' ? new Uint8Array(rx) : rx
-    const result = this.exchange(tx, bytes, stop)
+  private receive(tx: I2CByteBuffer, rx: number | I2CByteBuffer, stop: boolean, cb?: Completion<ArrayBuffer | number>): Promise<ArrayBuffer | number> | void {
+    const bytes = typeof rx === 'number' ? new Uint8Array(rx) : byteView(rx)
+    const result = this.exchange(byteView(tx), bytes, stop)
     if (!cb) return result.then(() => typeof rx === 'number' ? bytes.buffer as ArrayBuffer : bytes.byteLength)
     result.then(() => cb(null, typeof rx === 'number' ? bytes.buffer as ArrayBuffer : bytes.byteLength), (error: Error) => cb(error))
   }
@@ -133,35 +144,34 @@ export class I2C {
 
   private exchange(tx: Uint8Array, rx: Uint8Array, stop: boolean): void {
     if (!this.handle) throw new Error('I2C closed')
-    if (!stop) throw new Error('Use writeRead for repeated START')
-    if (!__gea_I2C.transfer(this.handle, tx, rx)) throw new Error('I2C transfer failed')
+    if (!__gea_I2C.transfer(this.handle, tx, rx, stop)) throw new Error('I2C transfer failed')
   }
 
   read(length: number, stop?: boolean): ArrayBuffer
-  read(buffer: Uint8Array, stop?: boolean): number
-  read(buffer: number | Uint8Array, stop = true): number | ArrayBuffer {
+  read(buffer: I2CByteBuffer, stop?: boolean): number
+  read(buffer: number | I2CByteBuffer, stop = true): number | ArrayBuffer {
     if (typeof buffer === 'number') {
       const bytes = new Uint8Array(buffer)
       this.exchange(this.empty, bytes, stop)
       return bytes.buffer
     }
-    this.exchange(this.empty, buffer, stop)
+    this.exchange(this.empty, byteView(buffer), stop)
     return buffer.byteLength
   }
 
-  write(buffer: Uint8Array, stop = true): void {
-    this.exchange(buffer, this.empty, stop)
+  write(buffer: I2CByteBuffer, stop = true): void {
+    this.exchange(byteView(buffer), this.empty, stop)
   }
 
-  writeRead(tx: Uint8Array, length: number): ArrayBuffer
-  writeRead(tx: Uint8Array, rx: Uint8Array): number
-  writeRead(tx: Uint8Array, rx: number | Uint8Array): number | ArrayBuffer {
+  writeRead(tx: I2CByteBuffer, length: number): ArrayBuffer
+  writeRead(tx: I2CByteBuffer, rx: I2CByteBuffer): number
+  writeRead(tx: I2CByteBuffer, rx: number | I2CByteBuffer): number | ArrayBuffer {
     if (typeof rx === 'number') {
       const bytes = new Uint8Array(rx)
-      this.exchange(tx, bytes, true)
+      this.exchange(byteView(tx), bytes, true)
       return bytes.buffer
     }
-    this.exchange(tx, rx, true)
+    this.exchange(byteView(tx), byteView(rx), true)
     return rx.byteLength
   }
 

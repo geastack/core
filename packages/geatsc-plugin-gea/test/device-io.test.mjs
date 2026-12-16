@@ -10,7 +10,7 @@ function runtime(name, host) {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   })
   const exports = {}
-  runInNewContext(outputText, { exports, ...host })
+  runInNewContext(outputText, { exports, Uint8Array, Int8Array, ArrayBuffer, SharedArrayBuffer, DataView, ...host })
   return exports
 }
 
@@ -33,7 +33,6 @@ test('I2C shares defaults and does a single repeated-start transfer into the req
   assert.deepEqual([...bytes], [0, 0xd0, 96])
   sensor.write(bytes.subarray(0, 1))
   assert.equal(sensor.read(bytes), 3)
-  assert.throws(() => sensor.write(bytes, false), /writeRead/)
   assert.deepEqual([...new Uint8Array(sensor.read(2))], [96, 96])
   assert.deepEqual([...new Uint8Array(sensor.writeRead(new Uint8Array([9]), 1))], [96])
   sensor.close()
@@ -113,7 +112,6 @@ test('I2C.Async queues transfers, preserves views and drains before closing', as
   const third = bus.writeRegister(4, 5)
   assert.deepEqual(queue.map(q => q.tx), [[208], [243], [4, 5]])
   await assert.rejects(bus.read(1), /queue full/)
-  await assert.rejects(bus.read(1, false), /repeated START/)
   await assert.rejects(bus.writeRegister(-1, 2), /unsigned/)
   bus.close()
   bus.close()
@@ -151,3 +149,48 @@ test('I2C.Async callbacks receive error-first results and promise reads return b
   assert.deepEqual(results, [[null, 17], [null, 2], 'I2C transfer failed', [null, 17]])
   device.close()
 })
+
+for (const asyncMode of [false, true]) {
+  test('I2C' + (asyncMode ? '.Async' : '') + ' accepts Byte Buffers and propagates STOP per transaction', async () => {
+    const calls = []
+    function transfer(id, tx, rx, stop) {
+      assert.equal(id, 1)
+      assert.ok(tx instanceof Uint8Array && rx instanceof Uint8Array)
+      calls.push([[...tx], rx.length, stop])
+      rx.fill(0xfe)
+      return true
+    }
+    const { I2C } = runtime('i2c', { __gea_I2C: {
+      open: () => 1, close() {}, transfer,
+      submit(id, tx, rx, done, stop) {
+        queueMicrotask(() => done(transfer(id, tx, rx, stop) ? 0 : -1))
+        return true
+      }
+    } })
+    const bus = asyncMode ? new I2C.Async(0x76) : new I2C(0x76)
+    const raw = new ArrayBuffer(4)
+    const shared = new SharedArrayBuffer(4)
+    new Uint8Array(raw).set([9, 0xd0, 0x7f, 9])
+    const view = new DataView(raw, 1, 2)
+    const signed = new Int8Array(shared, 1, 2)
+    await bus.write(view, false)
+    assert.equal(await bus.read(signed, false), 2)
+    assert.deepEqual([...new Uint8Array(shared)], [0, 254, 254, 0])
+    assert.equal(await bus.writeRead(signed, view), 2)
+    assert.deepEqual([...new Uint8Array(raw)], [9, 254, 254, 9])
+    await bus.write(raw, false)
+    assert.equal(await bus.read(shared), 4)
+    assert.equal(await bus.writeRead(shared, raw), 4)
+    assert.deepEqual(calls, [
+      [[208, 127], 0, false], [[], 2, false], [[254, 254], 2, true],
+      [[9, 254, 254, 9], 0, false], [[], 4, true], [[254, 254, 254, 254], 4, true]
+    ])
+    assert.throws(() => bus.write(new Uint16Array(2)), /byte buffer/)
+    if (asyncMode) {
+      await new Promise((resolve, reject) => bus.write(view, false, err => err ? reject(err) : resolve()))
+      await new Promise((resolve, reject) => bus.read(view, false, err => err ? reject(err) : resolve()))
+      assert.deepEqual(calls.slice(-2), [[[254, 254], 0, false], [[], 2, false]])
+    }
+    bus.close()
+  })
+}
