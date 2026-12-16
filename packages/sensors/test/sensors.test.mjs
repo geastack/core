@@ -8,7 +8,7 @@ let opens = 0
 let saturated = false
 let active = 0
 globalThis.__gea_I2C = {
-  open(...args) { assert.deepEqual(args, [118, -1, -1, 100000]); return 1 },
+  open(...args) { assert.deepEqual(args, [118, -1, -1, 100000, -1]); return 1 },
   transfer(id, tx, rx) {
     if (rx.length) rx.set(registers.subarray(tx[0], tx[0] + rx.length))
     else registers[tx[0]] = tx[1]

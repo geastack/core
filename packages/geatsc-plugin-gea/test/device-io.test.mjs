@@ -29,7 +29,8 @@ test('I2C shares defaults and does a single repeated-start transfer into the req
     assert.throws(() => new I2C({ address: 0x76, ...bad }), /Invalid/)
   const sensor = new I2C({ address: 0x76 })
   const bytes = new Uint8Array([0, 0xd0, 0])
-  assert.equal(sensor.writeRead(bytes.subarray(1, 2), bytes.subarray(2)), 1)
+  const destination = bytes.subarray(2)
+  assert.equal(sensor.writeRead(bytes.subarray(1, 2), destination), destination)
   assert.deepEqual([...bytes], [0, 0xd0, 96])
   sensor.write(bytes.subarray(0, 1))
   assert.equal(sensor.read(bytes), 3)
@@ -38,7 +39,7 @@ test('I2C shares defaults and does a single repeated-start transfer into the req
   sensor.close()
   sensor.close()
   assert.throws(() => sensor.read(bytes), /closed/)
-  assert.deepEqual(calls, [[118, -1, -1, 100000], [5, 208, 1], [5, 0, 0], [5, 3], [5, 2], [5, 9, 1], [5]])
+  assert.deepEqual(calls, [[118, -1, -1, 100000, -1], [5, 208, 1], [5, 0, 0], [5, 3], [5, 2], [5, 9, 1], [5]])
 })
 
 test('timer, GPIO and combined wake sources are validated before shutdown', () => {
@@ -88,8 +89,8 @@ test('register helpers use the same I2C bus and enforce byte boundaries', () => 
   const explicit = new I2C({ address: 0x76, data: 39, clock: 38, hz: 400000 })
   explicit.close()
   assert.deepEqual(calls, [
-    [118, -1, -1, 100000], [7, [208], 1], [7, [247], 3], [7, [244, 39], 0],
-    [7, [255], 1], [7], [118, 39, 38, 400000], [7],
+    [118, -1, -1, 100000, -1], [7, [208], 1], [7, [247], 3], [7, [244, 39], 0],
+    [7, [255], 1], [7], [118, 39, 38, 400000, -1], [7],
   ])
 })
 
@@ -176,11 +177,11 @@ for (const asyncMode of [false, true]) {
     await bus.write(view, false)
     assert.equal(await bus.read(signed, false), 2)
     assert.deepEqual([...new Uint8Array(shared)], [0, 254, 254, 0])
-    assert.equal(await bus.writeRead(signed, view), 2)
+    assert.equal(await bus.writeRead(signed, view), asyncMode ? 2 : view)
     assert.deepEqual([...new Uint8Array(raw)], [9, 254, 254, 9])
     await bus.write(raw, false)
     assert.equal(await bus.read(shared), 4)
-    assert.equal(await bus.writeRead(shared, raw), 4)
+    assert.equal(await bus.writeRead(shared, raw), asyncMode ? 4 : raw)
     assert.deepEqual(calls, [
       [[208, 127], 0, false], [[], 2, false], [[254, 254], 2, true],
       [[9, 254, 254, 9], 0, false], [[], 4, true], [[254, 254, 254, 254], 4, true]
