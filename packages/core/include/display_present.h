@@ -719,10 +719,22 @@ inline int dirtyRects(const Frame *previous,
 	}
 
 	int count = 0;
-	const std::size_t commandCount = std::max(previous->commands.size(), current.commands.size());
+	std::size_t oldEnd = previous->commands.size();
+	std::size_t newEnd = current.commands.size();
+	// Inserting or removing a marker can shift an entire static HUD by
+	// one command. Match that suffix from the end. Any overlap with a
+	// changed command is still replayed inside the latter's dirty region.
+	// Use commandsEqual even here so mutable image buffers stay dirty.
+	if (oldEnd != newEnd) {
+		while (oldEnd && newEnd && commandsEqual(previous->commands[oldEnd-1], current.commands[newEnd-1])) {
+			--oldEnd;
+			--newEnd;
+		}
+	}
+	const std::size_t commandCount = std::max(oldEnd, newEnd);
 	for (std::size_t i = 0; i < commandCount; i++) {
-		const Command *oldCommand = i < previous->commands.size() ? &previous->commands[i] : nullptr;
-		const Command *newCommand = i < current.commands.size() ? &current.commands[i] : nullptr;
+		const Command *oldCommand = i < oldEnd ? &previous->commands[i] : nullptr;
+		const Command *newCommand = i < newEnd ? &current.commands[i] : nullptr;
 		if (oldCommand && newCommand && commandsEqual(*oldCommand, *newCommand)) continue;
 		if (oldCommand) addCommandBounds(*oldCommand, rects, &count, capacity, width, height);
 		if (newCommand) addCommandBounds(*newCommand, rects, &count, capacity, width, height);
