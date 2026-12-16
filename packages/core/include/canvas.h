@@ -80,9 +80,6 @@ public:
 	// RGBA8888 32-bit), fixed at compile time — no runtime format here.
 	void bindPixels(pixel::native_t *pixels, int width, int height);
 	void bindPixels(pixel::native_t *pixels, int width, int height, int stridePixels);
-	// Complete an earlier bindPixels(nullptr, ...) without resetting drawing
-	// state. Storage must match the geometry and stride already bound.
-	void attachPixelStorage(pixel::native_t *pixels) { if (!pixels_) pixels_ = pixels; }
 
 #if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
 	// Bind a PHYSICAL landscape buffer while presenting a LOGICAL portrait

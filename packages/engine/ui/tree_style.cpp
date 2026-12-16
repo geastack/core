@@ -296,6 +296,7 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 	}
 	Node *n = &state.nodes[node];
 	ComputedStyle &style = n->mutableStyle();
+	bool stableImageSize = false;
 	int changed = 0;
 	int prevOpacity = -1;
 	// These previous-bg values feed ONLY the BackgroundColor solid-recolor fast path
@@ -1074,6 +1075,7 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 #if GEA_UI_IMAGE_NODES
 	case Property::ImageId:
 		if (n->image_id != value) {
+			stableImageSize = LayoutEngine::imageSwapKeepsLayout(*n, value);
 			auto &images = gea::framework::graphics::ImageStore::instance();
 			images.retain(value);
 			images.release(n->image_id);
@@ -1190,6 +1192,11 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 		return;
 	}
 	GEA_REFRESH_PERF(perf.treeSetStyleChanged++);
+#if GEA_CSS_POINTER_EVENTS
+	// Hit testing reads the current style directly. A transparent input
+	// layer covering the viewport must not invalidate the pixels under it.
+	if (prop == Property::PointerEvents) return;
+#endif
 	if (isLayoutProperty(prop) || (isTransformProperty(prop) && state.fixedPositionUsed))
 		GEA_REFRESH_PERF(perf.treeSetStyleLayoutChanged++);
 	if (isTransformProperty(prop))
@@ -1225,13 +1232,10 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 	// layout_dirty or displayListDirty (ImageId is otherwise treated as a layout
 	// property, which would force a full relayout + full display-list rebuild + a
 	// full-screen-coalesced re-raster — measured as the bulk of a ~350ms weather city
-	// switch's 18 icon swaps). An auto-sized <img> still falls through to the full
-	// path below, since its intrinsic size can move layout.
+	// switch's 18 icon swaps). An auto-sized image can use this path when both
+	// headers establish identical intrinsic dimensions.
 	if (prop == Property::ImageId) {
-		const bool fixedBox =
-			(style.width != kUnset || style.width_percent != kUnset) &&
-			(style.height != kUnset || style.height_percent != kUnset);
-		if (fixedBox) {
+		if (stableImageSize) {
 			n->render.dirty = 1;
 #if GEA_CSS_SCROLLING
 			n->render.non_scroll_dirty = 1;
@@ -1291,10 +1295,13 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 			// and recreating it during a fade. patchNodeAlpha returns false when
 			// no scope exists (for example, an initially opaque or culled node),
 			// so those cases still take the ordinary recording path below.
-			const auto *textCommand = n->type == NodeType::Text && n->first_child < 0 &&
-			                         DisplayList::instance().nodeCommandCount(node) == 1
-			                             ? DisplayList::instance().nodeCommandAt(node, 0) : nullptr;
-			const bool plainText = textCommand && textCommand->type == DisplayCommandType::DrawText &&
+			auto &list = DisplayList::instance();
+			const int commands = n->type == NodeType::Text && n->first_child < 0 ? list.nodeCommandCount(node) : 0;
+			const bool scoped = commands == 3 && style.text_alpha != 255 &&
+			                    list.nodeCommandAt(node, 0)->type == DisplayCommandType::SetAlpha &&
+			                    list.nodeCommandAt(node, 2)->type == DisplayCommandType::SetAlpha;
+			const bool plainText = (scoped || commands == 1) &&
+			                       list.nodeCommandAt(node, scoped ? 1 : 0)->type == DisplayCommandType::DrawText &&
 			                       n->layout.height >= std::max(16, static_cast<int>(style.font_size)) &&
 			                       n->layout.height >= style.line_height;
 			if ((stayLocal || plainText) &&

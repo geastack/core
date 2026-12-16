@@ -2444,7 +2444,10 @@ void testStackingContextDescendants()
 	expectEqual(displayPixelAt(35, 35), nativeRgb565(0x07e0), "hoisted descendant paints inside ancestor overflow clip");
 	expectEqual(displayPixelAt(35, 45), nativeRgb565(0xf800), "hoisted descendant retains ancestor overflow clip");
 	expectEqual(tree.hitTestNode(35, 45), red, "hit testing retains the hoisted descendant's ancestor clip");
-	w.setProperty("pointer-events", "none"); tree.refresh(root, 120, 100);
+	w.setProperty("pointer-events", "none");
+	expectEqual(tree.node(wrapper).render.dirty, 0, "pointer exclusion does not invalidate paint");
+	expectEqual(tree.hitTestNode(35, 35), red, "pointer exclusion takes effect before repaint");
+	tree.refresh(root, 120, 100);
 	expectEqual(tree.hitTestNode(35, 35), red, "hoisted descendants retain ancestor pointer exclusion");
 }
 

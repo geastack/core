@@ -2,6 +2,7 @@
 
 #include "css/engine.h"
 #include "ui/node.h"
+#include "ui/document.h"
 #include "ui/style.h"
 #include "ui/tree_internal.h"
 
@@ -248,6 +249,30 @@ int main()
 	if (!expectEqual(Tree::instance().node(button).style.width, 200, "inline target survives class recompute during a transition")) return 1;
 	Tree::instance().removeNode(button);
 	if (!expectEqual(static_cast<int>(gea::css::AnimationEngine::instance().count()), 0, "removed controls release transitions")) return 1;
+
+	// Direct manipulation has no transition until the finger lifts.
+	transitions.registerRule("moving", "transform", "var(--pose)");
+	transitions.registerRule("moving", "opacity", "var(--dim)");
+	transitions.registerRule("released", "transition", "transform 200ms linear, opacity 200ms linear");
+	const int tile = Tree::instance().createView();
+	NodeHandle item(tile);
+	item.style().setProperty("--pose", "translateX(20px) scale(0.5)");
+	item.style().setProperty("--dim", "0.2");
+	item.classList().set("moving");
+	auto &box = Tree::instance().node(tile);
+	box.layout.previous_width = box.layout.previous_height = 80;
+	beginStyleMountBatch();
+	item.style().setProperty("--pose", "translateX(60px) scale(1)");
+	item.style().setProperty("--dim", "0.6");
+	item.classList().set("moving released");
+	endStyleMountBatch();
+	if (!expectEqual(rstyle(box.computedStyle()).transform_translate_x, 20, "release starts at drag position")) return 1;
+	transitions.startCssAnimations(3100);
+	gea::css::AnimationEngine::instance().tick(3100);
+	if (!expectEqual(rstyle(box.computedStyle()).transform_translate_x, 40, "release interpolates translation")) return 1;
+	if (!expectEqual(rstyle(box.computedStyle()).transform_scale_x, 750, "release interpolates scale")) return 1;
+	if (!expectEqual(box.computedStyle().opacity, 102, "release interpolates opacity")) return 1;
+	Tree::instance().removeNode(tile);
 
 	return 0;
 }

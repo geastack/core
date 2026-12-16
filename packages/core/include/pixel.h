@@ -534,19 +534,24 @@ struct ConstBlend565
 		const int tb = detail::kExp5.v[fb] * a + 128;
 		for (int i = 0; i < 32; i++) {
 			const int bg8 = detail::kExp5.v[i] * inverse;
-			r[i] = static_cast<std::uint16_t>(detail::kQuant5.v[((tr + bg8) * 257) >> 16] << 11);
-			b[i] = detail::kQuant5.v[((tb + bg8) * 257) >> 16];
+			r[i] = fromRgb565(static_cast<std::uint16_t>(detail::kQuant5.v[((tr + bg8) * 257) >> 16] << 11));
+			b[i] = fromRgb565(detail::kQuant5.v[((tb + bg8) * 257) >> 16]);
 		}
 		for (int i = 0; i < 64; i++) {
 			const int bg8 = detail::kExp6.v[i] * inverse;
-			g[i] = static_cast<std::uint16_t>(detail::kQuant6.v[((tg + bg8) * 257) >> 16] << 5);
+			g[i] = fromRgb565(static_cast<std::uint16_t>(detail::kQuant6.v[((tg + bg8) * 257) >> 16] << 5));
 		}
 	}
 
 	std::uint16_t apply(std::uint16_t bgPixel) const
 	{
-		const std::uint16_t v = toRgb565(bgPixel);
-		return fromRgb565(static_cast<std::uint16_t>(r[v >> 11] | g[(v >> 5) & 0x3F] | b[v & 0x1F]));
+		// Table entries already use the native byte order. On a panel-order
+		// surface only green crosses the byte boundary.
+#if GEA_EMBEDDED_PIXEL_PANEL_ENDIAN
+		return r[(bgPixel >> 3) & 31] | g[((bgPixel & 7) << 3) | (bgPixel >> 13)] | b[(bgPixel >> 8) & 31];
+#else
+		return r[bgPixel >> 11] | g[(bgPixel >> 5) & 63] | b[bgPixel & 31];
+#endif
 	}
 };
 

@@ -79,6 +79,33 @@ test('a comment citing an https URL does not link TLS, and a member fetch is not
   assert.deepEqual(analyzeSourceHostBindings(entry), { bindings: ['display'], features: ['renderer-analysis-v1'] })
 })
 
+test('type-only dependencies do not pull loader services into an offline app', (t) => {
+  const entry = app(t, {
+    'index.tsx': [
+      "import type { Shape } from './loader'",
+      "export type { Shape as Document } from './loader'",
+      "import type Alias = require('./loader')",
+      'export const value: Shape | Alias.Shape | null = null',
+    ].join('\n'),
+    'loader.ts': "export interface Shape {}\nfetch('https://example.test/asset')",
+  })
+  const { bindings, features } = analyzeSourceHostBindings(entry)
+  assert.ok(!bindings.includes('fetch'))
+  assert.ok(!features.includes('https'))
+})
+
+test('runtime dependencies still include services beside type-only imports', (t) => {
+  for (const statement of ["import './loader'", "export { load } from './loader'", "import { type Shape, load } from './loader'"]) {
+    const entry = app(t, {
+      'index.tsx': "import type { Shape as T } from './loader'\n" + statement,
+      'loader.ts': "export interface Shape {}\nexport const load = () => fetch('https://example.test/asset')",
+    })
+    const { bindings, features } = analyzeSourceHostBindings(entry)
+    assert.ok(bindings.includes('fetch'), statement)
+    assert.ok(features.includes('https'), statement)
+  }
+})
+
 test('a WebSocket constructor and a wss literal both bring the network stack', (t) => {
   const entry = app(t, {
     'index.tsx': "const socket = new WebSocket(`wss://${host}/stream`)\n",

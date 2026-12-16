@@ -293,9 +293,34 @@ extern "C" __attribute__((weak)) void gea_rgb565_lut_blend_const_alpha_span(std:
 {
 }
 
+#if defined(CONFIG_IDF_TARGET_ESP32S3) || defined(GEA_TEST_RETAINED_RASTER)
+extern "C" void gea_display_flush_retained(const gea::platform::display::DisplayFlushRect *, int,
+                                            gea::platform::display::DisplayStreamRasterFn, void *) __attribute__((weak));
+#endif
+
 namespace gea::embedded::ui
 {
+	static bool retainsTextAlpha(const Node *n)
+	{
+		return n->type == NodeType::Text && n->first_child < 0 &&
+		       !n->text.empty() &&
+		       n->layout.height >= std::max(16, static_cast<int>(n->computedStyle().font_size)) &&
+		       n->layout.height >= n->computedStyle().line_height;
+	}
 
+
+
+	static bool contributesToTextMask(int id)
+	{
+		const auto *nodes = Tree::instance().nodes();
+		for (int c = id; c >= 0 && !isOutOfFlowPosition(nodes[c].computedStyle().position); c = nodes[c].parent)
+		{
+			const int p = nodes[c].parent;
+			if (p >= 0 && StyleValues::hasTextBackgroundClip(nodes[p].computedStyle()))
+				return true;
+		}
+		return false;
+	}
 
 // Set before the display worker sees the job and cleared only after join.
 static bool replayBandsActive = false;
@@ -586,6 +611,13 @@ int gLastScrollUiFrame = -1000;
 
 		struct DisplayListState
 		{
+#if ((defined(CONFIG_IDF_TARGET_ESP32S3) && GEA_EMBEDDED_DISPLAY_LAYER_CACHE) || defined(GEA_TEST_RETAINED_RASTER)) && GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565 && !GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+			struct {
+				std::uint16_t *pixels = nullptr;
+				int node = -1, width = 0, height = 0, rows = 0, aa = 0;
+				std::uint16_t bg = 0;
+			} slideCache;
+#endif
 			static constexpr int kMaxCommands = 16384;
 			// The command buffer grows on demand from this initial capacity, doubling
 			// up to kMaxCommands. Reserving kMaxCommands (sizeof(DisplayCommand)=76B x
@@ -842,6 +874,10 @@ int gLastScrollUiFrame = -1000;
 
 			void resetStorage()
 			{
+#if ((defined(CONFIG_IDF_TARGET_ESP32S3) && GEA_EMBEDDED_DISPLAY_LAYER_CACHE) || defined(GEA_TEST_RETAINED_RASTER)) && GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565 && !GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+				gea::framework::memory::Allocator::free(slideCache.pixels);
+				slideCache = {};
+#endif
 				for (int i = 0; i < filterBlurCacheCount; i++)
 					releaseFilterBlurCache(filterBlurCacheSlots[i].cache);
 				gea::framework::memory::Allocator::free(filterBlurCacheSlots);
@@ -5320,6 +5356,25 @@ int gLastScrollUiFrame = -1000;
 				return rectsOverlap(nx0, ny0, nx1, ny1, cx0, cy0, cx1, cy1);
 			}
 
+			// Keep nearby moving commands through a viewport edge. Replay still
+			// clips them. Never extend an ancestor's overflow clip.
+			static bool retainMoving(const Node &node, int x0, int y0, int x1, int y1)
+			{
+				auto &tree = Tree::instance();
+				if (x0 || y0 || x1 != tree.mountedWidth() - 1 || y1 != tree.mountedHeight() - 1 ||
+				    (node.type != NodeType::View && node.type != NodeType::Image && node.type != NodeType::Text))
+					return false;
+				const Node *p = &node;
+				for (int depth = 0; depth < 4; ++depth) {
+					const auto &rs = rstyle(p->computedStyle());
+					if (composedTranslateX(rs) || composedTranslateY(rs))
+						return nodeOverlapsClip(node, -x1, -y1, 2 * x1, 2 * y1);
+					if (p->parent < 0) break;
+					p = &tree.nodes()[p->parent];
+				}
+				return false;
+			}
+
 			static void clampToNode(const Node &node, int *cx0, int *cy0, int *cx1, int *cy1)
 			{
 				int nx0, ny0, w, h;
@@ -5366,12 +5421,6 @@ int gLastScrollUiFrame = -1000;
 				if (item) return {3, 0};
 				if (s.float_side) return {2, 0};
 				return {LayoutEngine::isInlineLevelNode(n) ? 3 : 1, 0};
-			}
-
-			static int compareKeys(int first, int second)
-			{
-				const auto a = key(first), b = key(second);
-				return a.phase != b.phase ? a.phase - b.phase : a.level - b.level;
 			}
 
 			static bool participatesIn3DContext(int node, int contextRoot)
@@ -5429,72 +5478,44 @@ int gLastScrollUiFrame = -1000;
 				return maxDepth;
 			}
 
-			static bool afterByDepth(int existing, int existingDepth, int candidate, int candidateDepth)
-			{
-				const int order = compareKeys(existing, candidate);
-				if (order) return order > 0;
-				return existingDepth > candidateDepth;
-			}
-
 			static void sort(int *children, int child_count, int contextRoot)
 			{
 				if (child_count < 2)
 					return;
-				// Fast path: when document order already equals paint order, skip the
-				// sort entirely when every sibling has the same paint phase and stack
-				// level and no transform/3D depth is active — the common 2D case
-				// (typography, breakout). subtreeDepth() recurses the whole subtree and
-				// each node costs 5 double-precision projections, so this avoids it
-				// entirely for 2D trees.
 				const bool transforms = contextRoot >= 0 && ViewRenderer::isTransformableBox(Tree::instance().nodes()[contextRoot]) &&
 				                        preserves3D(Tree::instance().nodes()[contextRoot].computedStyle()) &&
 				                        ViewRenderer::anyTransformActive();
-				if (!transforms)
-				{
-					bool mixed = false;
-					for (int i = 1; i < child_count; i++)
-					{
-						if (compareKeys(children[0], children[i]))
-						{
-							mixed = true;
-							break;
-						}
-					}
-					if (!mixed)
-						return;
+				// Keep style reads outside the comparator. Hoisted descendants often mix
+				// phases, so even a short insertion sort used to revisit cold
+				// style storage on every comparison.
+				struct Entry { int node; Key paint; int depth; };
+				auto less = [](const Entry &a, const Entry &b) {
+					if (a.paint.phase != b.paint.phase) return a.paint.phase < b.paint.phase;
+					if (a.paint.level != b.paint.level) return a.paint.level < b.paint.level;
+					return a.depth < b.depth;
+				};
+				auto entry = [&](int id) {
+					return Entry{id, key(id), transforms ? subtreeDepth(id, contextRoot) : 0};
+				};
+				Entry previous = entry(children[0]);
+				int i = 1;
+				for (; i < child_count; ++i) {
+					const auto next = entry(children[i]);
+					if (less(next, previous)) break;
+					previous = next;
 				}
-				// Precompute each child's painter's-depth key ONCE. Recomputing
-				// subtreeDepth() on every comparison made the insertion sort
-				// O(k^2 * subtree) — catastrophic for animated transform trees (e.g.
-				// css-animation-showcase: 21 children → ~440 comparisons, each doing a
-				// recursive subtree walk of 5 projections/node). Computing it up front is
-				// O(k * subtree) + O(k^2) integer comparisons. Depth only varies under an
-				// active transform; without one it's constant, so skip the walk. A
-				// context may include hoisted descendants beyond the immediate-child
-				// scratch limit, so size this buffer to its actual participant count.
-				std::vector<int> depthKey(child_count);
-				for (int i = 0; i < child_count; i++)
-					depthKey[i] = transforms ? subtreeDepth(children[i], contextRoot) : 0;
-				for (int i = 1; i < child_count; i++)
-				{
-					const int childKey = children[i];
-					const int childDepth = depthKey[i];
-					int j = i - 1;
-					while (j >= 0 && afterByDepth(children[j], depthKey[j], childKey, childDepth))
-					{
-						children[j + 1] = children[j];
-						depthKey[j + 1] = depthKey[j];
-						j--;
-					}
-					children[j + 1] = childKey;
-					depthKey[j + 1] = childDepth;
-				}
+				if (i == child_count) return;
+				std::vector<Entry> order;
+				order.reserve(child_count);
+				for (int j = 0; j < child_count; ++j) order.push_back(entry(children[j]));
+				std::stable_sort(order.begin(), order.end(), less);
+				for (int j = 0; j < child_count; ++j) children[j] = order[j].node;
 			}
 		};
 
 		struct DisplayCommandTranslator
 		{
-			static void translate(DisplayCommand *c, int dx, int dy)
+			static void translate(DisplayCommand *c, int dx, int dy, bool paintOnly = false)
 			{
 				if (!c || (dx == 0 && dy == 0))
 					return;
@@ -5548,8 +5569,12 @@ int gLastScrollUiFrame = -1000;
 					c->quad.y3 += dy;
 					break;
 				case DisplayCommandType::FillTransformedRoundedRect:
-					c->transformedRoundedRect.lx += dx;
-					c->transformedRoundedRect.ly += dy;
+					// CSS transforms move projected corners only. The local
+					// box still anchors a later transform reprojection.
+					if (!paintOnly) {
+						c->transformedRoundedRect.lx += dx;
+						c->transformedRoundedRect.ly += dy;
+					}
 					c->transformedRoundedRect.x0 += dx;
 					c->transformedRoundedRect.y0 += dy;
 					c->transformedRoundedRect.x1 += dx;
@@ -6702,7 +6727,7 @@ int gLastScrollUiFrame = -1000;
 #endif
 				struct RadialLutKey
 				{
-					style_color_t from = 0xFFFF, to = 0;
+					style_color_t from{}, to{}; // Invalid stop indices force the initial LUT fill.
 					uint8_t fromA = 0xFF, toA = 0;
 					uint16_t stop = 0xFFFF, fromStop = 0xFFFF;
 				};
@@ -6743,6 +6768,72 @@ int gLastScrollUiFrame = -1000;
 						{3, 11, 1, 9},
 						{15, 7, 13, 5},
 				};
+				// A centred, single-hue fade needs only one quadrant of coverage.
+				// Keep it across hue changes, with separate storage per replay band.
+				// Dither in screen coordinates after mirroring, never mirror the Bayer phase.
+#if GEA_EMBEDDED_RENDERER_RADIAL_GRADIENTS && GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565
+				const auto &g = c.radialGradient;
+				int clipLeft, clipRight;
+				if (cacheable && rcanvas->directRow(y0, &clipLeft, &clipRight) &&
+				    clipLeft <= x0 && clipRight >= x1 && y1 < scrH &&
+				    g.stopPermille > 0 && g.cxPermille == 500 && g.cyPermille == 500 &&
+				    g.w <= scrW && g.h <= scrH && g.fromAlpha && !g.toAlpha &&
+				    centerX == g.x + g.w * 0.5f && centerY == g.y + g.h * 0.5f)
+				{
+					static StaticGradientCache masks[kRenderScratchBanks];
+					auto &mask = masks[scratchBank];
+					const int pitch = (g.w + 1) / 2, rows = (g.h + 1) / 2;
+					const int need = pitch * rows;
+					const GradientKeyWord shape[] = {keyNow[2], keyNow[3], keyNow[10], keyNow[11],
+					                                 keyNow[14], keyNow[15], keyNow[17]};
+					if (mask.cap < need) {
+						mask.release();
+						mask.alpha = static_cast<uint8_t *>(gea::framework::memory::Allocator::allocatePreferSpiram(need));
+						if (mask.alpha) mask.cap = need;
+					}
+					if (mask.alpha) {
+						if (!mask.valid || std::memcmp(mask.key, shape, sizeof(shape))) {
+							for (int y = 0; y < rows; ++y) {
+								const float dy = (y + 0.5f - g.h * 0.5f) * invRadiusY;
+								for (int x = 0; x < pitch; ++x) {
+									const float dx = (x + 0.5f - g.w * 0.5f) * invRadiusX;
+									const int p = static_cast<int>(std::sqrt(dx * dx + dy * dy) * 1000.0f + 0.5f);
+									mask.alpha[y * pitch + x] = lut[std::min(p, 1000)].alpha;
+								}
+							}
+							std::memcpy(mask.key, shape, sizeof(shape));
+							mask.valid = true;
+						}
+						using namespace gea::framework::graphics;
+						const auto e = ditherAt(c, 0);
+						pixel::native_t phases[4][4];
+						for (int y = 0; y < 4; ++y)
+							for (int x = 0; x < 4; ++x) {
+								const int t = bayer4[y][x] * 16 + 8;
+								phases[y][x] = pixel::packRgb565Components(e.qR + (e.remR > t),
+								    e.qG + (e.remG > t), e.qB + (e.remB > t));
+							}
+						for (int y = y0; y <= y1; ++y) {
+							int l = x0, r = x1;
+							span(y, &l, &r);
+							if (l > r) continue;
+							const int v = y - g.y;
+							const auto *coverage = mask.alpha + std::min(v, int(g.h) - 1 - v) * pitch;
+							int left, right;
+							auto *dst = rcanvas->directRow(y, &left, &right);
+							const auto *palette = phases[y & 3];
+							for (int x = l; x <= r; ++x) {
+								const int u = x - g.x;
+								const auto alpha = coverage[std::min(u, int(g.w) - 1 - u)];
+								if (alpha) dst[x] = alpha == 255 ? palette[x & 3] :
+								    pixel::blendNative(palette[x & 3], dst[x], alpha);
+							}
+						}
+						rcanvas->markDirty(x0, y0, x1, y1);
+						return;
+					}
+				}
+#endif
 				// Build each scanline into a buffer and blit the whole row in one call. Bayer
 				// dither makes adjacent pixels differ, so per-run fillRect() shattered every
 				// row into ~1px writes (each paying a clip + framebuffer read-back + dirty-list
@@ -7325,10 +7416,7 @@ int gLastScrollUiFrame = -1000;
 				// Plain leaf text fades through a retained alpha scope. Keeping the
 				// scope at 255 and its glyph command at zero avoids a whole-list
 				// rebuild whenever a label begins or ends a fade.
-				const bool retainedTextAlpha = n->type == NodeType::Text && n->first_child < 0 &&
-				                               !n->text.empty() && n->computedStyle().text_alpha == 255 &&
-				                               n->layout.height >= std::max(16, static_cast<int>(n->computedStyle().font_size)) &&
-				                               n->layout.height >= n->computedStyle().line_height;
+				const bool retainedTextAlpha = retainsTextAlpha(n);
 				if (n->computedStyle().display == 1 || isCollapsedFlexSubtree(*n) || ViewRenderer::backfaceSubtreeHidden(*n))
 				{
 					state.clearNodeRange(id);
@@ -7351,18 +7439,7 @@ int gLastScrollUiFrame = -1000;
 				// guarantees the parent's background fill is what replays in the
 				// dirty rect — same semantics as display:none, without forcing app
 				// code to choose between the two patterns.
-				bool contributesTextMask = false;
-				if (n->computedStyle().opacity == 0) {
-					const auto *nodes = Tree::instance().nodes();
-					for (int ancestor = id; ancestor >= 0; ancestor = nodes[ancestor].parent) {
-						if (isOutOfFlowPosition(nodes[ancestor].computedStyle().position)) break;
-						const int parent = nodes[ancestor].parent;
-						if (parent >= 0 && StyleValues::hasTextBackgroundClip(nodes[parent].computedStyle())) {
-							contributesTextMask = true; break;
-						}
-					}
-				}
-				if (n->computedStyle().opacity == 0 && !contributesTextMask && !retainedTextAlpha)
+				if (n->computedStyle().opacity == 0 && !retainedTextAlpha && !contributesToTextMask(id))
 				{
 					state.clearNodeRange(id);
 					return;
@@ -7377,7 +7454,7 @@ int gLastScrollUiFrame = -1000;
 					cx1 = (canvas ? canvas->width() : treeState().mountedWidth) - 1;
 					cy1 = (canvas ? canvas->height() : treeState().mountedHeight) - 1;
 				}
-				int overlaps_clip = isDocumentCanvasRoot(*n) || ClipMath::nodeOverlapsClip(*n, cx0, cy0, cx1, cy1);
+				int overlaps_clip = isDocumentCanvasRoot(*n) || ClipMath::nodeOverlapsClip(*n, cx0, cy0, cx1, cy1) || ClipMath::retainMoving(*n, cx0, cy0, cx1, cy1);
 				if (!overlaps_clip && (!isViewLikeNodeType(n->type) || (overflowX(n->computedStyle()) && overflowY(n->computedStyle()))) &&
 				    !LayoutEngine::containsViewportFixed(id))
 				{
@@ -9862,6 +9939,27 @@ int gLastScrollUiFrame = -1000;
 				return 0;
 			}
 
+			// The caller proved that the first command is an opaque cover.
+			// Start at that command for every strip without re-discovering
+			// occlusion or restoring content underneath the layer.
+			static void replayOpaqueSuffix(int order, int x0, int y0, int x1, int y1)
+			{
+				using Display = gea::platform::display::Display;
+				UniformRoundedRectBatch batch;
+				Display::pushClip(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+				Display::fillRect(x0, y0, x1 - x0 + 1, y1 - y0 + 1,
+					DisplayList::instance().nodeCommandAt(state.drawNodeOrder[order], 0)->fill.color);
+				auto *nodes = Tree::instance().nodes();
+				for (int k = order + 1; k < state.drawNodeOrderCount; ++k) {
+					const int id = state.drawNodeOrder[k];
+					if (nodes[id].computedStyle().display != 1) {
+						replayNodeCommandRange(id, x0, y0, x1, y1, batch);
+					}
+				}
+				batch.flush();
+				Display::popClip();
+			}
+
 			static void GEA_RENDER_HOT_SRAM replayDirectDirtyRegionBody(int x0, int y0, int x1, int y1, int origin)
 			{
 				if (replayOriginDirtyRegion(x0, y0, x1, y1, origin))
@@ -10111,9 +10209,261 @@ int gLastScrollUiFrame = -1000;
 					gea::platform::display::Display::setAlpha(255);
 			}
 
+#if GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565 && !GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE && (GEA_PIXEL_PIE_FILL16 || defined(GEA_TEST_RETAINED_RASTER))
+			// A solid base with opaque image spans and optional flat
+			// overlays can be sampled and blended before any framebuffer stores.
+			// Each row leaves internal memory once via the native vector copy.
+			struct ImageRuns
+			{
+				using Pixel = gea::framework::graphics::pixel::native_t;
+				struct Run
+				{
+					const Pixel *source;
+					int sw, sh, dy, dh, offset, left, right, top, bottom;
+					gea::framework::graphics::pixel::ConstBlend565 tint;
+				};
+				Run runs[6];
+				int count = 0, left, right;
+				Pixel background;
+				uint16_t columns[768];
+				int used = 0;
+				gea::framework::graphics::Canvas *canvas;
+
+				int top, bottom, rendered = 0;
+				Pixel *stage = nullptr;
+				int ox, oy, width;
+
+				void paint(int first, int last)
+				{
+					const int mid = (first + last) / 2;
+					const bool split = GEA_EMBEDDED_RENDER_PARALLEL_DIRTY_REPLAY && first < last &&
+									   gea_render_parallel_submit(draw, this, mid + 1, last);
+					draw(this, first, split ? mid : last);
+					if (split) gea_render_parallel_wait();
+				}
+
+				static void raster(Pixel *dst, int w, int h, int x, int y, void *arg)
+				{
+					namespace px = gea::framework::graphics::pixel;
+					auto &batch = *static_cast<ImageRuns *>(arg);
+					const int stride = batch.canvas->strideBytes() / sizeof(Pixel);
+					const int first = std::max(batch.top, y), last = std::min(batch.bottom, y + h - 1);
+					// Edge padding, left-anchored windows and unrelated damage
+					// must be copied from the retained image unchanged.
+					for (int k = y; k < y + h; ++k)
+					{
+						const auto *src = batch.canvas->pixels() + batch.canvas->rowToPhysical(k) * stride + x;
+						auto *out = dst + (k - y) * w;
+						if (k < first || k > last || x > batch.left || x + w <= batch.right)
+						{
+							px::copyNative(out, src, w);
+							continue;
+						}
+						if (x < batch.left) px::copyNative(out, src, batch.left - x);
+						const int tail = batch.right + 1 - x;
+						if (tail < w) px::copyNative(out + tail, src + tail, w - tail);
+					}
+					if (first > last || x > batch.left || x + w <= batch.right) return;
+					batch.ox = x;
+					batch.oy = y;
+					batch.width = w;
+					batch.stage = dst;
+					batch.paint(first, last);
+					batch.stage = nullptr;
+					batch.rendered += last - first + 1;
+				}
+
+				static void draw(void *arg, int y0, int y1)
+				{
+					namespace px = gea::framework::graphics::pixel;
+					auto &batch = *static_cast<ImageRuns *>(arg);
+					alignas(16) Pixel scratch[512];
+					auto *pixels = batch.canvas->pixels();
+					const int stride = batch.canvas->strideBytes() / sizeof(Pixel);
+					for (int y = y0; y <= y1; ++y)
+					{
+						// The DMA slot is already fast writable memory. Composite there
+						// and mirror once to the retained surface for later partial frames.
+						const int origin = batch.stage ? batch.ox : 0;
+						Pixel *row = batch.stage ? batch.stage + (y - batch.oy) * batch.width : scratch;
+						px::fillNative(row + (batch.left - origin), batch.right + 1 - batch.left, batch.background);
+						for (int j = 0; j < batch.count; ++j)
+						{
+							const auto &r = batch.runs[j];
+							if (y < r.top || y > r.bottom) continue;
+							const auto *map = batch.columns + r.offset;
+							const int sy = ((2 * (y - r.dy) + 1) * r.sh) / (2 * r.dh);
+							const Pixel *src = r.source + sy * r.sw;
+							if (r.tint.alpha >= 0)
+							{
+								// Gather two samples before doing the channel lookups so
+								// the second load can overlap the first dependency chain.
+								int i = r.left;
+								for (; i < r.right; i += 2)
+								{
+									const Pixel a = src[map[i - r.left]];
+									const Pixel b = src[map[i + 1 - r.left]];
+									row[i - origin] = r.tint.apply(a);
+									row[i + 1 - origin] = r.tint.apply(b);
+								}
+								if (i == r.right) row[i - origin] = r.tint.apply(src[map[i - r.left]]);
+							}
+							else if (map[r.right - r.left] - map[0] == r.right - r.left)
+							{
+								px::copyNative(row + (r.left - origin), src + map[0], r.right - r.left + 1);
+							}
+							else
+							{
+								for (int i = r.left; i <= r.right; ++i)
+									row[i - origin] = src[map[i - r.left]];
+							}
+						}
+						px::copyNative(pixels + batch.canvas->rowToPhysical(y) * stride + batch.left, row + (batch.left - origin),
+									   batch.right + 1 - batch.left);
+					}
+				}
+			};
+
+			static bool replayImageRuns(const DisplayReplayRegion &region,
+										const gea::platform::display::DisplayFlushRect *window = nullptr, int windows = 0,
+										const DisplayReplayRegion *other = nullptr, int others = 0)
+			{
+				using Type = DisplayCommandType;
+				const int x0 = region.x0, x1 = region.x1, y0 = region.y0, y1 = region.y1;
+				if (x0 < 0 || x1 < x0 || x1 >= 512 || y0 < 0 || y1 < y0 || (x1 - x0 + 1) * (y1 - y0 + 1) < 12000 ||
+					!GEA_RENDER_SPLIT_ALLOWED || gea_replay_stage_active() ||
+					DisplayList::instance().staticBackdropActive())
+					return false;
+				auto *cv = gea::platform::display::Display::canvas();
+				if (!cv || !cv->pixels() || cv->width() <= x1 || cv->height() <= y1 || cv->globalAlpha() != 255)
+					return false;
+				int l, t, u, b;
+				cv->currentClip(&l, &t, &u, &b);
+				if (l > x0 || t > y0 || u < x1 || b < y1) return false;
+				ImageRuns batch;
+				batch.left = x0;
+				batch.right = x1;
+				batch.canvas = cv;
+				bool base = false;
+				int alpha = 255;
+				for (int ci = 0; ci < state.commandCount; ++ci)
+				{
+					const auto &c = state.commands[ci];
+					if (c.type == Type::SetAlpha)
+					{
+						alpha = c.alpha.alpha;
+						continue;
+					}
+					if (c.type == Type::PushClip)
+					{
+						if (c.clip.x > x0 || c.clip.y > y0 || c.clip.x + c.clip.w <= x1 || c.clip.y + c.clip.h <= y1)
+							return false;
+						continue;
+					}
+					if (c.type == Type::PopClip) continue;
+					if (c.type == Type::BeginFilterBlur || c.type == Type::ApplyFilterBlur) return false;
+					if (!commandOverlapsRegion(c, region)) continue;
+					if (c.textClipOwner >= 0) return false;
+					if (c.type == Type::FillRect)
+					{
+						const auto &f = c.fill;
+						if (alpha == 255 && f.x <= x0 && f.y <= y0 && f.x + f.w > x1 && f.y + f.h > y1 && !batch.count)
+						{
+							base = true;
+							batch.background = f.color;
+							continue;
+						}
+						if (!batch.count) return false;
+						auto &r = batch.runs[batch.count - 1];
+						if (std::max<int>(x0, f.x) != r.left || std::min(x1, f.x + f.w - 1) != r.right ||
+							std::max<int>(y0, f.y) != r.top || std::min(y1, f.y + f.h - 1) != r.bottom ||
+							r.tint.alpha >= 0)
+							return false;
+						r.tint.prepare(f.color, alpha);
+						continue;
+					}
+					if (!base || batch.count == 6 || alpha != 255) return false;
+					auto &r = batch.runs[batch.count];
+					int dx, dw;
+					if (c.type == Type::BlitImageScaled)
+					{
+						const auto &s = c.scaledBlit;
+						if (s.alpha || s.tl || s.tr || s.bl || s.br) return false;
+						r.source = s.pixels;
+						r.sw = s.sourceWidth;
+						r.sh = s.sourceHeight;
+						dx = s.dx;
+						r.dy = s.dy;
+						dw = s.dw;
+						r.dh = s.dh;
+					}
+					else if (c.type == Type::BlitImage)
+					{
+						const auto &s = c.blit;
+						if (s.alpha) return false;
+						r.source = s.pixels;
+						dw = r.sw = s.sourceWidth;
+						r.dh = r.sh = s.sourceHeight;
+						dx = s.dx;
+						r.dy = s.dy;
+					}
+					else
+						return false;
+					if (!r.source || r.sw > 32767 || r.sh > 32767 || dw <= 0 || r.dh <= 0 || dw > r.sw || r.dh > r.sh)
+						return false;
+					r.left = std::max(dx, x0);
+					r.right = std::min(x1, dx + dw - 1);
+					r.top = std::max(r.dy, y0);
+					r.bottom = std::min(y1, r.dy + r.dh - 1);
+					if (r.left > r.right || r.top > r.bottom) continue;
+					if (batch.used + r.right - r.left + 1 > 768) return false;
+					r.offset = batch.used;
+					for (int x = r.left; x <= r.right; ++x)
+						batch.columns[batch.used++] = ((2 * (x - dx) + 1) * r.sw) / (2 * dw);
+					++batch.count;
+				}
+				if (!batch.count) return false;
+
+#if defined(CONFIG_IDF_TARGET_ESP32S3) || defined(GEA_TEST_RETAINED_RASTER)
+				if (window)
+				{
+					batch.top = y0;
+					batch.bottom = y1;
+					if (others) DisplayList::instance().replayDirectDirtyRegions(other, others);
+					gea_display_flush_retained(window, windows, ImageRuns::raster, &batch);
+					return batch.rendered == y1 - y0 + 1;
+				}
+
+#endif
+				batch.paint(y0, y1);
+				cv->markDirty(x0, y0, x1, y1);
+				return true;
+			}
+#endif
 			static void GEA_RENDER_HOT_SRAM replayDirectDirtyRegions(const DisplayReplayRegion *regions, int count, bool allowSplit = true, bool allowStage = true)
 			{
 				GEA_REFRESH_PERF(refreshPerfStatsMutable().treeReplayDirectRegionsCalls++);
+#if GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565 && !GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE && (GEA_PIXEL_PIE_FILL16 || defined(GEA_TEST_RETAINED_RASTER))
+				if (regions && count > 0 && count <= 8 && allowSplit) {
+					// Keep painter order when damage also contains labels or controls.
+					// Only separate disjoint regions, since replay may read prior pixels.
+					for (int i = 0; i < count; ++i) {
+						const auto &r = regions[i];
+						bool disjoint = true;
+						for (int j = 0; j < count; ++j) {
+							if (j == i) continue;
+							const auto &other = regions[j];
+							if (r.x0 <= other.x1 && other.x0 <= r.x1 && r.y0 <= other.y1 && other.y0 <= r.y1)
+								disjoint = false;
+						}
+						if (disjoint && replayImageRuns(r)) {
+							if (i) replayDirectDirtyRegions(regions,i,false,allowStage);
+							if (count-i > 1) replayDirectDirtyRegions(regions+i+1,count-i-1,false,allowStage);
+							return;
+						}
+					}
+				}
+#endif
 				if (!regions || count <= 0)
 					return;
 				auto *canvas = gea::platform::display::Display::canvas();
@@ -10251,7 +10601,14 @@ int gLastScrollUiFrame = -1000;
 							maxY = regions[i].y1;
 						totalArea += (regions[i].x1 - regions[i].x0 + 1) * (regions[i].y1 - regions[i].y0 + 1);
 					}
-					if (maxY >= minY && maxY - minY + 1 >= kMinRowsToSplitFrame && totalArea >= kMinPixelsToSplitFrame)
+					// Several small damage rectangles with text or alpha work
+					// cost more than a single opaque blit on S3. Balance their
+					// rows by covered area, excluding the gap between them.
+					int splitThreshold = kMinPixelsToSplitFrame;
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+					if (count > 1) splitThreshold = std::min(splitThreshold, 6000);
+#endif
+					if (maxY >= minY && maxY - minY + 1 >= kMinRowsToSplitFrame && totalArea >= splitThreshold)
 					{
 						const int unionH = maxY - minY + 1;
 						int mainRows = (unionH * gea_render_parallel_main_share_permille()) / 1000;
@@ -10259,7 +10616,24 @@ int gLastScrollUiFrame = -1000;
 							mainRows = 1;
 						if (mainRows > unionH - 1)
 							mainRows = unionH - 1;
-						const int mid = minY + mainRows - 1;
+						int mid = minY + mainRows - 1;
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+						if (totalArea < kMinPixelsToSplitFrame) {
+							int lo = minY, hi = maxY - 1;
+							const int target = totalArea * mainRows / unionH;
+							while (lo < hi) {
+								const int cut = (lo + hi) / 2;
+								int area = 0;
+								for (int k = 0; k < count; ++k) {
+									const auto &r = regions[k];
+									area += std::max(0, std::min<int>(cut,r.y1)-r.y0+1) * std::max(0,r.x1-r.x0+1);
+								}
+								if (area >= target) hi = cut;
+								else lo = cut + 1;
+							}
+							mid = lo;
+						}
+#endif
 						DisplayReplayRegion topR[kMaxSplitRegions], botR[kMaxSplitRegions];
 						for (int i = 0; i < count; i++)
 						{
@@ -10328,6 +10702,20 @@ int gLastScrollUiFrame = -1000;
 					int node_id = state.drawNodeOrder[oi];
 					if (node_id < 0 || node_id >= tree.nodeCount())
 						continue;
+					// A split can leave one of the damage boxes empty. Reject
+					// unrelated nodes before touching their style and ancestors.
+					bool reachesDamage = false;
+					for (int ri = 0; ri < count; ++ri)
+					{
+						const auto &r = regions[ri];
+						if (r.x0 <= r.x1 && r.y0 <= r.y1 &&
+							nodeCommandsReachRegion(oi, node_id, r.x0, r.y0, r.x1, r.y1))
+						{
+							reachesDamage = true;
+							break;
+						}
+					}
+					if (!reachesDamage) continue;
 					if (!useBackdrop && retainedBackgroundNodeCanBeSkippedInRegions(node_id, regions, count))
 						continue;
 					Node *n = &nodes[node_id];
@@ -10815,6 +11203,8 @@ int gLastScrollUiFrame = -1000;
 		// the enclosing real context. Ordinary block/inline wrappers contribute
 		// separate entries so block backgrounds remain below floats and text.
 		auto walk = [&](auto &&self, int parent, bool withinGroup) -> void {
+			// A nested group contributes only positioned descendants here.
+			if ((withinGroup && !includePositioned) || nodes[parent].first_child < 0) return;
 #if GEA_UI_SVG
 			// An svg's children are its scene, painted by its DrawSvg command.
 			if (svg::isRoot(nodes[parent])) return;
@@ -10833,13 +11223,12 @@ int gLastScrollUiFrame = -1000;
 				const auto &n = nodes[child];
 				if (n.computedStyle().blink_interval_ms > 0 && !n.computedStyle().blink_visible) continue;
 				const bool context = isContext(child), positioned = n.computedStyle().position != 0 || context;
-				const bool group = isGroup(child);
 				if (positioned) {
 					if (includePositioned) result.push_back(child);
 					if (!context && includePositioned) self(self, child, true);
 				} else {
 					if (!withinGroup) result.push_back(child);
-					self(self, child, withinGroup || group);
+					self(self, child, withinGroup || isGroup(child));
 				}
 			}
 		};
@@ -10981,6 +11370,16 @@ int gLastScrollUiFrame = -1000;
 			state.imageReferences[id] = images.retain(id);
 	}
 
+	static const gea::framework::graphics::pixel::native_t *blitSource(const DisplayCommand &command)
+	{
+		switch (command.type) {
+		case DisplayCommandType::BlitImage: return command.blit.pixels;
+		case DisplayCommandType::BlitImageScaled: return command.scaledBlit.pixels;
+		case DisplayCommandType::BlitImageProjected: return command.projectedBlit.pixels;
+		default: return nullptr;
+		}
+	}
+
 	void DisplayList::pruneImageReferences()
 	{
 		// Runs after every re-recorded node: with no image held there is nothing
@@ -10992,12 +11391,8 @@ int gLastScrollUiFrame = -1000;
 		bool referenced[gea::framework::graphics::kImageMax]{};
 		auto &images = gea::framework::graphics::ImageStore::instance();
 		for (int i = 0; i < state.commandCount; ++i) {
-			const auto &command = state.commands[i];
-			const gea::framework::graphics::pixel::native_t *pixels = nullptr;
-			if (command.type == DisplayCommandType::BlitImage) pixels = command.blit.pixels;
-			else if (command.type == DisplayCommandType::BlitImageScaled) pixels = command.scaledBlit.pixels;
-			else if (command.type == DisplayCommandType::BlitImageProjected) pixels = command.projectedBlit.pixels;
-			else continue;
+			const auto *pixels = blitSource(state.commands[i]);
+			if (!pixels) continue;
 			const int id = images.idForPixels(pixels);
 			if (id >= 0) referenced[id] = true;
 		}
@@ -11011,6 +11406,9 @@ int gLastScrollUiFrame = -1000;
 
 	void DisplayList::clear()
 	{
+#if ((defined(CONFIG_IDF_TARGET_ESP32S3) && GEA_EMBEDDED_DISPLAY_LAYER_CACHE) || defined(GEA_TEST_RETAINED_RASTER)) && GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565 && !GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+		state.slideCache.node = -1;
+#endif
 		gRegionIndexCount = -1;  // its indices name the old list
 		Tree &tree = Tree::instance();
 		state.displayListSerial++;
@@ -11948,7 +12346,7 @@ int gLastScrollUiFrame = -1000;
 		}
 	}
 
-	void DisplayList::translateSubtreeCommands(int node, int dx, int dy)
+	void DisplayList::translateSubtreeCommands(int node, int dx, int dy, bool paintOnly)
 	{
 		if (!state.commands || node < 0 || node >= Tree::instance().nodeCount())
 			return;
@@ -11979,7 +12377,7 @@ int gLastScrollUiFrame = -1000;
 				if (start >= 0 && end > start && end <= state.commandCount)
 				{
 					for (int ci = start; ci < end; ci++)
-						DisplayCommandTranslator::translate(&state.commands[ci], dx, dy);
+						DisplayCommandTranslator::translate(&state.commands[ci], dx, dy, paintOnly);
 				}
 			}
 			if (nodes[id].first_child >= 0)
@@ -12111,7 +12509,7 @@ int gLastScrollUiFrame = -1000;
 			int nx1 = -1;
 			int ny1 = -1;
 			ViewRenderer::transformedBounds(n, false, &nx0, &ny0, &nx1, &ny1);
-			return !(nx0 <= cx1 && ny0 <= cy1 && nx1 >= cx0 && ny1 >= cy0);
+			return !(nx0 <= cx1 && ny0 <= cy1 && nx1 >= cx0 && ny1 >= cy0) && !ClipMath::retainMoving(n, cx0, cy0, cx1, cy1);
 		}
 
 	} // namespace
@@ -14286,6 +14684,19 @@ int gLastScrollUiFrame = -1000;
 		if (start < 0 && end < 0 && !isDocumentCanvasRoot(nodes[node]) &&
 				nodeOutsideRecordClip(node, tree.mountedWidth(), tree.mountedHeight()))
 			return true;
+		// Animated descendants of a culled opacity group have no commands.
+		// A reveal must still rebuild the group, so only skip while its own
+		// range is absent and it remains transparent (exclude text masks).
+		if (start < 0 && end < 0 && !isDocumentCanvasRoot(nodes[node]))
+		{
+			for (int a = nodes[node].parent; a >= 0; a = nodes[a].parent)
+			{
+				if (nodes[a].computedStyle().opacity != 0 || !state.hasNodeScratchFor(a) ||
+				    state.nodeDrawStart[a] >= 0 || retainsTextAlpha(&nodes[a]))
+					continue;
+				if (!contributesToTextMask(a)) return true;
+			}
+		}
 		if (start < 0 || end < start || end > state.commandCount)
 			return false;
 
@@ -14328,7 +14739,7 @@ int gLastScrollUiFrame = -1000;
 		const bool outsideRecordClip = !isDocumentCanvasRoot(*n) && nodeOutsideRecordClip(node, tree.mountedWidth(), tree.mountedHeight());
 		if (!outsideRecordClip && n->computedStyle().visibility == 0 && !isCollapsedFlexSubtree(*n) && !ViewRenderer::backfaceSubtreeHidden(*n) &&
 				n->computedStyle().display != 1 &&
-				n->computedStyle().opacity != 0 &&
+				(n->computedStyle().opacity != 0 || retainsTextAlpha(n)) &&
 				!(n->computedStyle().blink_interval_ms > 0 && !n->computedStyle().blink_visible) &&
 				!isNativeTextInputView(*n))
 		{
@@ -14357,14 +14768,20 @@ int gLastScrollUiFrame = -1000;
 		int delta = tmp_len - old_len;
 		if (old_len == 0 && tmp_len > 0)
 			return false;
-		// Only a replaced blit can drop the last reference to an image; new ones
-		// retain theirs while recording.
+		// Moving or scaling the same image cannot drop its reference.
+		// Avoid scanning the entire list and locking the image store once
+		// per blit on every transformed node. Compare before overwriting.
 		bool replacedBlit = false;
 		for (int ci = start; ci < end && !replacedBlit; ++ci)
 		{
-			const DisplayCommandType type = state.commands[ci].type;
-			replacedBlit = type == DisplayCommandType::BlitImage || type == DisplayCommandType::BlitImageScaled ||
-			               type == DisplayCommandType::BlitImageProjected;
+			const auto *pixels = blitSource(state.commands[ci]);
+			if (!pixels) continue;
+			replacedBlit = true;
+			for (int k = 0; k < tmp_len; ++k)
+				if (blitSource(tmp[k]) == pixels) {
+					replacedBlit = false;
+					break;
+				}
 		}
 		if (delta > 0 && state.commandCount + delta > DisplayListState::kMaxCommands)
 			return false;
@@ -14507,6 +14924,272 @@ int gLastScrollUiFrame = -1000;
 		DisplayCommandReplayer::replayDirectDirtyRegion(x0, y0, x1, y1, origin);
 		replayScrollbarThumbsInRegion(x0, y0, x1, y1);
 	}
+
+#if (defined(CONFIG_IDF_TARGET_ESP32S3) || defined(GEA_TEST_RETAINED_RASTER)) && GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565 && !GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+#if ((defined(CONFIG_IDF_TARGET_ESP32S3) && GEA_EMBEDDED_DISPLAY_LAYER_CACHE) || defined(GEA_TEST_RETAINED_RASTER)) && GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565 && !GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+	// Build at most one parked layer, a few rows per refresh. The same
+	// display-list generation must still be live when a slide begins.
+	void invalidateChangedLayer()
+	{
+		auto &layer = state.slideCache;
+		if (layer.node < 0) return;
+		auto &tree = treeState();
+		if (layer.node >= tree.nodeCount) { layer.node = -1; return; }
+		for (int i = 0; i < tree.nodeCount; ++i) {
+			if (!tree.nodeCommandDirty[i] && !tree.nodes[i].render.dirty) continue;
+			if (i == layer.node && tree.nodes[i].render.transform_dirty && !tree.nodes[i].render.layout_dirty) continue;
+			for (int p = i; p >= 0; p = tree.nodes[p].parent)
+				if (p == layer.node) { layer.node = -1; return; }
+		}
+	}
+
+	void warmTranslatedLayer(int width, int height, bool (*eligible)(TreeState &, int, int))
+	{
+		using Display = gea::platform::display::Display;
+		auto *cv = Display::canvas();
+		if (!cv || !cv->pixels() || cv->scrollRegionH() || cv->flipRows() || state.scrollbarBoxCount ||
+		    !GEA_RENDER_SPLIT_ALLOWED || DisplayList::instance().staticBackdropActive() || !state.drawNodeOrderCount) return;
+		auto &layer = state.slideCache;
+		auto &list = DisplayList::instance();
+		auto *nodes = Tree::instance().nodes();
+		if (layer.node >= 0 && layer.rows == height) return;
+		const int last = state.drawNodeOrder[state.drawNodeOrderCount - 1];
+		for (int id = nodes[last].parent; id >= 0; id = nodes[id].parent) {
+			const auto *cmd = list.nodeCommandAt(id, 0);
+			if (!cmd || list.nodeCommandCount(id) != 1 || cmd->type != DisplayCommandType::FillRect ||
+			    cmd->fill.x != width || cmd->fill.y || cmd->fill.h != height || cmd->fill.w < 32 ||
+			    cmd->fill.w > width || cmd->fill.w * height > 131072 || !eligible(treeState(), id, id)) continue;
+			int order = state.drawNodeOrderCount;
+			while (order > 0) {
+				const int child = state.drawNodeOrder[--order];
+				int p = child;
+				while (p >= 0 && p != id) {
+					const auto &s = nodes[p].computedStyle();
+					if (s.blink_interval_ms || s.opacity != 255 || s.overflow || s.display == 1) return;
+					p = nodes[p].parent;
+				}
+				if (p < 0) return;
+				if (child == id) break;
+			}
+			if (state.drawNodeOrder[order] != id) return;
+			const int w = cmd->fill.w;
+			if (layer.node != id || layer.width != w || layer.height != height ||
+			    layer.bg != cmd->fill.color || layer.aa != Display::aa()) {
+				layer.node = -1;
+				auto *buffer = static_cast<std::uint16_t *>(state.scratchRealloc(layer.pixels, w * height * 2));
+				if (!buffer) return;
+				layer = {buffer, id, w, height, 0, int(Display::aa()), cmd->fill.color};
+			}
+			auto *saved = cv->pixels();
+			const int stride = cv->strideBytes() / 2;
+			const auto alpha = Display::alpha();
+			const int end = std::min(height, layer.rows + 24);
+			cv->bindPixels(layer.pixels, w, height, w);
+			Display::resetClip();
+			Display::setAlpha(255);
+			list.translateSubtreeCommands(id, -width, 0, true);
+			DisplayCommandReplayer::replayOpaqueSuffix(order, 0, layer.rows, w - 1, end - 1);
+			list.translateSubtreeCommands(id, width, 0, true);
+			cv->bindPixels(saved, width, height, stride);
+			Display::resetClip();
+			Display::setAlpha(alpha);
+			layer.rows = end;
+			return;
+		}
+	}
+#endif
+	// Reuse a translated opaque top layer from the last presented frame.
+	// Each DMA row is also the scratch span for the overlapping left shift:
+	// read every source pixel before overwriting its old location.
+	bool streamTranslatedLayer(int id, int dx, const gea::platform::display::DisplayFlushRect &r)
+	{
+		using Pixel = gea::framework::graphics::pixel::native_t;
+		using Replay = DisplayCommandReplayer;
+		if (dx >= 0 || !gea_display_flush_retained || gea_replay_stage_active() ||
+		    state.scrollbarBoxCount || DisplayList::instance().staticBackdropActive() ||
+		    !GEA_RENDER_SPLIT_ALLOWED) return false;
+		auto *cv = gea::platform::display::Display::canvas();
+		if (!cv || !cv->pixels() || cv->scrollRegionH() || cv->flipRows()) return false;
+		const int edge = cv->width() + dx;
+		if (edge < r.x0) return false;
+		auto &tree = Tree::instance();
+		auto *nodes = tree.nodes();
+		const auto *cmd = DisplayList::instance().nodeCommandAt(id, 0);
+		if (!cmd || cmd->type != DisplayCommandType::FillRect || cmd->fill.x > r.x0 ||
+		    cmd->fill.y > r.y0 || cmd->fill.y + cmd->fill.h <= r.y1 || cmd->fill.x + cmd->fill.w < cv->width()) return false;
+		for (int p = id; p >= 0; p = nodes[p].parent) {
+			const auto &s = nodes[p].computedStyle();
+			const auto &box = nodes[p].layout;
+			const bool clipped = s.overflow && (box.x > r.x0 || box.y > r.y0 ||
+			    box.x + box.width < cv->width() || box.y + box.height <= r.y1);
+			if (s.opacity != 255 || clipped || s.blink_interval_ms || s.mask_right_fade_width ||
+			    rstyle(s).filter_present || (p != id && nodes[p].render.dirty)) return false;
+		}
+		// No later sibling may have painted over the old source, even
+		// one that no longer intersects this frame's destination.
+		bool solid = true;
+		int oi = state.drawNodeOrderCount;
+		while (oi > 0) {
+			const int child = state.drawNodeOrder[--oi];
+			if (child == id) break;
+			int x0, y0, x1, y1;
+			if (DisplayList::instance().nodeCommandBounds(child, &x0, &y0, &x1, &y1) &&
+			    x0 <= r.x1 && x1 >= r.x0 && y0 <= r.y1 && y1 >= r.y0) solid = false;
+			int p = child;
+			while (p >= 0 && p != id) p = nodes[p].parent;
+			if (p != id || nodes[child].computedStyle().blink_interval_ms) return false;
+		}
+		if (!state.drawNodeOrderCount || state.drawNodeOrder[oi] != id) return false;
+		if (solid) {
+			using Display = gea::platform::display::Display;
+			Display::fillRect(r.x0, r.y0, r.x1 - r.x0 + 1, r.y1 - r.y0 + 1, cmd->fill.color);
+			Display::flush();
+			return true;
+		}
+		struct Job {
+			gea::framework::graphics::Canvas *canvas;
+			int left, right, top, bottom, shift, edge;
+			bool copied = false;
+			int order;
+			const Pixel *texture = nullptr;
+			int origin = 0, pitch = 0;
+		} job{cv, r.x0, r.x1, r.y0, r.y1, -dx, edge, false, oi};
+#if ((defined(CONFIG_IDF_TARGET_ESP32S3) && GEA_EMBEDDED_DISPLAY_LAYER_CACHE) || defined(GEA_TEST_RETAINED_RASTER)) && GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565 && !GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+		const auto &cached = state.slideCache;
+		if (cached.node == id && cached.rows == cv->height() && cached.height == cv->height() &&
+		    cached.width == cmd->fill.w && cached.bg == cmd->fill.color && cached.aa == gea::platform::display::Display::aa()) {
+			job.texture = cached.pixels;
+			job.origin = cmd->fill.x;
+			job.pitch = cached.width;
+		}
+#endif
+		auto stage = +[](Pixel *dst, int w, int h, int x, int y, void *arg) {
+			auto &j = *static_cast<Job *>(arg);
+			const int stride = j.canvas->strideBytes() / sizeof(Pixel);
+			const int top = std::max(y, j.top), bottom = std::min(y + h - 1, j.bottom);
+			const int left = std::max(x, j.left), end = std::min(x + w, j.right + 1);
+			const int stop = std::min(end, j.edge);
+			for (int row = top; row <= bottom && stop > left; ++row) {
+				auto *src = j.canvas->pixels() + row * stride + left;
+				auto *out = dst + (row - y) * w + left - x;
+				gea::framework::graphics::pixel::copyNative(out, src + j.shift, stop - left);
+				gea::framework::graphics::pixel::copyNative(src, out, stop - left);
+			}
+			if (j.texture && end > j.edge) {
+				for (int row = top; row <= bottom; ++row)
+					gea::framework::graphics::pixel::copyNative(j.canvas->pixels() + row * stride + j.edge,
+						j.texture + row * j.pitch + j.edge - j.origin, end - j.edge);
+			} else if (top <= bottom && end > std::max(left, j.edge))
+				Replay::replayOpaqueSuffix(j.order, std::max(left, j.edge), top, end - 1, bottom);
+			// Alignment padding and the previously offscreen strip come
+			// from the retained frame after repairing newly visible ink.
+			for (int k = 0; k < h; ++k) {
+				auto *src = j.canvas->pixels() + (y + k) * stride + x;
+				auto *out = dst + k * w;
+				if (y + k < top || y + k > bottom || stop <= left)
+					gea::framework::graphics::pixel::copyNative(out, src, w);
+				else {
+					if (x < left) gea::framework::graphics::pixel::copyNative(out, src, left - x);
+					if (stop < x + w) gea::framework::graphics::pixel::copyNative(out + stop - x, src + stop - x, x + w - stop);
+				}
+			}
+			j.copied = true;
+		};
+		gea_display_flush_retained(&r, 1, stage, &job);
+		return job.copied;
+	}
+
+	// Start a retained transfer as soon as the leading band is complete.
+	// Only the primary task accesses panel state. Join before copying a
+	// chunk that touches the worker's rows, including alignment padding.
+	bool streamRetainedBands(const DisplayReplayRegion &r,
+							 const gea::platform::display::DisplayFlushRect *window)
+	{
+		using Replay = DisplayCommandReplayer;
+		using Pixel = gea::framework::graphics::pixel::native_t;
+		if (!GEA_EMBEDDED_RENDER_PARALLEL_DIRTY_REPLAY || !GEA_RENDER_SPLIT_ALLOWED ||
+			!gea_display_flush_retained || gea_replay_stage_active() || state.scrollbarBoxCount ||
+			DisplayList::instance().staticBackdropActive() || Replay::originCanOverpaint(r.origin) ||
+			window->x0 > r.x0 || window->x1 < r.x1 || window->y0 > r.y0 || window->y1 < r.y1)
+			return false;
+		auto *canvas = gea::platform::display::Display::canvas();
+		const int height = r.y1 - r.y0 + 1;
+		if (!canvas || !canvas->pixels() || r.x0 < 0 || r.y0 < 0 ||
+			r.x1 >= canvas->width() || r.y1 >= canvas->height() ||
+			height < 96 || (r.x1 - r.x0 + 1) * height < 36000)
+			return false;
+		struct Job {
+			gea::framework::graphics::Canvas *canvas;
+			DisplayReplayRegion region;
+			int boundary;
+			bool pending = true;
+			bool copied = false;
+
+			void join()
+			{
+				if (!pending) return;
+				gea_render_parallel_wait();
+				gea_render_parallel_merge_dirty();
+				pending = false;
+			}
+		} job{canvas, r, r.y0 + height * 2 / 5};
+		auto paint = +[](void *arg, int first, int last) {
+			const auto &region = static_cast<Job *>(arg)->region;
+			Replay::replayDirectDirtyRegion(region.x0, first, region.x1, last, region.origin, false);
+		};
+		auto copy = +[](Pixel *dst, int w, int h, int x, int y, void *arg) {
+			auto &j = *static_cast<Job *>(arg);
+			if (y + h > j.boundary) j.join();
+			auto *cv = j.canvas;
+			const int stride = cv->strideBytes() / sizeof(Pixel);
+			for (int k = 0; k < h; ++k)
+				gea::framework::graphics::pixel::copyNative(dst + k * w,
+					cv->pixels() + cv->rowToPhysical(y + k) * stride + x, w);
+			j.copied = true;
+		};
+		Replay::prepareParallelReplay();
+		ReplayBandsScope scope;
+		Replay::restoreClearBaseInRegion(r.x0, r.y0, r.x1, r.y1);
+		if (!gea_render_parallel_submit(paint, &job, job.boundary, r.y1)) return false;
+		paint(&job, r.y0, job.boundary - 1);
+		gea_display_flush_retained(window, 1, copy, &job);
+		job.join();
+		return job.copied;
+	}
+
+	bool tryStreamImageRegions(const DisplayReplayRegion *regions, int count,
+							   const gea::platform::display::DisplayFlushRect *windows, int windowCount)
+	{
+		if (!gea_display_flush_retained || state.scrollbarBoxCount || count < 1 || count > 8) return false;
+		int largest = 0, area = 0;
+		for (int i = 0; i < count; ++i)
+		{
+			const auto &r = regions[i];
+			const int size = (r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1);
+			if (size > area)
+			{
+				largest = i;
+				area = size;
+			}
+		}
+		const auto &r = regions[largest];
+		DisplayReplayRegion other[7];
+		int others = 0;
+		for (int i = 0; i < count; ++i)
+		{
+			if (i == largest) continue;
+			if (regions[i].y0 <= r.y1 && regions[i].y1 >= r.y0) return false;
+			other[others++] = regions[i];
+		}
+		for (int i = 0; i < windowCount; ++i)
+		{
+			const auto &w = windows[i];
+			if (w.x0 <= r.x0 && w.x1 >= r.x1 && w.y0 <= r.y0 && w.y1 >= r.y1)
+				return DisplayCommandReplayer::replayImageRuns(r, windows, windowCount, other, others);
+		}
+		return false;
+	}
+#endif
 
 	void DisplayList::replayDirectDirtyRegions(const DisplayReplayRegion *regions, int count)
 	{

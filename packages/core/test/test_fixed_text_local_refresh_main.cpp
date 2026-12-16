@@ -129,6 +129,26 @@ int main()
 {
 	{
 		using gea::embedded::ui::DirtyRegions;
+		for (int order = 0; order < 2; ++order) {
+			const DirtyRegions::Rect inputs[] = {{10, 60, 170, 79, 1}, {100, 0, 199, 199, 2}};
+			DirtyRegions::Rect pair[2];
+			int n = 0;
+			DirtyRegions::add(pair, &n, 2, inputs[order]);
+			DirtyRegions::add(pair, &n, 2, inputs[1 - order]);
+			assert(n == 2 && pair[0].origin == -1 && pair[1].origin == -1);
+			for (int y = 0; y < 200; ++y) {
+				for (int x = 0; x < 200; ++x) {
+					int hits = 0;
+					for (const auto &r : pair)
+						hits += x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1;
+					assert(hits == (x >= 100 || (x >= 10 && y >= 60 && y <= 79)));
+				}
+			}
+			n = 0;
+			DirtyRegions::add(pair, &n, 1, inputs[order]);
+			DirtyRegions::add(pair, &n, 1, inputs[1 - order]);
+			assert(n == 1 && pair[0].x0 == 10 && pair[0].y0 == 0 && pair[0].x1 == 199 && pair[0].y1 == 199);
+		}
 		DirtyRegions::Rect regions[4];
 		int count = 0;
 		DirtyRegions::add(regions, &count, 4, {0, 0, 50, 50, 1});

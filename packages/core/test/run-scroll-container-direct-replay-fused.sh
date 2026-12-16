@@ -11,5 +11,5 @@ void __gea_top_level() {}
 CPP
 gea_build_native_test "$BUILD_DIR" "$BUILD_DIR/scroll-container-direct-replay" \
   "$ROOT/packages/core/test/test_scroll_container_direct_replay_main.cpp" \
-  -DGEA_EMBEDDED_DISPLAY_FUSE_REPLAY_FLUSH=1
+  -DGEA_EMBEDDED_DISPLAY_FUSE_REPLAY_FLUSH=1 -DGEA_TEST_RETAINED_RASTER=1
 "$BUILD_DIR/scroll-container-direct-replay"

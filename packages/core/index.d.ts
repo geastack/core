@@ -439,6 +439,7 @@ export interface TouchHost {
 export declare const touch: TouchHost
 
 export interface Style {
+  [property: `--${string}`]: string | number | undefined
   font?: string
   display?: 'block' | 'flex' | 'grid' | 'none'
   visibility?: 'visible' | 'hidden' | 'collapse'

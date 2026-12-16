@@ -1021,9 +1021,6 @@ void Tree::setAttribute(int node, const char *name, const char *value)
 	if (svg::noteAttribute(node, name, value ? value : "")) return;
 #endif
 	if (state.nodes[node].type == NodeType::Image && sameName(name, "src")) {
-		const auto &style = state.nodes[node].computedStyle();
-		const bool fixedBox = (style.width != kUnset || style.width_percent != kUnset) &&
-		                      (style.height != kUnset || style.height_percent != kUnset);
 		bool hadBlit = false;
 		for (int i = 0; i < DisplayList::instance().nodeCommandCount(node); ++i) {
 			const auto *command = DisplayList::instance().nodeCommandAt(node, i);
@@ -1035,9 +1032,10 @@ void Tree::setAttribute(int node, const char *name, const char *value)
 		bool owned = false;
 		const int imageId = static_cast<int>(gea_host_image_acquire_asset_path(value ? value : "", &owned));
 		{
+			const bool stableSize = LayoutEngine::imageSwapKeepsLayout(state.nodes[node], imageId);
 			setStyleFromClass(node, Property::ImageId, imageId);
 			if (owned) gea::framework::graphics::ImageStore::instance().release(imageId);
-			if (fixedBox) {
+			if (stableSize) {
 				// ImageId already owns fixed-box paint invalidation. Replacing
 				// an existing blit changes this image, not the scene's structure.
 				// A previously empty range needs a fresh recording, but still

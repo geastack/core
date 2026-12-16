@@ -356,7 +356,7 @@ void rootScrollImageHoldTick();
 		bool regionReplayHolds(int x, int y, int w, int h, bool *covered);
 		bool canReplayDirectDirtyRegions(int width, int height) const;
 		void translateNodeCommands(int node, int dx, int dy);
-		void translateSubtreeCommands(int node, int dx, int dy);
+		void translateSubtreeCommands(int node, int dx, int dy, bool paintOnly = false);
 		// After translating a subtree in place, content that was fully outside the
 		// record-time clip (culled: no commands recorded) may now overlap the
 		// viewport. The retained list is then incomplete — replay would paint stale
@@ -481,6 +481,7 @@ void rootScrollImageHoldTick();
 	{
 	public:
 		static LayoutEngine &instance();
+		static bool imageSwapKeepsLayout(const Node &node, int next);
 		static int alignedAbsoluteOffset(const Node &parent, const Node &child, bool horizontal,
 		                                 const Node *containing = nullptr, int containingStart = 0, int containingSize = 0);
 		static int fixedContainingBlock(const Node &node);

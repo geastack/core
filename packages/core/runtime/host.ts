@@ -606,29 +606,20 @@ declare const __gea_DeviceControl: {
   exec(command: string): string
 }
 
-// The `__gea_embedded_touch` global this used to reach for is registered by
-// NOTHING in this repository — `touch.read()` has always returned the zero
-// sample on every board. Reaching for it was not free, though: the
-// `globalThis as EmbeddedHostGlobals` cast minted a file-scope record out of
-// the entire global surface, and the hook's own `read()` is a callable member,
-// which D0 record identity declines by design (a callable key is coarser than
-// the physical ABI). The field therefore reached emission with no frozen
-// representation authority and `widenValueClassFieldForFileScope` failed
-// closed, taking every embedded build down with it.
-//
-// Keep the public surface (`export declare const touch: TouchHost`) and the
-// observable behaviour exactly as they were. When a board does grow a raw
-// touch source, give it a real ambient `declare const __gea_*` host object
-// like every other one in this file rather than a globalThis intersection.
+// The embedded host exposes touch.read() as a native namespace. Keep
+// its ambient name separate from the public export, as for apps.launch.
+// On non-device runtimes with no touch host, retain the idle sample.
+declare const touch: { read(): TouchSample }
 
 export const defaults = {}
 
-export const touch = {
+const panelTouch = {
   read(): TouchSample {
+    if (typeof touch !== 'undefined') return touch.read()
     return { touching: false, x: 0, y: 0 }
   },
 }
-
+export { panelTouch as touch }
 export const Apps = {
   launch(appId: string): number {
     return apps.launch(appId)

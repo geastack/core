@@ -10,5 +10,5 @@ cat > "$BUILD_DIR/program.cpp" <<'CPP'
 void __gea_top_level() {}
 CPP
 gea_build_native_test "$BUILD_DIR" "$BUILD_DIR/scroll-container-direct-replay" \
-  "$ROOT/packages/core/test/test_scroll_container_direct_replay_main.cpp"
+  "$ROOT/packages/core/test/test_scroll_container_direct_replay_main.cpp" -DGEA_TEST_RETAINED_RASTER=1
 "$BUILD_DIR/scroll-container-direct-replay"

@@ -181,7 +181,13 @@ struct WindowFacade {
   }
   template <typename Handler>
     requires (!requires(const Handler &handler) { handler.functionObjectIdentity(); })
-  void addEventListener(const std::string &, const Handler &, bool = false, bool = false) const {
+  void addEventListener(const std::string &, const Handler &handler, bool = false, bool = false) const {
+    using H = std::decay_t<Handler>;
+    if constexpr (std::is_same_v<H, std::nullptr_t>) {
+      return;
+    } else if constexpr (requires { handler.tag(); }) {
+      if (handler.tag() == H::Tag::Null || handler.tag() == H::Tag::Undefined) return;
+    }
     throwRuntimeError("TypeError", "Native window listeners must be functions");
   }
 

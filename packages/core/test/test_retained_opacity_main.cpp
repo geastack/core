@@ -57,6 +57,67 @@ static std::vector<std::uint16_t> pixels() {
   return result;
 }
 
+static void testSlidingGroupDamage() {
+  resetNativeHost();
+  setNativeDisplaySize(240, 200);
+  auto &doc = Document::instance();
+  auto root = doc.createView();
+  root.style().width(240);
+  root.style().height(200);
+  root.style().backgroundColor(0xf800);
+  auto strip = doc.createView();
+  strip.style().setProperty("position", "absolute");
+  strip.style().left(10);
+  strip.style().top(95);
+  strip.style().width(210);
+  strip.style().height(12);
+  strip.style().backgroundColor(0x0000);
+  root.appendChild(strip);
+  auto panel = doc.createView();
+  panel.style().setProperty("position", "absolute");
+  panel.style().left(80);
+  panel.style().top(0);
+  panel.style().width(160);
+  panel.style().height(200);
+  panel.style().backgroundColor(0x07e0);
+  panel.style().setProperty("transform", "translateX(140px)");
+  auto mark = doc.createView();
+  mark.style().setProperty("position", "absolute");
+  mark.style().top(60);
+  mark.style().left(40);
+  mark.style().width(70);
+  mark.style().height(28);
+  mark.style().backgroundColor(0xffff);
+  panel.appendChild(mark);
+  root.appendChild(panel);
+  doc.mount(root, 240, 200);
+  doc.refresh(root, 240, 200);
+  for (int x : {80, 56, 20, 1, 0, 7, 45, 80, 154}) {
+    char transform[48];
+    std::snprintf(transform, sizeof(transform), "translateX(%dpx)", x);
+    panel.style().setProperty("transform", transform);
+    strip.style().top((x & 1) ? 98 : 96);
+    if (x == 20) mark.style().backgroundColor(0x001f);
+    if (x == 45) panel.style().backgroundColor(0xffe0);
+    const int initialPixels = flushPixelCount();
+    doc.refresh(root, 240, 200);
+    if (x == 1) {
+      const int transferred = flushPixelCount() - initialPixels;
+      assert(transferred > 0 && transferred < 240 * 200 / 2);
+    }
+    std::vector<std::uint16_t> retained;
+    for (int row = 0; row < 200; ++row)
+      for (int col = 0; col < 240; ++col)
+        retained.push_back(displayPixelAt(col, row));
+    Tree::instance().markDisplayListDirty();
+    doc.refresh(root, 240, 200);
+    for (int row = 0; row < 200; ++row)
+      for (int col = 0; col < 240; ++col)
+        assert(retained[row * 240 + col] == displayPixelAt(col, row));
+  }
+  std::puts("PASS: translated group, child edits and identity match full repaint");
+}
+
 static void testScrollFallbackPaint() {
   resetNativeHost();
   setNativeDisplaySize(80, 80);
@@ -427,6 +488,81 @@ static void testStableRollingNeighbor() {
             "rounded panel; snapshot glyph coverage matches full recording");
 }
 
+static void testTransformedTextClassOpacity() {
+  resetNativeHost();
+  setNativeDisplaySize(80, 80);
+  auto &sheet = StyleSheet::instance();
+  sheet.clear();
+  sheet.registerRule("enter", "transform", "translateY(3px)");
+  sheet.registerRule("enter", "opacity", "0");
+  sheet.registerRule("rest", "transform", "translateY(0px)");
+  sheet.registerRule("rest", "opacity", "1");
+  auto &document = Document::instance();
+  auto root = document.createView();
+  root.style().width(80);
+  root.style().height(80);
+  root.style().backgroundColor(0x001f);
+  auto label = document.createText("12");
+  label.style().width(64);
+  label.style().height(80);
+  label.style().set(Property::FontId, 9302);
+  label.style().set(Property::FontSize, 64);
+  label.style().setProperty("color", "rgba(255,255,255,0.64)");
+  root.appendChild(label);
+  label.classList().set("rest");
+  document.mount(root, 80, 80);
+  document.refresh(root, 80, 80);
+  const auto visible = pixels();
+  for (const char *name : {"enter", "rest", "enter", "rest"}) {
+    label.classList().set(name);
+    assert(!treeState().displayListRebuildStructural);
+    document.refresh(root, 80, 80);
+    const auto frame = pixels();
+    assert((frame == visible) == (std::string_view(name) == "rest"));
+    Tree::instance().markDisplayListDirty();
+    document.refresh(root, 80, 80);
+    assert(pixels() == frame);
+  }
+}
+
+static void testVariableTransformAndAlpha() {
+  resetNativeHost();
+  setNativeDisplaySize(80, 80);
+  auto &sheet = StyleSheet::instance();
+  sheet.clear();
+  sheet.registerRule("tile", "width", "32px");
+  sheet.registerRule("tile", "height", "32px");
+  sheet.registerRule("tile", "background-color", "#ffffff");
+  sheet.registerRule("tile", "transform", "var(--pose)");
+  sheet.registerRule("tile", "opacity", "var(--shade)");
+  auto &document = Document::instance();
+  auto root = document.createView();
+  root.style().width(80);
+  root.style().height(80);
+  root.style().backgroundColor(0);
+  root.style().setProperty("--pose", "translateX(0px) scale(1)");
+  root.style().setProperty("--shade", "0.5");
+  auto tile = document.createView();
+  root.appendChild(tile);
+  tile.classList().set("tile");
+  document.mount(root, 80, 80);
+  document.refresh(root, 80, 80);
+  for (const char *shade : {"0.7", "0", "0.35", "1"}) {
+    beginStyleMountBatch();
+    root.style().setProperty("--pose", "translateX(24px) scale(0.75)");
+    root.style().setProperty("--shade", shade);
+    endStyleMountBatch();
+    assert(!treeState().displayListRebuildStructural);
+    document.refresh(root, 80, 80);
+    const auto local = pixels();
+    assert(local[16 * 80 + 10] == 0);
+    assert((local[16 * 80 + 40] != 0) == (std::string_view(shade) != "0"));
+    Tree::instance().markDisplayListDirty();
+    document.refresh(root, 80, 80);
+    assert(local == pixels());
+  }
+}
+
 int main() {
   resetNativeHost();
   setNativeDisplaySize(80, 80);
@@ -513,6 +649,28 @@ int main() {
   }
   assert(fadedText[0] != fadedText[1]);
   assert(fadedText[4] != fadedText[5]);
+  // A translucent text color adds an inner alpha scope. Both scopes
+  // must survive zero opacity and recover without a stale glyph alpha.
+  label.style().setProperty("color", "rgba(255,255,255,0.64)");
+  Tree::instance().markDisplayListDirty();
+  document.refresh(textRoot, 80, 80);
+  const auto translucentSerial = DisplayList::instance().recordSerial();
+  fadedText.clear();
+  for (int opacity : values) {
+    label.style().set(Property::Opacity, opacity);
+    assert(!treeState().displayListDirty);
+    document.refresh(textRoot, 80, 80);
+    assert(DisplayList::instance().recordSerial() == translucentSerial);
+    fadedText.push_back(pixels());
+  }
+  for (int i = 0; i < 7; ++i) {
+    label.style().set(Property::Opacity, values[i]);
+    Tree::instance().markDisplayListDirty();
+    document.refresh(textRoot, 80, 80);
+    assert(pixels() == fadedText[i]);
+  }
+  assert(fadedText[0] != fadedText[1]);
+  label.style().setProperty("color", "#ffffff");
   // Glyphs can paint outside an explicitly undersized text box. That case
   // keeps the full-record fallback rather than under-invalidating the ink.
   label.style().height(40);
@@ -573,6 +731,43 @@ int main() {
   testStableRollingNeighbor();
   testRegionScopedSimpleReplay();
   testClassLeafGeometry();
+  testVariableTransformAndAlpha();
+  testTransformedTextClassOpacity();
   testScrollFallbackPaint();
   testMenuCaretLayers();
+  testSlidingGroupDamage();
+
+  resetNativeHost();
+  setNativeDisplaySize(80, 80);
+  auto scene = document.createView();
+  scene.style().width(80);
+  scene.style().height(80);
+  scene.style().backgroundColor(0x0000);
+  auto group = document.createView();
+  group.style().width(60);
+  group.style().height(60);
+  group.style().set(Property::Opacity, 0);
+  auto bar = document.createView();
+  bar.style().width(10);
+  bar.style().height(10);
+  bar.style().backgroundColor(0xf800);
+  bar.style().setProperty("transform", "translateX(1px)");
+  group.appendChild(bar);
+  scene.appendChild(group);
+  document.mount(scene, 80, 80);
+  document.refresh(scene, 80, 80);
+  const auto hiddenSerial = DisplayList::instance().recordSerial();
+  bar.style().setProperty("transform", "translateX(20px)");
+  document.refresh(scene, 80, 80);
+  assert(DisplayList::instance().recordSerial() == hiddenSerial);
+  assert(displayPixelAt(25, 5) == 0);
+  group.style().set(Property::Opacity, 255);
+  document.refresh(scene, 80, 80);
+  const auto revealed = pixels();
+  Tree::instance().markDisplayListDirty();
+  document.refresh(scene, 80, 80);
+  assert(revealed == pixels());
+  assert(displayPixelAt(25, 5) == treeState().nodes[bar.id()].computedStyle().bg_color);
+  assert(displayPixelAt(5, 5) == 0);
+  std::puts("PASS: invisible group retains list and reveals latest transform");
 }

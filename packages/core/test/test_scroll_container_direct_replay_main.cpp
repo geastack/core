@@ -88,8 +88,217 @@ static void run(int rowWidth, const int (&lefts)[4], bool expectDirect)
 	}
 }
 
+static void translatedGroup(bool nested = false, bool childFirst = false)
+{
+	resetNativeHost();
+	setNativeDisplaySize(kW, kH);
+	auto &document = Document::instance();
+	auto root = document.createView();
+	root.style().width(kW); root.style().height(kH);
+	root.style().backgroundColor(0);
+	auto first = document.createView();
+	auto second = document.createView();
+	auto panel = childFirst ? second : first;
+	auto tile = childFirst ? first : second;
+	panel.style().width(32); panel.style().height(40);
+	panel.style().backgroundColor(0xf800);
+	panel.style().translateX(6);
+	tile.style().width(11); tile.style().height(14);
+	tile.style().backgroundColor(0x07e0);
+	for (auto corner : {Property::BorderRadiusTopLeft, Property::BorderRadiusTopRight,
+	                    Property::BorderRadiusBottomLeft, Property::BorderRadiusBottomRight})
+		Tree::instance().setStyle(tile.id(), corner, 4);
+	if (nested) tile.style().setProperty("transform", "translateY(3px) scale(0.75)");
+	panel.appendChild(tile);
+	root.appendChild(panel);
+	document.mount(root, kW, kH);
+	document.refresh(root, kW, kH);
+	for (int x : {12, 21, 8, 84, 18}) {
+		const auto before = DisplayList::instance().recordSerial();
+		panel.style().translateX(x);
+		if (nested && x == 21) tile.style().setProperty("transform", "translateY(8px) scale(0.9)");
+		document.refresh(root, kW, kH);
+		if (x == 12 || x == 21 || x == 8)
+			check(DisplayList::instance().recordSerial() == before, "a flat group translation retains the list");
+		const auto incremental = presented();
+		Tree::instance().markDisplayListDirty();
+		Tree::instance().node(root.id()).render.dirty = true;
+		document.refresh(root, kW, kH);
+		check(presented() == incremental, "translated descendants match full replay, including re-entry");
+	}
+}
+
+// Two downscaled, partially overlapping images with separate alpha scopes.
+// The second layer must replace the first wherever their footprints overlap.
+#ifdef GEA_TEST_RETAINED_RASTER
+namespace gea::embedded::ui {
+void warmTranslatedLayer(int, int, bool (*)(TreeState &, int, int));
+bool streamTranslatedLayer(int, int, const gea::platform::display::DisplayFlushRect &);
+bool streamRetainedBands(const DisplayReplayRegion &, const gea::platform::display::DisplayFlushRect *);
+bool tryStreamImageRegions(const DisplayReplayRegion *, int, const gea::platform::display::DisplayFlushRect *, int);
+}
+static std::vector<std::uint16_t> streamed;
+static bool deferBand;
+static void (*pendingBand)(void *, int, int);
+static void *bandContext;
+static int firstRow, lastRow;
+extern "C" bool gea_render_parallel_submit(void (*paint)(void *, int, int), void *context, int first, int last)
+{
+	if (!deferBand) return false;
+	check(!pendingBand, "only one band in flight");
+	pendingBand = paint;
+	bandContext = context;
+	firstRow = first;
+	lastRow = last;
+	return true;
+}
+extern "C" void gea_render_parallel_wait()
+{
+	if (pendingBand) {
+		auto paint = pendingBand;
+		pendingBand = nullptr;
+		paint(bandContext, firstRow, lastRow);
+	}
+}
+extern "C" void gea_display_flush_retained(const gea::platform::display::DisplayFlushRect *window, int,
+                                           gea::platform::display::DisplayStreamRasterFn draw, void *ctx)
+{
+	const int width = window->x1 + 1;
+	streamed.assign(width * 128, 0);
+	for (int y = 0; y < 128; y += 13)
+		draw(streamed.data() + y * width, width, std::min(13, 128 - y), 0, y, ctx);
+}
+#endif
+
+static void compositedImageRows()
+{
+	resetNativeHost();
+	setNativeDisplaySize(192, 128);
+	auto &list = DisplayList::instance();
+	list.clear();
+	auto *canvas = gea::platform::display::Display::canvas();
+	canvas->resetClip();
+	canvas->setGlobalAlpha(255);
+	std::vector<std::uint16_t> image(160*160);
+	for (int i=0; i<160*160; ++i) image[i] = static_cast<std::uint16_t>(i*3217);
+	auto append = [&](DisplayCommandType type, int x, int y, int w, int h) {
+		auto *c = list.append();
+		*c = DisplayCommand{};
+		c->type = type;
+		c->bx = x; c->by = y; c->bw = w; c->bh = h;
+		return c;
+	};
+	append(DisplayCommandType::FillRect,0,0,192,128)->fill = {0,0,192,128,0x86a8};
+	for (int x : {-11, 80}) {
+		auto *art = append(DisplayCommandType::BlitImageScaled,x,7,111,113);
+		art->scaledBlit = {image.data(),nullptr,160,160,static_cast<int16_t>(x),7,111,113,0,0,0,0};
+		append(DisplayCommandType::SetAlpha,0,0,192,128)->alpha.alpha = x<0 ? 89 : 137;
+		append(DisplayCommandType::FillRect,x,7,111,113)->fill = {static_cast<int16_t>(x),7,111,113,0x0187};
+		append(DisplayCommandType::SetAlpha,0,0,192,128)->alpha.alpha = 255;
+	}
+	list.replay();
+	std::vector<std::uint16_t> expected(canvas->pixels(),canvas->pixels()+192*128);
+	canvas->fillRectOpaque(5,3,179,117,0);
+	const DisplayReplayRegion region{5,3,183,119,-1};
+	list.replayDirectDirtyRegions(&region,1);
+	check(std::equal(expected.begin(),expected.end(),canvas->pixels()), "scaled image spans match full replay at every pixel");
+#ifdef GEA_TEST_RETAINED_RASTER
+	canvas->fillRectOpaque(5,3,179,117,0);
+	const gea::platform::display::DisplayFlushRect window{0,0,191,127};
+	check(tryStreamImageRegions(&region,1,&window,1), "image spans use the staged raster");
+	check(expected == streamed, "all DMA rows including padding match full replay");
+	check(std::equal(expected.begin(),expected.end(),canvas->pixels()), "retained image matches DMA");
+#endif
+	list.clear();
+}
+
+#ifdef GEA_TEST_RETAINED_RASTER
+static void translatedLayerRows()
+{
+	resetNativeHost();
+	setNativeDisplaySize(320, 128);
+	auto &doc = Document::instance();
+	auto root = doc.createView();
+	root.style().width(320); root.style().height(128);
+	root.style().backgroundColor(0x781f);
+	root.style().setProperty("overflow", "hidden");
+	auto panel = doc.createView();
+	panel.style().width(240); panel.style().height(128);
+	panel.style().setProperty("position", "absolute");
+	panel.style().left(80);
+	panel.style().backgroundColor(0x07e0);
+	panel.style().setProperty("transform", "translateX(42px)");
+	auto mark = doc.createView();
+	mark.style().setProperty("position", "absolute");
+	mark.style().left(170); mark.style().top(15);
+	mark.style().width(52); mark.style().height(95);
+	mark.style().backgroundColor(0xffff);
+	panel.appendChild(mark);
+	root.appendChild(panel);
+	doc.mount(root, 320, 128);
+	doc.refresh(root, 320, 128);
+	auto *canvas = gea::platform::display::Display::canvas();
+	std::vector<std::uint16_t> before(canvas->pixels(), canvas->pixels() + 320 * 128);
+	panel.style().setProperty("transform", "translateX(11px)");
+	Tree::instance().markDisplayListDirty();
+	doc.refresh(root, 320, 128);
+	std::vector<std::uint16_t> expected(canvas->pixels(), canvas->pixels() + 320 * 128);
+	std::copy(before.begin(), before.end(), canvas->pixels());
+	const gea::platform::display::DisplayFlushRect window{91, 0, 319, 127};
+	check(streamTranslatedLayer(panel.id(), -31, window), "opaque translated layer reuses visible rows");
+	check(streamed == expected, "translated rows, new ink and left padding match full replay");
+	check(std::equal(expected.begin(), expected.end(), canvas->pixels()), "retained translated rows match full replay");
+	// Prepare the same commands completely offscreen. Each pass is
+	// shorter than a frame and must leave the visible surface untouched.
+	auto &list = DisplayList::instance();
+	list.translateSubtreeCommands(panel.id(), 229, 0, true);
+	for (int k = 0; k < 6; ++k)
+		warmTranslatedLayer(320, 128, +[](TreeState &, int, int) { return true; });
+	list.translateSubtreeCommands(panel.id(), -229, 0, true);
+	check(std::equal(expected.begin(), expected.end(), canvas->pixels()), "preparing hidden layer preserved visible pixels");
+	std::copy(before.begin(), before.end(), canvas->pixels());
+	check(streamTranslatedLayer(panel.id(), -31, window), "reveal a prepared layer");
+	check(streamed == expected, "prepared pixels match full repaint");
+	panel.style().set(Property::Opacity, 128);
+	check(!streamTranslatedLayer(panel.id(), -31, window), "translucent layers cannot reuse the previous backdrop");
+}
+
+static void delayedLowerBand()
+{
+	resetNativeHost();
+	setNativeDisplaySize(320, 128);
+	auto &document = Document::instance();
+	auto root = document.createView();
+	root.style().width(320); root.style().height(128);
+	root.style().backgroundColor(0x781f);
+	auto panel = document.createView();
+	panel.style().width(218); panel.style().height(97);
+	panel.style().backgroundColor(0x07e0);
+	root.appendChild(panel);
+	document.mount(root, 320, 128);
+	document.refresh(root, 320, 128);
+	auto *canvas = gea::platform::display::Display::canvas();
+	std::vector<std::uint16_t> expected(canvas->pixels(), canvas->pixels() + 320 * 128);
+	const DisplayReplayRegion region{0, 0, 319, 127, -1};
+	const gea::platform::display::DisplayFlushRect window{0, 0, 319, 127};
+	canvas->fillRectOpaque(0, 0, 320, 128, 0);
+	deferBand = true;
+	check(streamRetainedBands(region, &window), "stream a retained frame in bands");
+	deferBand = false;
+	check(!pendingBand && expected == streamed, "join before reading a DMA strip crossing the band boundary");
+}
+#endif
+
 int main()
 {
+#ifdef GEA_TEST_RETAINED_RASTER
+	delayedLowerBand();
+	translatedLayerRows();
+#endif
+	compositedImageRows();
+	translatedGroup();
+	translatedGroup(true);
+	translatedGroup(true, true);
 	run(50, {5, 10, 0, 8}, GEA_EMBEDDED_UI_REFRESH_PERF != 0);
 	run(70, {10, 4, 10, 0}, false);
 	if (failures) return EXIT_FAILURE;

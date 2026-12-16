@@ -4555,7 +4555,36 @@ void Canvas::fillRoundedRect(int x, int y, int w, int h, int tl, int tr, int br,
 	// its row alone, so an edge row computes it once instead of per pixel.
 	const float straightLeftX = static_cast<float>(x) + static_cast<float>(tl > bl ? tl : bl);
 	const float straightRightX = static_cast<float>(x) + static_cast<float>(w) - static_cast<float>(tr > br ? tr : br);
+	// Between the corner arcs every row has the same coverage. For
+	// translucent fills reuse a row only after comparing its original
+	// backdrop byte for byte. Keep the saved input bounded even for a
+	// wide shape exposed through a narrow clip.
+#if GEA_CANVAS_CONST_BLEND && !GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+	const int repeatLeft = std::max(0, std::max(x, int(clip->x0)));
+	const int repeatWidth = std::min(width_, std::min(x + w, int(clip->x1) + 1)) - repeatLeft;
+	pixel::native_t input[64];
+	const pixel::native_t *painted = nullptr;
+	const bool repeat = repeatWidth > 0 && repeatWidth <= 64 && h - top_r - bot_r >= 4 &&
+	    !regionH_ && !flipRows_ && top_r > 0 && bot_r > 0;
+#endif
 	for (int sy = row0; sy <= row1; sy++) {
+#if GEA_CANVAS_CONST_BLEND && !GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+		if (repeat && sy > y + top_r && sy < y + h - bot_r - 1 &&
+		    sy + firstOffset >= straightTop && sy + lastOffset < straightBottom) {
+			auto *row = pixels_ + sy * stride_ + repeatLeft;
+			const auto bytes = repeatWidth * sizeof(*row);
+			if (painted && std::memcmp(input, row, bytes) == 0) {
+				pixel::copyNative(row, painted, repeatWidth);
+				dirtyX0 = std::min(dirtyX0, repeatLeft);
+				dirtyX1 = std::max(dirtyX1, repeatLeft + repeatWidth - 1);
+				dirtyY0 = std::min(dirtyY0, sy);
+				dirtyY1 = sy;
+				continue;
+			}
+			std::memcpy(input, row, bytes);
+			painted = row;
+		}
+#endif
 		int sx0 = width_;
 		int sx1 = -1;
 		// The row's span before clipping: the antialiased edge band is measured
@@ -5148,7 +5177,9 @@ void Canvas::drawImage(
 				if (i > run_start) {
 					std::memcpy(dst_row + run_start, src_row + run_start, (size_t)(i - run_start) * sizeof(pixel::native_t));
 				}
-				if (i < row_w && alpha_row[i] != 0 && alpha_row[i] != 255) {
+				// Gradients and shadows can have a whole row of partial alpha.
+				// Stay in the blend loop until another copy/skip run starts.
+				while (i < row_w && alpha_row[i] != 0 && alpha_row[i] != 255) {
 					dst_row[i] = pixel::blendNative(src_row[i], dst_row[i], alpha_row[i]);
 					i++;
 				}
@@ -5435,6 +5466,11 @@ void Canvas::drawImage(
 				if (sx > src_w - 1) sx = src_w - 1;
 				sxMap[x - x0] = static_cast<std::int16_t>(sx);
 			}
+#if !GEA_PIXEL_STORAGE_PACKED
+			// Downsampling advances by at least one source pixel per column.
+			// Equal spans therefore imply a contiguous row, even after clipping.
+			const bool contiguous = sxMap[count - 1] - sxMap[0] == count - 1;
+#endif
 			for (int y = y0; y <= y1; y++) {
 				int sy = (((y - dy) * 2 + 1) * src_h) / (dst_h * 2);
 				if (sy > src_h - 1) sy = src_h - 1;
@@ -5470,7 +5506,25 @@ void Canvas::drawImage(
 				}
 #else
 				pixel::native_t *dst_row = &pixels_[rowToPhysical(y) * stride_ + x0];
-				if (!alpha_row) {
+				// A rounded PNG is usually opaque between its corner rows.
+				// Check the contiguous source interval in words before gathering
+				// pixels so the inner loop only streams colour and the index map.
+				// Restrict this to modest reductions where the scan is bounded.
+				if (alpha_row && count >= 32 && src_w <= 2 * dst_w) {
+					const auto *mask = alpha_row + sxMap[0];
+					const auto *end = alpha_row + sxMap[count - 1] + 1;
+					while (end - mask >= 4) {
+						std::uint32_t word;
+						std::memcpy(&word, mask, sizeof(word));
+						if (word != 0xffffffffu) break;
+						mask += 4;
+					}
+					while (mask < end && *mask == 255) ++mask;
+					if (mask == end) alpha_row = nullptr;
+				}
+				if (!alpha_row && contiguous) {
+					pixel::copyNative(dst_row, src_row + sxMap[0], count);
+				} else if (!alpha_row) {
 					for (int i = 0; i < count; i++) dst_row[i] = src_row[sxMap[i]];
 				} else {
 					for (int i = 0; i < count; i++) {

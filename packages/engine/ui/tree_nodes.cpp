@@ -8,6 +8,7 @@
 #include <string>
 #include <image.h>
 #include "canvas_element.h"
+#include "canvas_hw.h"
 #include "display.h"
 #include "host/display_orientation.h"
 #include "mirror.h"
@@ -51,6 +52,9 @@ int gCanvasLastMode = -1;
 
 bool canUseDisplayFramebuffer(TreeState &state, int id, int width, int height)
 {
+#if GEA_EMBEDDED_DISPLAY_BANDED_UI
+	return false;
+#endif
 #ifdef __EMSCRIPTEN__
 	// Web/WASM: the display "panel" IS the framebuffer the document render paints
 	// into (the browser scans it out after every frame; there is no separate GRAM).
@@ -431,12 +435,23 @@ gea::framework::graphics::Canvas *Tree::ensureCanvas(int id, int width, int heig
 		// the attributes' size and the display scales it up, as a browser does
 		// (CanvasRenderer::record emits a scaled blit, which a board may hand to
 		// a scaling engine). Only for whole factors, so a canvas whose
-		// attributes merely disagree with its box keeps drawing at box size.
+		// attributes merely disagree with its box keeps drawing at box size --
+		// except where scaling by any factor up to 2 is cheap: a board whose
+		// PPA resamples the canvas (and only its changed part, see
+		// canvas_hw::scaleRegion), and the browser.
 		const int attributeWidth = std::atoi(getAttribute(id, "width"));
 		const int attributeHeight = std::atoi(getAttribute(id, "height"));
-		if (attributeWidth > 0 && attributeHeight > 0 && node.layout.width >= 2 * attributeWidth &&
-		    node.layout.height >= 2 * attributeHeight && node.layout.width % attributeWidth == 0 &&
-		    node.layout.height % attributeHeight == 0) {
+		const bool whole = node.layout.width >= 2 * attributeWidth && node.layout.height >= 2 * attributeHeight &&
+		                   attributeWidth > 0 && attributeHeight > 0 && node.layout.width % attributeWidth == 0 &&
+		                   node.layout.height % attributeHeight == 0;
+#if GEA_CANVAS_HW || defined(__EMSCRIPTEN__)
+		const bool anyFactor = attributeWidth > 0 && attributeHeight > 0 && node.layout.width > attributeWidth &&
+		                       node.layout.height > attributeHeight && node.layout.width <= 2 * attributeWidth &&
+		                       node.layout.height <= 2 * attributeHeight;
+#else
+		const bool anyFactor = false;
+#endif
+		if (attributeWidth > 0 && attributeHeight > 0 && (whole || anyFactor)) {
 			width = attributeWidth;
 			height = attributeHeight;
 		}

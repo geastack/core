@@ -2447,12 +2447,14 @@ void GEA_TEXT_HOT_SRAM TextRenderer::record(const Node &node, uint8_t parentAlph
 			recordInlineLineBackgrounds(*n, *n, measureText, drawX, drawY, drawW, containerW, inlineIndent, parentAlpha);
 	}
 
+	// Keep the inner text scope even when a parent fade reaches zero.
+	// Its command range must remain stable when opacity increases again.
 	const uint8_t effectiveAlpha = combineAlpha(parentAlpha, n->computedStyle().text_alpha);
-	if (effectiveAlpha != parentAlpha) appendAlphaCommand(effectiveAlpha, bx, by, bw, bh);
+	if (n->computedStyle().text_alpha != 255) appendAlphaCommand(effectiveAlpha, bx, by, bw, bh);
 
 	DisplayCommand *cmd = DisplayList::instance().append();
 	if (!cmd) {
-		if (effectiveAlpha != parentAlpha) appendAlphaCommand(parentAlpha, bx, by, bw, bh);
+		if (n->computedStyle().text_alpha != 255) appendAlphaCommand(parentAlpha, bx, by, bw, bh);
 		return;
 	}
 	cmd->type = DisplayCommandType::DrawText;
@@ -2500,7 +2502,7 @@ void GEA_TEXT_HOT_SRAM TextRenderer::record(const Node &node, uint8_t parentAlph
 		}
 	}
 
-	if (effectiveAlpha != parentAlpha) appendAlphaCommand(parentAlpha, bx, by, bw, bh);
+	if (n->computedStyle().text_alpha != 255) appendAlphaCommand(parentAlpha, bx, by, bw, bh);
 }
 
 }  // namespace gea::embedded::ui

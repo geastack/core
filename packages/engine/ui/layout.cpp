@@ -7,6 +7,7 @@
 #include "style_values.h"
 
 #include "graphics/font.h"
+#include <image.h>
 
 #include <cstdio>
 #include <climits>
@@ -4506,6 +4507,25 @@ std::size_t LayoutEngine::persistentLayoutAllocationCount()
 	return gLayoutStatePages.size() + (gLayoutStatePages.capacity() ? 1 : 0);
 #else
 	return 0;
+#endif
+}
+
+// Both the src attribute and ImageId property must use the same size
+// resolution as layout. A percentage can live in an expression, and an
+// intrinsic size keyword can also be represented by an expression.
+bool LayoutEngine::imageSwapKeepsLayout(const Node &node, int next)
+{
+	if (hasExplicitWidth(node) && hasExplicitHeight(node)) return true;
+#if GEA_UI_IMAGE_NODES
+	// Read both headers before releasing the old handle. A reused slot
+	// cannot establish the previous intrinsic size.
+	const int previous = node.image_id;
+	if (previous < 0 || next < 0 || previous == next) return false;
+	auto &images = gea::framework::graphics::ImageStore::instance();
+	const int w = images.width(previous), h = images.height(previous);
+	return w > 0 && h > 0 && images.width(next) == w && images.height(next) == h;
+#else
+	return false;
 #endif
 }
 

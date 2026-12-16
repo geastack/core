@@ -1012,4 +1012,48 @@ inline void rasterFrameRowsStrided(gea::framework::graphics::pixel::native_t *bu
 	}
 }
 
+#if GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565
+// A native, opaque, full-screen source can paint into successive panel
+// transfer buffers. The caller owns its state until synchronous replay ends.
+struct ColumnSource {
+	using Paint = void (*)(std::uint16_t *, int x, int width);
+	const std::uint16_t *image = nullptr;
+	Paint paint = nullptr;
+
+	bool matches(const Frame &frame, int width, int height) const
+	{
+		if (!paint || !image || frame.commands.empty()) return false;
+		const auto &base = frame.commands.front();
+		return base.type == gea::platform::display::DisplayPresentCommandType::DrawImage &&
+		       base.pixels == image && !base.alphaPixels && base.alpha == 255 &&
+		       !base.x && !base.y && base.srcWidth == width && base.srcHeight == height;
+	}
+
+	void raster(Frame &frame, std::uint16_t *dst, int x, int width, int height) const
+	{
+		paint(dst, x, width);
+		gea::framework::graphics::Canvas canvas;
+		canvas.bindPixels(dst, width, height);
+		for (std::size_t i = 1; i < frame.commands.size(); ++i) {
+			auto &cmd = frame.commands[i];
+			if (cmd.type == gea::platform::display::DisplayPresentCommandType::FillText) {
+				// Column replay starts at x=0. Text otherwise leaves x0/x1 unused.
+				if (x == 0) {
+					int left, right;
+					if (canvas.measureTextInkX(cmd.text.c_str(), cmd.fontFamilyId, cmd.fontSizePx, left, right)) {
+						cmd.x0 = cmd.x + left;
+						cmd.x1 = cmd.x + right;
+					} else {
+						cmd.x0 = 0;
+						cmd.x1 = INT32_MAX;
+					}
+				}
+				if (cmd.x1 <= x || cmd.x0 >= x + width) continue;
+			}
+			rasterCommandRows(canvas, dst, x, width, 0, height, height, cmd, frame.bitmapSemantics);
+		}
+	}
+};
+#endif
+
 }  // namespace gea::framework::display_present
