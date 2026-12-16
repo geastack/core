@@ -135,6 +135,15 @@ private:
 	bool active_;
 };
 
+// Service asynchronous callbacks on the same thread and under
+// the same lock as frame callbacks, without ticking animations or rendering.
+void dispatch_async()
+{
+	services::AppState::lock();
+	app::Application::asyncReady();
+	services::AppState::unlock();
+}
+
 #if defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) && GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
 
 void run_app_frame(int timestampMs, void *context)
@@ -147,6 +156,7 @@ void run_app_frame(int timestampMs, void *context)
 
 void dispatch_event(const events::Event &event, const RuntimeOptions &)
 {
+	if (event.type == events::EventType::Async) return dispatch_async();
 	if (event.type != events::EventType::Frame) return;
 	services::FrameScheduler::FrameCallbacks frameCallbacks{};
 	frameCallbacks.frame = run_app_frame;
@@ -220,7 +230,7 @@ void run_app_frame(int timestampMs, void *context)
 	app::Application::frame(timestampMs);
 }
 
-void dispatch_event(const events::Event &event, const RuntimeOptions &options)
+void dispatch_event(const events::Event &event, const RuntimeOptions &options, bool frameImminent = false)
 {
 	switch (event.type) {
 	case events::EventType::Touch: {
@@ -229,6 +239,7 @@ void dispatch_event(const events::Event &event, const RuntimeOptions &options)
 		{
 			InputCycleCollectionDeferral deferCycleCollection;
 			touchChangedScene = events::TouchRuntime::dispatchEvent(event);
+			if (touchChangedScene) app::Application::microtaskCheckpoint();
 		}
 		services::AppState::unlock();
 		// Input-triggered render: a touch that actually ran handlers (down / real
@@ -244,7 +255,7 @@ void dispatch_event(const events::Event &event, const RuntimeOptions &options)
 		// it would render off-TE (tearing, since the present no longer waits for VBlank)
 		// and add a second producer. The touch handler already updated pan state; the next
 		// TE edge (≤16.6ms) renders it. Only post the extra frame in the non-TE path.
-		if (touchChangedScene && !services::FrameScheduler::vsyncDriven()) {
+		if (touchChangedScene && !frameImminent && !services::FrameScheduler::vsyncDriven()) {
 			events::Event frameEvent{};
 			frameEvent.type = events::EventType::Frame;
 			services::FrameScheduler::sendEvent(frameEvent, 0);
@@ -287,14 +298,13 @@ void dispatch_event(const events::Event &event, const RuntimeOptions &options)
 			// next frame exactly one VBlank later, which is the whole point. Back-to-back
 			// would render off-TE (tearing) and re-introduce a second cadence.
 			if (services::FrameScheduler::vsyncDriven() || (!catchUp && !activeDrag)) break;
-			// Service any queued input INLINE (touch dispatch is microseconds) and
-			// keep going, instead of returning to the timer-paced outer loop.
-			// drainFramesAndCheckInput() leaves a non-Frame event at the queue
-			// front, so receiveEvent() returns it immediately without blocking.
+			// The frame below is already scheduled. The ESP scheduler snapshots
+			// its queue so moves arriving during dispatch cannot starve paint.
+			// Leave subsequent input in FIFO order, including releases.
 			while (!Runtime::uiPauseRequested() && services::FrameScheduler::drainFramesAndCheckInput()) {
 				events::Event pending{};
 				if (!services::FrameScheduler::receiveEvent(&pending)) break;
-				dispatch_event(pending, options);
+				dispatch_event(pending, options, true);
 			}
 			if (Runtime::uiPauseRequested()) break;
 			services::FrameScheduler::runFrame(frameCallbacks);
@@ -305,6 +315,10 @@ void dispatch_event(const events::Event &event, const RuntimeOptions &options)
 		gea::host::Storage.flushPending();
 		break;
 	}
+
+	case events::EventType::Async:
+		dispatch_async();
+		break;
 
 	case events::EventType::Timeout:
 		break;

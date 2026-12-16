@@ -72,6 +72,14 @@ extern "C" __attribute__((weak)) bool gea_display_flush_presents_frame() { retur
 // in the frame, that is before the replay can say which rects it repaints
 // whole, so the patch copies them too. Null: the target has no such split.
 extern "C" __attribute__((weak)) gea::framework::graphics::Canvas *gea_display_state_canvas() { return nullptr; }
+#if GEA_EMBEDDED_DISPLAY_BANDED_UI
+// A temporary destination supplies its own pixels. Asking a lazy display for
+// writable screen pixels here would allocate a framebuffer just to replace it.
+extern "C" __attribute__((weak)) gea::framework::graphics::Canvas *gea_display_band_canvas()
+{
+	return gea::platform::display::Display::canvas();
+}
+#endif
 namespace
 {
 }
@@ -216,7 +224,7 @@ namespace gea::embedded::ui
 		{
 			if (Document::directCanvasContextUsed())
 				return false;
-			if (!gea::platform::display::Display::canvas())
+			if (!displayStateCanvas())
 				return false;
 			auto &state = treeState();
 #if GEA_CSS_FILTERS
@@ -265,7 +273,7 @@ namespace gea::embedded::ui
 		void bandedRaster(gea::framework::graphics::pixel::native_t *pixels, int width, int height, int ox, int oy, void *user)
 		{
 			auto *ctx = static_cast<BandedRasterCtx *>(user);
-			auto *canvas = gea::platform::display::Display::canvas();
+			auto *canvas = gea_display_band_canvas();
 			if (!canvas || !ctx)
 				return;
 			using PixT = gea::framework::graphics::pixel::native_t;
@@ -1801,7 +1809,7 @@ namespace gea::embedded::ui
 		// bands did — black base, the underlay, then the whole display list.
 		if (gBandedFramebufferStaleFlag && DisplayList::instance().commandCount() > 0)
 		{
-			auto *bandCanvas = gea::platform::display::Display::canvas();
+			auto *bandCanvas = gea_display_band_canvas();
 			if (!bandCanvas)
 				return false;
 			using PixT = gea::framework::graphics::pixel::native_t;
@@ -1946,7 +1954,7 @@ namespace gea::embedded::ui
 			state.displayListRebuildStructural = false;
 			bandedFlushFullScreen(width, height, /*direct=*/false);
 			// The framebuffer was cleared above but holds none of this frame.
-			gea::platform::display::Display::canvas()->resetDirty();
+			displayStateCanvas()->resetDirty();
 		}
 		else
 #endif

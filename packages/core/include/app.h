@@ -56,6 +56,8 @@ public:
 	// stylesheet, timers, frame callbacks, microtasks, animations, bundled image
 	// decodes and text rasters -- so another program can mount in its place.
 	static void unmount();
+	static void microtaskCheckpoint();
+	static void asyncReady();
 	static void frame(int timestampMs);
 };
 

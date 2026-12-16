@@ -414,7 +414,7 @@ declare const __gea_Uart: {
   writable(port: number): number
 }
 declare const __gea_LoRaWAN: {
-  join(joinEui: Uint8Array, devEui: Uint8Array, appKey: Uint8Array, nwkKey: Uint8Array): boolean
+  join(joinEui: Uint8Array, devEui: Uint8Array, appKey: Uint8Array, nwkKey: Uint8Array, region: string, subBand: number): boolean
   joined(): boolean
   send(port: number, bytes: Uint8Array, confirmed: boolean): boolean
   receive(bytes: Uint8Array): number
@@ -1356,29 +1356,48 @@ export const Magnetometer = {
   },
 }
 
-function finishLoRaWAN(accepted: boolean): Promise<void> {
+// The driver snapshots each request before returning. Only promise callbacks
+// live on this thread. Count outstanding slots to distinguish overflow from
+// invalid input without scheduling any radio work from a frame callback.
+let radioOutstanding = 0
+
+function enqueueRadio(wan: boolean, start: () => boolean): Promise<void> {
+  if (radioOutstanding >= 9) return Promise.reject(new Error('Radio queue full'))
+  const name = wan ? 'LoRaWAN' : 'LoRa'
   return new Promise<void>((resolve, reject) => {
-    if (!accepted) {
-      reject(new Error('LoRaWAN unavailable, busy or invalid request'))
+    if (!start()) {
+      reject(new Error(name + ' unavailable or invalid request'))
       return
     }
-    __gea_LoRaWAN.complete((status: number) => {
+    radioOutstanding++
+    const complete = (status: number) => {
+      radioOutstanding--
       if (status === 0) resolve()
-      else reject(new Error('LoRaWAN error ' + status))
-    })
+      else reject(new Error(name + ' error ' + status))
+    }
+    if (wan) __gea_LoRaWAN.complete(complete)
+    else __gea_LoRa.complete(complete)
   })
 }
 
 export const LoRaWAN = {
   joined(): boolean { return typeof __gea_LoRaWAN !== 'undefined' && __gea_LoRaWAN.joined() },
   join(options: LoRaWANOptions): Promise<void> {
-    return finishLoRaWAN(typeof __gea_LoRaWAN !== 'undefined' && options.region === 'EU868' && __gea_LoRaWAN.join(options.joinEui, options.devEui, options.appKey, options.nwkKey ?? new Uint8Array(0)))
+    if (typeof __gea_LoRaWAN === 'undefined') return Promise.reject(new Error('LoRaWAN unavailable'))
+    const join = options.joinEui
+    const dev = options.devEui
+    const app = options.appKey
+    const nwk = options.nwkKey ?? new Uint8Array(0)
+    const region = options.region
+    const bank = options.subBand ?? 0
+    return enqueueRadio(true, () => __gea_LoRaWAN.join(join, dev, app, nwk, region, bank))
   },
   send(port: number, bytes: Uint8Array, confirmed = false): Promise<void> {
-    return finishLoRaWAN(typeof __gea_LoRaWAN !== 'undefined' && __gea_LoRaWAN.send(port, bytes, confirmed))
+    if (bytes.length > 255) return Promise.reject(new Error('Radio packet too large'))
+    return enqueueRadio(true, () => typeof __gea_LoRaWAN !== 'undefined' && __gea_LoRaWAN.send(port, bytes, confirmed))
   },
   close(): Promise<void> {
-    return finishLoRaWAN(typeof __gea_LoRaWAN !== 'undefined' && __gea_LoRaWAN.close())
+    return enqueueRadio(true, () => typeof __gea_LoRaWAN !== 'undefined' && __gea_LoRaWAN.close())
   },
   onMessage(handler: (packet: LoRaWANPacket) => void): () => void {
     if (typeof __gea_LoRaWAN === 'undefined') return () => {}
@@ -1391,24 +1410,12 @@ export const LoRaWAN = {
   },
 }
 
-function finishLoRa(accepted: boolean): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    if (!accepted) {
-      reject(new Error('LoRa unavailable, busy or invalid request'))
-      return
-    }
-    __gea_LoRa.complete((status: number) => {
-      if (status === 0) resolve()
-      else reject(new Error('LoRa error ' + status))
-    })
-  })
-}
-
 export const LoRa = {
   available(): boolean { return typeof __gea_LoRa !== 'undefined' && __gea_LoRa.available() },
   open(options: number | LoRaRawOptions | LoRaSecureOptions): Promise<void> {
-    if (typeof __gea_LoRa === 'undefined') return finishLoRa(false)
-    if (typeof options === 'number') return finishLoRa(__gea_LoRa.open(options, 7, 125000, 5, 10, 8, 0x12, true))
+    if (typeof __gea_LoRa === 'undefined') return Promise.reject(new Error('LoRa unavailable or invalid credentials'))
+    const frequency = typeof options === 'number' ? options : options.frequency
+    if (typeof options === 'number') return enqueueRadio(false, () => __gea_LoRa.open(frequency, 7, 125000, 5, 10, 8, 0x12, true))
     const sf = options.spreadingFactor ?? 7
     const bandwidth = options.bandwidth ?? 125000
     const rate = options.codingRate ?? 5
@@ -1417,18 +1424,22 @@ export const LoRa = {
     const sync = options.syncWord ?? 0x12
     const crc = options.crc ?? true
     if (options.address === undefined && options.key === undefined)
-      return finishLoRa(__gea_LoRa.open(options.frequency, sf, bandwidth, rate, power, preamble, sync, crc))
-    if (options.address == null || options.key == null) return finishLoRa(false)
-    return finishLoRa(__gea_LoRa.openSecure(options.frequency, options.address, options.key, sf, bandwidth, rate, power, preamble, sync, crc))
+      return enqueueRadio(false, () => __gea_LoRa.open(frequency, sf, bandwidth, rate, power, preamble, sync, crc))
+    if (options.address == null || options.key == null) return Promise.reject(new Error('LoRa unavailable or invalid credentials'))
+    const address = options.address
+    const key = options.key
+    return enqueueRadio(false, () => __gea_LoRa.openSecure(frequency, address, key, sf, bandwidth, rate, power, preamble, sync, crc))
   },
   sendTo(address: string, bytes: Uint8Array): Promise<void> {
-    return finishLoRa(typeof __gea_LoRa !== 'undefined' && __gea_LoRa.sendTo(address, bytes))
+    if (bytes.length > 255) return Promise.reject(new Error('Radio packet too large'))
+    return enqueueRadio(false, () => typeof __gea_LoRa !== 'undefined' && __gea_LoRa.sendTo(address, bytes))
   },
   send(bytes: Uint8Array): Promise<void> {
-    return finishLoRa(typeof __gea_LoRa !== 'undefined' && __gea_LoRa.send(bytes))
+    if (bytes.length > 255) return Promise.reject(new Error('Radio packet too large'))
+    return enqueueRadio(false, () => typeof __gea_LoRa !== 'undefined' && __gea_LoRa.send(bytes))
   },
   close(): Promise<void> {
-    return finishLoRa(typeof __gea_LoRa !== 'undefined' && __gea_LoRa.close())
+    return enqueueRadio(false, () => typeof __gea_LoRa !== 'undefined' && __gea_LoRa.close())
   },
   onMessage(handler: (packet: LoRaPacket) => void): () => void {
     if (typeof __gea_LoRa === 'undefined') return () => {}

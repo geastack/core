@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "gpio.h"
+#include "host/timers.h"
 
 #include "gea/embedded-host.h"
 
@@ -52,6 +53,7 @@ struct OpenPin {
 	// Interrupt-driven, or polled every pollMs (0 = each frame).
 	bool interrupt = false;
 	int pollMs = 0;
+	double pollTimer = 0;
 	std::int64_t nextPollMs = 0;
 	// The last level the app thread saw, for polled edge detection.
 	bool level = false;
@@ -142,6 +144,12 @@ double GpioBackend::open(double pinValue, double modeValue, double edgesValue, d
 		// a platform or pin with no edge interrupt.
 		open.interrupt = pollMs <= 0 && Platform::watch(pin, edges, slot);
 		open.pollMs = pollMs > 0 ? pollMs : 0;
+#ifdef ESP_PLATFORM
+		if (!open.interrupt) {
+			if (!open.pollMs) open.pollMs = 10;
+			open.pollTimer = gea::host::setInterval(deliverEdges, open.pollMs);
+		}
+#endif
 		gea::host::gpio::pendingCallbacks = deliverEdges;
 	}
 	return slot;
@@ -165,6 +173,9 @@ void GpioBackend::close(double handle)
 	OpenPin *open = lookup(handle);
 	if (!open) return;
 	if (open->interrupt) Platform::unwatch(open->pin);
+#ifdef ESP_PLATFORM
+	if (open->pollTimer) gea::host::clearInterval(open->pollTimer);
+#endif
 	// Destroying the callback releases its captures; when close() runs inside
 	// that callback, deliverEdges holds the copy that is executing.
 	auto released = std::move(open->onEdge);

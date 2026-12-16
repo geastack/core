@@ -11,6 +11,7 @@
 #include "gea_perf_config.h"  // GEA_EMBEDDED_PERF master + per-subsystem perf flags
 #include "gea/embedded.h"
 #include "host/backends.h"
+#include "host/event_loop.h"
 #include "host/gpio.h"
 #include "host/menu.h"
 #if __has_include("host/lora.h")
@@ -235,6 +236,9 @@ void Application::init(int width, int height, double devicePixelRatio)
 	if (const auto *loaded = program::loaded()) loaded->topLevel();
 	else __gea_top_level();
 	finishMount(true);
+	// Initialization can run on a separate bootstrap task. Deliver its queued
+	// promises on the application task as soon as the event loop starts.
+	gea::host::wakeApplication();
 }
 
 void Application::unmount()
@@ -375,6 +379,32 @@ void recordFramePhase(ApplicationFramePhase phase, int64_t durationUs)
 
 }  // namespace
 
+void Application::microtaskCheckpoint()
+{
+	drainProgramMicrotasks();
+}
+
+// A paused UI discards wakeups, so the resume frame also pumps these queues.
+void Application::asyncReady()
+{
+	FrameCycleCollectionDeferral deferCycleCollection;
+	drainProgramMicrotasks();
+	gea::host::runEventLoopTasks(drainProgramMicrotasks);
+	gea::host::gpio::runCallbacks();
+	gea::host::menu::runCallbacks();
+#ifdef GEA_NATIVE_RADIO_QUEUE
+	gea::host::pumpRadioEvents();
+#endif
+	drainProgramMicrotasks();
+#if (!defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) || !GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) && \
+    (!defined(GEA_EMBEDDED_NETWORK_SERVICES_DISABLED) || !GEA_EMBEDDED_NETWORK_SERVICES_DISABLED)
+	gea::host::websocket::runCallbacks();
+	gea::host::rtc::runCallbacks();
+	gea::host::http::runRequests();
+	drainProgramMicrotasks();
+#endif
+}
+
 void Application::frame(int timestampMs)
 {
 	// Generated callbacks keep native references in ordinary C++ stack locals.
@@ -387,12 +417,14 @@ void Application::frame(int timestampMs)
 	// Pin edges and menu clicks first, so state they change renders in this frame.
 	gea::host::gpio::runCallbacks();
 	gea::host::menu::runCallbacks();
-#if __has_include("host/lora.h")
+#ifdef GEA_NATIVE_RADIO_QUEUE
+	gea::host::pumpRadioEvents();
+#elif __has_include("host/lora.h")
 	gea::host::LoRa.pump(gea::host::LoRa.driver);
 	gea::host::LoRaWAN.pump(gea::host::LoRaWAN.driver);
 #endif
 	applicationFramePhaseSet(ApplicationFramePhase::AnimationFrameCallbacks);
-	gea::host::runAnimationFrameCallbacks(timestampMs);
+	gea::host::runAnimationFrameCallbacks(timestampMs, drainProgramMicrotasks);
 	drainProgramMicrotasks();
 	{
 		std::uint32_t ran = 0;
@@ -432,14 +464,16 @@ void Application::frame(int timestampMs)
 	// Menu clicks (MenuItem onClick) run at the same point, for the same reason.
 	gea::host::gpio::runCallbacks();
 	gea::host::menu::runCallbacks();
-#if __has_include("host/lora.h")
+#ifdef GEA_NATIVE_RADIO_QUEUE
+	gea::host::pumpRadioEvents();
+#elif __has_include("host/lora.h")
 	gea::host::LoRa.pump(gea::host::LoRa.driver);
 	gea::host::LoRaWAN.pump(gea::host::LoRaWAN.driver);
 #endif
 
 	startUs = phaseClockUs();
 	applicationFramePhaseSet(ApplicationFramePhase::AnimationFrameCallbacks);
-	gea::host::runAnimationFrameCallbacks(timestampMs);
+	gea::host::runAnimationFrameCallbacks(timestampMs, drainProgramMicrotasks);
 	applicationFramePhaseSet(ApplicationFramePhase::CallbackMicrotasks);
 	drainProgramMicrotasks();
 	recordFramePhase(ApplicationFramePhase::AnimationFrameCallbacks, phaseClockUs() - startUs);

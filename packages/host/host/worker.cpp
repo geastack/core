@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "host/event_loop.h"
 #include "host/worker.h"
 
 #include <algorithm>
@@ -163,6 +164,7 @@ bool Context::post(std::function<void()> callback, std::size_t bytes) {
   state_->tasks.push_back({std::move(callback), bytes});
   state_->bytes += bytes;
   state_->wake.notify_one();
+  if (state_->main) gea::host::wakeApplication();
   return true;
 }
 void Context::setPump(std::function<void()> pump) {
@@ -274,6 +276,10 @@ void Context::runPending(double budgetMs) {
     callback = nullptr;
     stage("check_budget");
   } while (Clock::now() < deadline);
+  if (state_->main) {
+    std::lock_guard lock(state_->mutex);
+    if (!state_->tasks.empty()) gea::host::wakeApplication();
+  }
 }
 void Context::loop(std::function<void()> entry) {
   ContextScope scope(shared_from_this());

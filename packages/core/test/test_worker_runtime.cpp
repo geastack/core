@@ -1,4 +1,5 @@
 #include "host/worker.h"
+#include "host/event_loop.h"
 #include "host/websocket.h"
 #include "host/timers.h"
 
@@ -12,6 +13,7 @@ using namespace gea::host;
 using namespace gea::host::workers;
 using namespace std::chrono_literals;
 
+static std::atomic<int> wakes{0};
 static std::atomic<int> realmEntries{0};
 static const bool registeredBeforeMain = [] {
   registerModule("static-worker.js", [] {});
@@ -33,6 +35,7 @@ struct CloseOnRelease {
 };
 int main() {
   assert(registeredBeforeMain);
+  applicationWake = [] { ++wakes; };
   {
     MessageChannel channel;
     unsigned delivered = 0;
@@ -56,7 +59,8 @@ int main() {
     channel.port2.postMessage("value");
     channel.port2.postMessage(MessageData::Bytes({7, 42}));
     assert(delivered == 0);
-    Context::runMainPending();
+    assert(wakes > 0);
+    runEventLoopTasks(nullptr);
     assert(delivered == 3);
   }
   auto staticWorker = Worker::create("static-worker.js");

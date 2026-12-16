@@ -6,7 +6,7 @@ import ts from 'typescript'
 import { createGeaHostShims } from '../dist/host-shims.js'
 
 const source = readFileSync(new URL('../../core/runtime/host.ts', import.meta.url), 'utf8')
-const declaration = source.slice(source.indexOf('function finishLoRaWAN('), source.indexOf('export const EspNow'))
+const declaration = source.slice(source.indexOf('let radioOutstanding'), source.indexOf('export const EspNow'))
 const code = ts.transpileModule(declaration.replaceAll('export const ', 'globalThis.'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 }
 }).outputText
@@ -22,12 +22,13 @@ test('unsupported radios reject operations', async () => {
 for (const name of ['LoRa', 'LoRaWAN']) {
   test(name + ' settles on completion and copies packet views', async () => {
     const raw = name === 'LoRa'
-    let done, listener, value = 42
+    const done = []
+    let listener, value = 42
     const host = {
       open: hz => hz === 868500000,
       join: (j, d, a, n) => n.length === 0,
-      send: () => !done,
-      complete(cb) { done = cb },
+      send: () => true,
+      complete(cb) { done.push(cb) },
       listen(cb) { listener = cb; return 3 },
       unsubscribe(id) { assert.equal(id, 3); listener = null },
       receive(bytes) { bytes[0] = value++; return 1 },
@@ -36,18 +37,17 @@ for (const name of ['LoRa', 'LoRaWAN']) {
     const ctx = { ['__gea_' + name]: host }
     runInNewContext(code, ctx)
     const radio = ctx[name]
-    const opening = raw ? radio.open(868500000) : radio.join({ region: 'EU868' })
+    const opening = raw ? radio.open(868500000) : radio.join({ region: 'EU868', joinEui: new Uint8Array(8), devEui: new Uint8Array(8), appKey: new Uint8Array(16) })
     let ready = false
     opening.then(() => { ready = true })
     const send = () => raw ? radio.send(new Uint8Array(1)) : radio.send(7, new Uint8Array(1))
-    await assert.rejects(send(), /busy/)
+    const sending = send()
     assert.equal(ready, false)
-    done(0)
-    done = null
+    assert.equal(done.length, 2)
+    done.shift()(0)
     await opening
     assert.equal(ready, true)
-    const sending = send()
-    done(-7)
+    done.shift()(-7)
     await assert.rejects(sending, /error -7/)
     const packets = []
     const unsubscribe = radio.onMessage(packet => packets.push(packet))
@@ -82,12 +82,12 @@ test('EU868 forwards provisioned keys, confirmed uplinks and close completion', 
   } }
   runInNewContext(code, ctx)
   const options = { region: 'EU868', joinEui, devEui, appKey, nwkKey }
-  await assert.rejects(ctx.LoRaWAN.join({ ...options, region: 'US915' }), /invalid/)
+  await ctx.LoRaWAN.join({ ...options, region: 'US915', subBand: 2 })
   await ctx.LoRaWAN.join(options)
   await ctx.LoRaWAN.send(7, data)
   await ctx.LoRaWAN.send(8, data, true)
   await ctx.LoRaWAN.close()
-  assert.deepEqual(calls, [[joinEui, devEui, appKey, nwkKey], [7, data, false], [8, data, true], 'close'])
+  assert.deepEqual(calls, [[joinEui, devEui, appKey, nwkKey, 'US915', 2], [joinEui, devEui, appKey, nwkKey, 'EU868', 0], [7, data, false], [8, data, true], 'close'])
 })
 
 test('secure open and sendTo preserve byte views and report the authenticated address', async () => {
@@ -142,4 +142,41 @@ test('raw and secure opens forward radio settings and reject partial credentials
     [frequency, 6, 125000, 5, 10, 12, 0x12, true],
     defaults, defaults,
   ])
+})
+
+test('all submissions reach native before any completion, with shared backlog and recovery', async () => {
+  const calls = []
+  const done = []
+  const host = {
+    send(data) { calls.push(data[0]); return true },
+    complete(cb) { done.push(cb) },
+    close() { calls.push('close'); return true },
+  }
+  const ctx = { __gea_LoRa: host, __gea_LoRaWAN: {
+    ...host, join(j, d, app) { calls.push(app[0]); return true },
+  } }
+  runInNewContext(code, ctx)
+  const data = new Uint8Array(3).subarray(1, 2)
+  const jobs = []
+  for (let i = 0; i < 7; i++) {
+    data[0] = i
+    jobs.push(ctx.LoRa.send(data))
+  }
+  jobs.push(ctx.LoRa.close())
+  const appKey = new Uint8Array(16).fill(42)
+  jobs.push(ctx.LoRaWAN.join({ joinEui: new Uint8Array(8), devEui: new Uint8Array(8), appKey, region: 'EU868' }))
+  const results = Promise.allSettled(jobs)
+  data[0] = appKey[0] = 100
+  await assert.rejects(ctx.LoRa.send(data), /queue full/)
+  assert.deepEqual(calls, [0, 1, 2, 3, 4, 5, 6, 'close', 42])
+  assert.equal(done.length, 9)
+  for (const [i, complete] of done.entries()) complete(i === 1 ? -7 : i === 2 ? -20004 : 0)
+  const statuses = await results
+  assert.match(statuses[1].reason.message, /-7/)
+  assert.match(statuses[2].reason.message, /-20004/)
+  assert.equal(statuses.filter(r => r.status === 'fulfilled').length, 7)
+  const next = ctx.LoRa.send(data)
+  assert.equal(done.length, 10)
+  done[9](0)
+  await next
 })

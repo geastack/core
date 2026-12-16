@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cmath>
@@ -11,20 +12,29 @@ namespace gea::host {
 // Only the app thread holds or invokes JS callbacks. The worker publishes
 // copied bytes and integer results through the driver's synchronized mailbox.
 struct RadioEvents {
-  std::function<void(double)> done;
+  static constexpr size_t capacity = 9;
+  std::array<std::function<void(double)>, capacity> callbacks{};
+  size_t first = 0, count = 0;
   std::function<void()> listener;
   uint32_t generation = 0;
-  void complete(std::function<void(double)> cb) { done = std::move(cb); }
+  void complete(std::function<void(double)> cb) {
+    // Successful admission reserves a driver slot until takeResult.
+    callbacks[(first + count) % capacity] = std::move(cb);
+    ++count;
+  }
   double listen(std::function<void()> cb) {
     listener = std::move(cb);
     return ++generation;
   }
   void unsubscribe(double id) { if (id == generation) listener = {}; }
-  template <class Driver> void pump(const Driver *driver) {
-    if (!driver) return;
+  template <class Driver> bool pump(const Driver *driver) {
+    if (!driver) return false;
     int status;
-    if (done && driver->takeResult(status)) {
-      auto cb = std::exchange(done, {});
+    const bool ready = count && driver->takeResult(status);
+    if (ready) {
+      auto cb = std::exchange(callbacks[first], {});
+      first = (first + 1) % capacity;
+      --count;
       cb(status);
     }
     if (driver->pending()) {
@@ -32,6 +42,7 @@ struct RadioEvents {
       if (cb) cb();
       else driver->receive(nullptr);
     }
+    return ready;
   }
 };
 struct LoRaConfig {
@@ -126,6 +137,7 @@ struct LoRaFacade : RadioEvents {
   }
 };
 inline LoRaFacade LoRa{};
+#define GEA_LORAWAN_REGIONS 1
 struct LoRaWANDriver {
   bool (*join)(const uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *);
   bool (*takeResult)(int &);
@@ -135,15 +147,21 @@ struct LoRaWANDriver {
   int (*receive)(uint8_t *);
   int (*downlinkPort)();
   bool (*close)();
+  bool (*joinRegion)(const uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, const std::string &, uint8_t) = nullptr;
 };
 
 struct LoRaWANFacade : RadioEvents {
   const LoRaWANDriver *driver = nullptr;
   template <class J, class D, class A, class N>
-  bool join(const J &join, const D &dev, const A &app, const N &nwk) const {
-    return driver && join.size() == 8 && dev.size() == 8 && app.size() == 16 &&
-           (nwk.size() == 0 || nwk.size() == 16) &&
-           driver->join(join.data(), dev.data(), app.data(), nwk.size() ? nwk.data() : nullptr);
+  bool join(const J &join, const D &dev, const A &app, const N &nwk,
+            const std::string &region = "EU868", double subBand = 0) const {
+    if (!driver || join.size() != 8 || dev.size() != 8 || app.size() != 16 ||
+        (nwk.size() != 0 && nwk.size() != 16) || subBand < 0 || subBand > 8 ||
+        std::trunc(subBand) != subBand || (subBand && region != "US915" && region != "AU915")) return false;
+    const auto *network = nwk.size() ? nwk.data() : nullptr;
+    if (driver->joinRegion)
+      return driver->joinRegion(join.data(), dev.data(), app.data(), network, region, uint8_t(subBand));
+    return region == "EU868" && driver->join && driver->join(join.data(), dev.data(), app.data(), network);
   }
   bool joined() const { return driver && driver->joined(); }
   template <class Bytes> bool send(double port, const Bytes &bytes, bool confirmed) const {
@@ -158,4 +176,15 @@ struct LoRaWANFacade : RadioEvents {
   bool close() const { return driver && driver->close(); }
 };
 inline LoRaWANFacade LoRaWAN{};
+
+// Drivers expose only the oldest result, to its owning protocol. Drain the
+// completed prefix in submission order, including mixed close/open batches.
+inline void pumpRadioEvents() {
+  for (size_t i = 0; i < RadioEvents::capacity; ++i) {
+    const bool raw = LoRa.pump(LoRa.driver);
+    const bool wan = LoRaWAN.pump(LoRaWAN.driver);
+    if (!raw && !wan) break;
+  }
+}
+#define GEA_NATIVE_RADIO_QUEUE 1
 } // namespace gea::host

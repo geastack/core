@@ -2345,13 +2345,17 @@ export interface LoRaPacket { from: string; data: Uint8Array; rssi: number; snr:
 export interface LoRaWANPacket { data: Uint8Array; port: number }
 /** EUIs are 8 bytes, MSB first. Keys are 16 bytes. Supply nwkKey only for 1.1. */
 export interface LoRaWANOptions {
-  region: 'EU868'
+  region: 'EU868' | 'US915' | 'AU915' | 'AS923' | 'AS923_2' | 'AS923_3' | 'AS923_4' | 'KR920' | 'IN865'
+  /** US915/AU915 channel bank 1–8. Omit for all channels. */
+  subBand?: number
   joinEui: Uint8Array
   devEui: Uint8Array
   appKey: Uint8Array
   nwkKey?: Uint8Array
 }
-/** One radio operation at a time. Await completion before switching modes.
+/** LoRa and LoRaWAN share a FIFO with one active operation and eight waiting.
+ * Each request snapshots its bytes. A full queue rejects the newest request.
+ * Close the current mode before switching. Failures do not cancel later requests.
  * onMessage replaces the current handler and returns an unsubscribe function. */
 export interface LoRaWANController {
   joined(): boolean
@@ -2362,7 +2366,9 @@ export interface LoRaWANController {
 }
 export declare const LoRaWAN: LoRaWANController
 
-/** One radio operation at a time. Await completion before switching modes.
+/** LoRa and LoRaWAN share a FIFO with one active operation and eight waiting.
+ * Each request snapshots its bytes. A full queue rejects the newest request.
+ * Close the current mode before switching. Failures do not cancel later requests.
  * onMessage replaces the current handler and returns an unsubscribe function. */
 export interface LoRaController {
   available(): boolean
