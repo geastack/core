@@ -223,7 +223,7 @@ namespace gea::embedded::ui
 #endif
 			static bool reported = false;
 			if (reason && !reported)
-				std::fprintf(stderr, "Banded UI cannot render %s. Use renderer.bandedUi=false on a framebuffer-capable board.\n", reason);
+				std::fprintf(stderr, "Banded UI cannot render %s. Use renderer.framebuffer=\"full\" on a framebuffer-capable board.\n", reason);
 			reported = reason != nullptr;
 			return !reason;
 		}

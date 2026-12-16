@@ -90,7 +90,7 @@ gea::framework::graphics::Canvas *CanvasStore::bindOwned(CanvasSurfaceState &sur
 #if GEA_EMBEDDED_DISPLAY_BANDED_UI
 	if (static_cast<std::size_t>(width) * height >=
 	    static_cast<std::size_t>(gea::platform::display::kWidth) * gea::platform::display::kHeight) {
-		std::fprintf(stderr, "A screen-sized Canvas requires renderer.bandedUi=false.\n");
+		std::fprintf(stderr, "A screen-sized Canvas requires renderer.framebuffer=\"full\".\n");
 		return nullptr;
 	}
 #endif
