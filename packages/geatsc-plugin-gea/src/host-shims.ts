@@ -1646,6 +1646,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             open: "gea::host::I2C.open",
             close: "gea::host::I2C.close",
             transfer: "gea::host::I2C.transfer",
+            submit: "gea::host::I2C.submit",
           },
           __gea_DevicePower: {
             sleep: "gea::host::DevicePower.sleep",

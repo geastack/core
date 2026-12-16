@@ -1,10 +1,14 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <functional>
 
 namespace gea::host {
 #ifdef ESP_PLATFORM
 namespace device_io {
+using Completion = std::function<void(bool, const uint8_t *)>;
+bool submit(int handle, const uint8_t *tx, size_t n, size_t m, Completion done);
 int open(int address, int data, int clock, int hz);
 void close(int handle);
 bool transfer(int handle, const uint8_t *tx, size_t n, uint8_t *rx, size_t m);
@@ -31,6 +35,21 @@ struct I2CFacade {
     return device_io::open(address, data, clock, hz);
   }
   void close(double handle) const { device_io::close(handle); }
+  template<class Tx, class Rx>
+  bool submit(double handle, const Tx &tx, const Rx &rx, std::function<void(double)> done) const {
+#ifdef ESP_PLATFORM
+    (void)rx.data();
+    return device_io::submit(handle, tx.data(), tx.size(), rx.size(),
+      [buffer = rx.buffer(), offset = size_t(rx.byteOffset()), length = rx.size(), done = std::move(done)]
+      (bool ok, const uint8_t *bytes) {
+        if (length && buffer->detached()) ok = false;
+        if (ok && length) std::memcpy(buffer->data() + offset, bytes, length);
+        done(ok ? 0 : -1);
+      });
+#else
+    return false;
+#endif
+  }
   template<class Tx, class Rx>
   bool transfer(double handle, const Tx &tx, const Rx &rx) const {
     (void)rx.data(); // Check for a detached view before taking the writable address.

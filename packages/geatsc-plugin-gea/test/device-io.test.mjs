@@ -93,3 +93,61 @@ test('register helpers use the same I2C bus and enforce byte boundaries', () => 
     [7, [255], 1], [7], [118, 39, 38, 400000], [7],
   ])
 })
+
+test('I2C.Async queues transfers, preserves views and drains before closing', async () => {
+  const queue = []
+  const closed = []
+  const { I2C } = runtime('i2c', { __gea_I2C: {
+    open: () => 7,
+    submit(id, tx, rx, done) {
+      if (queue.length === 3) return false
+      queue.push({ id, tx: [...tx], rx, done })
+      return true
+    },
+    close(id) { closed.push(id) }
+  } })
+  const bus = new I2C.Async(0x76)
+  const bytes = new Uint8Array([9, 0, 9])
+  const first = bus.readRegister(0xd0)
+  const second = bus.writeRead(new Uint8Array([0xf3]), bytes.subarray(1, 2))
+  const third = bus.writeRegister(4, 5)
+  assert.deepEqual(queue.map(q => q.tx), [[208], [243], [4, 5]])
+  await assert.rejects(bus.read(1), /queue full/)
+  await assert.rejects(bus.read(1, false), /repeated START/)
+  await assert.rejects(bus.writeRegister(-1, 2), /unsigned/)
+  bus.close()
+  bus.close()
+  await assert.rejects(bus.write(new Uint8Array()), /closed/)
+  queue[0].rx.fill(96)
+  queue[0].done(0)
+  assert.equal(await first, 96)
+  queue[1].rx.fill(42)
+  queue[1].done(0)
+  assert.equal(await second, 1)
+  assert.deepEqual([...bytes], [9, 42, 9])
+  assert.deepEqual(closed, [])
+  queue[2].done(-1)
+  await assert.rejects(third, /transfer failed/)
+  assert.deepEqual(closed, [7])
+})
+
+test('I2C.Async callbacks receive error-first results and promise reads return buffers', async () => {
+  const { I2C } = runtime('i2c', { __gea_I2C: {
+    open: () => 2, close() {},
+    submit(id, tx, rx, done) {
+      rx.fill(17)
+      queueMicrotask(() => done(tx[0] === 255 ? -1 : 0))
+      return true
+    }
+  } })
+  const device = new I2C.Async({ address: 0x76 })
+  const results = []
+  assert.equal(device.read(1, (err, buf) => results.push([err, ...new Uint8Array(buf)])), undefined)
+  device.read(new Uint8Array(2), true, (err, size) => results.push([err, size]))
+  device.write(new Uint8Array([255]), err => results.push(err.message))
+  device.writeRead(new Uint8Array([1]), 1, (err, buf) => results.push([err, ...new Uint8Array(buf)]))
+  assert.deepEqual(results, [])
+  assert.deepEqual([...new Uint8Array(await device.read(2))], [17, 17])
+  assert.deepEqual(results, [[null, 17], [null, 2], 'I2C transfer failed', [null, 17]])
+  device.close()
+})
