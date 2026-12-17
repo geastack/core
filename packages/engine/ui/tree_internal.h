@@ -6,6 +6,9 @@
 #include "node_model.h"
 #include "style.h"
 
+#include <algorithm>
+#include <memory>
+#include <new>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -168,7 +171,8 @@ public:
 	// Negative coordinates clear hover when the pointer leaves the surface.
 	int pointerHover(int x, int y);
 	bool isHovered(int node) const;
-	void pointerDown(int x, int y);
+	// Return the hit node for the dispatcher, before the pressed paint change.
+	int pointerDown(int x, int y);
 	int pointerMove(int x, int y);
 	int pointerUp();
 	// Programmatic vertical scroll of the first scrollable container by `dy`
@@ -310,12 +314,45 @@ bool renderRetainedSnapshotRgb565(std::uint16_t *dst, int width, int height);
 extern bool gSnapshotRasterActive;
 
 #if GEA_EMBEDDED_DISPLAY_BANDED_UI
-// Banded UI mode: the retained tree renders each dirty band straight into the
-// display's DMA staging buffers, so the PSRAM framebuffer does not hold the
-// frame on the panel. True once a banded frame has been presented (until a
-// full repaint into the framebuffer makes it current again) — a screenshot
-// must then re-render instead of copying the framebuffer.
 bool retainedFramebufferStale();
+bool renderRetainedBandRgb565(std::uint16_t *dst, int width, int height, int y, int rows);
+
+// The caller serializes access to the display list for the entire transfer.
+// Render the first band before sending a header so failures can be reported.
+template<class Begin, class Write>
+bool streamRetainedRgb565(int width, int height, Begin begin, Write write)
+{
+	if (width <= 0 || height < 2) return false;
+	const int rows = std::min({height - 1, 16, std::max(1, 4096 / width)});
+	std::unique_ptr<std::uint16_t[]> pixels(new (std::nothrow) std::uint16_t[width * rows]);
+	if (!pixels) return false;
+	for (int y = 0; y < height; y += rows) {
+		const int h = std::min(rows, height - y);
+		if (!renderRetainedBandRgb565(pixels.get(), width, height, y, h)) return false;
+		if (!y && !begin()) return false;
+		if (!write(pixels.get(), width * h)) return false;
+	}
+	return true;
+}
+
+template<class Begin, class Run>
+bool streamRetainedRle(int width, int height, Begin begin, Run emit)
+{
+	std::uint16_t value = 0, count = 0;
+	const bool ok = streamRetainedRgb565(width, height, begin, [&](const std::uint16_t *pixels, int n) {
+		for (int i = 0; i < n; ++i) {
+			if (count && (pixels[i] != value || count == 65535)) {
+				emit(count, value);
+				count = 0;
+			}
+			value = pixels[i];
+			++count;
+		}
+		return true;
+	});
+	if (ok && count) emit(count, value);
+	return ok;
+}
 // Set while a banded raster callback replays into a staging chunk. The 2-core
 // replay split must not engage then: the worker core's canvas is bound to the
 // framebuffer, not to the chunk.

@@ -447,6 +447,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           // `ctx.createImageData565(w, h)` yields this record (width, height, the
           // `data16` Uint16Array, and the image-store slot it is drawn through);
           // see `imageData565InteropSource` in cpp-ir.ts.
+          ImageData: "gea_ir::CanvasImageData",
           ImageData565: "gea_ir::ImageData565",
           // `touch.read()` yields this concrete {touching,x,y} struct. Without the
           // native mapping the binding boxes it to a gea_cpp_value whose fields the
@@ -658,8 +659,12 @@ export function createGeaHostShims(): HostShimDefinitions {
           // `Menu`/`MenuItem` are TS classes (core runtime/menu.ts) over `__gea_Menu`.
           __gea_Menu: "gea::host::Menu",
           __gea_Buttons: "gea::host::Buttons",
+          __gea_LoRaWAN: "gea::host::LoRaWAN",
+          __gea_LoRa: "gea::host::LoRa",
           __gea_EspNow: "gea::host::EspNow",
           __gea_Magnetometer: "gea::host::Magnetometer",
+          __gea_I2C: "gea::host::I2C",
+          __gea_DevicePower: "gea::host::DevicePower",
           __gea_Uart: "gea::host::Uart",
           __gea_Led: "gea::host::Led",
           __gea_Clock: "gea::host::Clock",
@@ -1079,6 +1084,30 @@ export function createGeaHostShims(): HostShimDefinitions {
             dismissPairing:
               "gea::host::navigator.bluetooth.config.dismissPairing",
             pushActivity: "gea::host::navigator.bluetooth.config.pushActivity",
+          },
+          // Peripheral data channel (navigator.bluetooth.peripheral.channel): one
+          // GATT service of the app's own, served by this device. See
+          // BluetoothPeripheralChannel in core index.d.ts.
+          "BLE.peripheral.channel": {
+            open: "gea::host::navigator.bluetooth.peripheral.channel.open",
+            close: "gea::host::navigator.bluetooth.peripheral.channel.close",
+            bound: "gea::host::navigator.bluetooth.peripheral.channel.bound",
+            send: "gea::host::navigator.bluetooth.peripheral.channel.send",
+            read: "gea::host::navigator.bluetooth.peripheral.channel.read",
+          },
+          "bluetooth.peripheral.channel": {
+            open: "gea::host::navigator.bluetooth.peripheral.channel.open",
+            close: "gea::host::navigator.bluetooth.peripheral.channel.close",
+            bound: "gea::host::navigator.bluetooth.peripheral.channel.bound",
+            send: "gea::host::navigator.bluetooth.peripheral.channel.send",
+            read: "gea::host::navigator.bluetooth.peripheral.channel.read",
+          },
+          "navigator.bluetooth.peripheral.channel": {
+            open: "gea::host::navigator.bluetooth.peripheral.channel.open",
+            close: "gea::host::navigator.bluetooth.peripheral.channel.close",
+            bound: "gea::host::navigator.bluetooth.peripheral.channel.bound",
+            send: "gea::host::navigator.bluetooth.peripheral.channel.send",
+            read: "gea::host::navigator.bluetooth.peripheral.channel.read",
           },
           // Generic GATT central (navigator.bluetooth.central): any peripheral,
           // any service. See BluetoothCentral in core index.d.ts.
@@ -1600,6 +1629,32 @@ export function createGeaHostShims(): HostShimDefinitions {
             count: "gea::host::Magnetometer.count",
             read: "gea::host::Magnetometer.read",
           },
+          __gea_LoRaWAN: {
+            join: "gea::host::LoRaWAN.join",
+            joined: "gea::host::LoRaWAN.joined",
+            send: "gea::host::LoRaWAN.send",
+            receive: "gea::host::LoRaWAN.receive",
+            downlinkPort: "gea::host::LoRaWAN.downlinkPort",
+            close: "gea::host::LoRaWAN.close",
+            complete: "gea::host::LoRaWAN.complete",
+            listen: "gea::host::LoRaWAN.listen",
+            unsubscribe: "gea::host::LoRaWAN.unsubscribe",
+          },
+          __gea_LoRa: {
+            openSecure: "gea::host::LoRa.openSecure",
+            sendTo: "gea::host::LoRa.sendTo",
+            sender: "gea::host::LoRa.sender",
+            available: "gea::host::LoRa.available",
+            open: "gea::host::LoRa.open",
+            send: "gea::host::LoRa.send",
+            receive: "gea::host::LoRa.receive",
+            rssi: "gea::host::LoRa.rssi",
+            snr: "gea::host::LoRa.snr",
+            close: "gea::host::LoRa.close",
+            complete: "gea::host::LoRa.complete",
+            listen: "gea::host::LoRa.listen",
+            unsubscribe: "gea::host::LoRa.unsubscribe",
+          },
           __gea_EspNow: {
             open: "gea::host::EspNow.open",
             isOpen: "gea::host::EspNow.isOpen",
@@ -1610,6 +1665,18 @@ export function createGeaHostShims(): HostShimDefinitions {
             addPeer: "gea::host::EspNow.addPeer",
             send: "gea::host::EspNow.send",
             receive: "gea::host::EspNow.receive",
+          },
+          __gea_I2C: {
+            open: "gea::host::I2C.open",
+            close: "gea::host::I2C.close",
+            transfer: "gea::host::I2C.transfer",
+            submit: "gea::host::I2C.submit",
+          },
+          __gea_DevicePower: {
+            sleep: "gea::host::DevicePower.sleep",
+            reason: "gea::host::DevicePower.reason",
+            external: "gea::host::DevicePower.external",
+            radioSleep: "gea::host::DevicePower.radioSleep",
           },
           __gea_Uart: {
             open: "gea::host::Uart.open",
@@ -1900,8 +1967,12 @@ export function createGeaHostShims(): HostShimDefinitions {
           __gea_Menu: ["create", "item", "separator", "append", "clear", "setLabel", "setEnabled", "setChecked", "setVisible", "setSymbol", "setSubmenu", "release"],
           Buttons: ["count", "code", "key", "pin", "pressed"],
           __gea_Buttons: ["count", "code", "key", "pin", "pressed"],
+          __gea_LoRaWAN: ["joined", "downlinkPort", "close", "unsubscribe"],
+          __gea_LoRa: ["sender", "available", "open", "rssi", "snr", "close", "unsubscribe"],
           __gea_EspNow: ["open", "isOpen", "canSend", "setMaxTxPower", "getMaxTxPower", "close"],
           __gea_Magnetometer: ["open", "close", "count"],
+          __gea_I2C: ["open", "close"],
+          __gea_DevicePower: ["sleep", "reason", "external", "radioSleep"],
           __gea_Uart: ["open", "isOpen", "close", "available", "writable"],
           Led: ["set", "off", "attach", "setPixel", "show", "detach"],
           __gea_Led: ["set", "off", "attach", "setPixel", "show", "detach"],
@@ -2170,6 +2241,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           // with no call plan at all, even though this binding, the runtime method,
           // and the receiver's own native carrier were all in place.
           getElementById: {
+            stringArguments: [0],
             emit: "gea::embedded::ui::Document::instance().getElementById(({arg0}))",
             returnType: "gea::embedded::ui::NodeHandle",
           },
@@ -2820,7 +2892,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             {
               emit: "({receiver}).width",
               returnType: "double",
-              receiverTypes: IMAGE_DATA_565_RECEIVER_TYPES,
+              receiverTypes: [...IMAGE_DATA_565_RECEIVER_TYPES, "gea_ir::CanvasImageData", "ImageData"],
             },
           ],
           height: [
@@ -2834,7 +2906,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             {
               emit: "({receiver}).height",
               returnType: "double",
-              receiverTypes: IMAGE_DATA_565_RECEIVER_TYPES,
+              receiverTypes: [...IMAGE_DATA_565_RECEIVER_TYPES, "gea_ir::CanvasImageData", "ImageData"],
             },
           ],
           data16: [
@@ -3106,6 +3178,11 @@ export function createGeaHostShims(): HostShimDefinitions {
             },
           ],
           data: [
+            {
+              emit: "({receiver}).data",
+              returnType: "gea::Ref<gea::TypedArray<gea::ClampedUint8>>",
+              receiverTypes: ["gea_ir::CanvasImageData", "ImageData"],
+            },
             {
               emit: "([&]() -> gea::Optional<std::string> { const auto* value = ({receiver}).characterData(); return value ? gea::Optional<std::string>(*value) : gea::Optional<std::string>{}; }())",
               returnType: "gea::Optional<std::string>",
@@ -3435,6 +3512,10 @@ export function createGeaHostShims(): HostShimDefinitions {
           drawImageRotated90CW:
             "gea_ir::canvasDrawImageRotated90CW($receiver, $args)",
           drawImageTiledX: "gea_ir::canvasDrawImageTiledX($receiver, $args)",
+          createImageData: "gea_ir::canvasCreateImageData($receiver, $args)",
+          __createPackedImage: "gea_ir::canvasCreateImageData($receiver, $args, true)",
+          __storeOpaque: "gea_ir::canvasStoreOpaque($receiver, $args)",
+          __drawPixels: "gea_ir::canvasDrawPixels($receiver, $args)",
           createImageData565:
             "gea_ir::canvasCreateImageData565($receiver, $args)",
           panelBufferCount: "gea_ir::canvasPanelBufferCount($receiver /*$args*/)",
@@ -3671,6 +3752,25 @@ export function createGeaHostShims(): HostShimDefinitions {
             getEntriesByType: {
               emit: "gea::host::performance.getEntriesByType({args})",
               returnType: "std::vector<gea::host::ResourceTiming>",
+            },
+          },
+          // So do the bytes a peer wrote to the peripheral data channel.
+          "BLE.peripheral.channel": {
+            read: {
+              emit: "gea::host::navigator.bluetooth.peripheral.channel.read({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+          },
+          "bluetooth.peripheral.channel": {
+            read: {
+              emit: "gea::host::navigator.bluetooth.peripheral.channel.read({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+          },
+          "navigator.bluetooth.peripheral.channel": {
+            read: {
+              emit: "gea::host::navigator.bluetooth.peripheral.channel.read({args})",
+              returnType: "std::vector<std::uint8_t>",
             },
           },
           // BLE central byte reads come back as native byte vectors, never boxed.

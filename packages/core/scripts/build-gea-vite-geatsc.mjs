@@ -316,7 +316,14 @@ function copyCompatSourceTree(srcDir, dstDir, envDefines = {}, linkOnly = () => 
           }))
         }
       } else if (linkOnly(childRel.split(path.sep).join('/'))) {
-        fs.symlinkSync(path.resolve(src), dst)
+        // Windows file symlinks require Developer Mode or elevated rights.
+        // Staging a copy still keeps the asset out of the firmware bundle.
+        try {
+          fs.symlinkSync(path.resolve(src), dst)
+        } catch (error) {
+          if (process.platform !== 'win32' || error.code !== 'EPERM') throw error
+          fs.copyFileSync(src, dst, fs.constants.COPYFILE_EXCL)
+        }
       } else {
         fs.copyFileSync(src, dst)
         if (path.extname(entry.name) === '.css') copyCssUrlAssets(src, dst)
@@ -453,7 +460,7 @@ function stateRuntimeAliasToTypeScript(stagedAppDir, compatSrcDir, stagingRoot) 
   // `<symbol>`). That is the two-module-identities trap runtime.ts's own header
   // warns about, reached here through a third copy that staging made.
   const stagedRuntime = [path.relative(base, target)]
-  options.paths = { ...(options.paths ?? {}), 'gea-embedded': stagedRuntime, '@geastack/core': stagedRuntime }
+  options.paths = { ...(options.paths ?? {}), 'embedded:io/i2c': [path.relative(base, path.join(path.dirname(target), 'runtime/i2c.ts'))], 'gea-embedded': stagedRuntime, '@geastack/core': stagedRuntime }
   // Staging mirrors `examples/node_modules` into the tree, and `@types/react`
   // lives there. TypeScript auto-includes EVERY `@types/*` package it can reach
   // unless `types` is stated, and React's declares a GLOBAL `JSX` namespace --
@@ -663,6 +670,7 @@ ${defineEntries}
     alias: [
 ${appModuleAliases}      ...geaThreeAliases,
 ${compilerRuntimeAlias}
+      { find: 'embedded:io/i2c', replacement: ${q(path.join(coreRoot, 'runtime/i2c.ts'))} },
       { find: new RegExp('^@geastack/core$'), replacement: ${q(runtimePath)} },
       { find: new RegExp('^@geastack/engine$'), replacement: ${q(engineComponentsPath)} },
       { find: new RegExp('^@geastack/engine/components$'), replacement: ${q(engineComponentsPath)} },

@@ -3,6 +3,10 @@
 
 #include "internal.h"
 #include "memory.h"
+#if GEA_EMBEDDED_DISPLAY_BANDED_UI
+#include "display.h"
+#include <cstdio>
+#endif
 
 #include <cstddef>
 #include <new>
@@ -83,6 +87,13 @@ gea::framework::graphics::Canvas *CanvasStore::bindOwned(CanvasSurfaceState &sur
 {
 	if (width <= 0 || height <= 0) return nullptr;
 
+#if GEA_EMBEDDED_DISPLAY_BANDED_UI
+	if (static_cast<std::size_t>(width) * height >=
+	    static_cast<std::size_t>(gea::platform::display::kWidth) * gea::platform::display::kHeight) {
+		std::fprintf(stderr, "A screen-sized Canvas requires renderer.framebuffer=\"full\".\n");
+		return nullptr;
+	}
+#endif
 	const bool copyFromDisplay = surface.displayBacked() && surface.canvas() &&
 	                             surface.canvas()->pixels() &&
 	                             surface.canvas()->width() == width &&

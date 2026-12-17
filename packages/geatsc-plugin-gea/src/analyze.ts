@@ -98,6 +98,8 @@ const importBindingNames = new Map<string, string>([
   ['Apps', 'apps'],
   ['BLE', 'ble'],
   ['BLEServer', 'ble'],
+  // The same controller under its lowercase export name.
+  ['bluetooth', 'ble'],
   // Phone notification sync runs on the NimBLE stack.
   ['PhoneLink', 'ble'],
   ['WiFi', 'wifi'],
@@ -173,6 +175,8 @@ const hostGlobalCalls: Array<[pattern: RegExp, binding: string]> = [
   [/(?<![.\w$])fetch\s*\(/, 'fetch'],
   [/(?<![.\w$])new\s+WebSocket\s*\(/, 'websocket'],
   [/(?<![.\w$])new\s+(?:window\.|globalThis\.)?RTCPeerConnection\s*\(/, 'rtc'],
+  // `navigator.bluetooth` is the same controller as the `BLE` import.
+  [/(?<![.\w$])navigator\s*\.\s*bluetooth\b/, 'ble'],
   [/(?<![.\w$])navigator\s*\.\s*mediaDevices\s*\.\s*getUserMedia\s*\(/, 'audio'],
   [/(?<![.\w$])navigator\s*\.\s*mediaDevices\s*\.\s*enumerateDevices\s*\(/, 'audio'],
   [/(?<![.\w$])new\s+(?:window\.|globalThis\.)?(?:AudioContext|PcmAudioStream)\s*\(/, 'audio'],
@@ -402,8 +406,13 @@ function moduleSpecifiers(file: string, text: string): string[] {
     specifiers.push(expression && ts.isStringLiteralLike(expression) ? expression.text : '')
   }
   const visit = (node: ts.Node): void => {
-    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) add(node.moduleSpecifier)
-    if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) add(node.moduleReference.expression)
+    // A type-only declaration is erased. Following it would, for example,
+    // link the HTTPS stack for a camera that only names a loader's types.
+    // Keep side-effect imports and ordinary declarations with inline type
+    // specifiers, which can still execute the imported module.
+    if (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly) add(node.moduleSpecifier)
+    if (ts.isExportDeclaration(node) && !node.isTypeOnly && node.moduleSpecifier) add(node.moduleSpecifier)
+    if (ts.isImportEqualsDeclaration(node) && !node.isTypeOnly && ts.isExternalModuleReference(node.moduleReference)) add(node.moduleReference.expression)
     if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
         (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) add(node.arguments[0])
     ts.forEachChild(node, visit)

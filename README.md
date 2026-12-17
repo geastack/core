@@ -18,7 +18,8 @@ simulators, and physical targets.
 | `packages/elements` | `@geastack/elements`: non-intrinsic JSX elements (`VirtualList`, `CameraView`) with their native backends. |
 | `packages/daily` | `@geastack/daily`: work-in-progress native Daily WebRTC transport. Private, not published. |
 | `packages/chips` | `@geastack/chips`: target-independent drivers plus the catalog consumed by the CLI and target adapters. |
-| `LICENSES` | The GPL-3.0-only text `packages/chips` is licensed under; everything else in this repo is Apache-2.0 (`LICENSE`). |
+| `packages/sensors` | `@geastack/sensors` TypeScript sensor drivers and board adapters. |
+| `LICENSES` | GPL-3.0-only for `packages/chips` and `packages/sensors`. The rest of the repository uses Apache-2.0 (`LICENSE`). |
 | `packages/core/gea_sources.sh` | Shared source list helper used by target build scripts. |
 | `docs` | Core architecture and development notes. |
 
@@ -103,6 +104,9 @@ A sibling `compiler` checkout is used as is, so build it first
 | --- | --- |
 | `@geastack/core`, `engine`, `host`, `elements`, `geatsc-plugin-gea`, `daily` | Apache-2.0 |
 | `@geastack/chips` (board drivers, embedded only) | GPL-3.0-only |
+| `@geastack/sensors` (TypeScript drivers and adapters) | GPL-3.0-only |
+
+Core exports the Apache-2.0 sensor abstractions (`PollingSensor`, `SensorOptions`, `SensorVector`, `MotionReading` and `WeatherReading`) independently of the GPL driver packages.
 
 The framework, the compiler and the desktop, mobile and web targets are
 Apache-2.0: build and ship closed-source apps on them freely. The embedded

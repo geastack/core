@@ -7,6 +7,7 @@
 // below. lib.dom's GeolocationPositionError also carries PERMISSION_DENIED /
 // POSITION_UNAVAILABLE / TIMEOUT, which our host object never sets.
 import type {
+  LoRaRawOptions, LoRaSecureOptions, LoRaPacket, LoRaWANPacket, LoRaWANOptions,
   UartOptions,
   MagnetometerReading,
   CanvasRenderingContext2D,
@@ -177,6 +178,15 @@ declare const navigator: {
       read(service: string, characteristic: string): Uint8Array
       requestRead(service: string, characteristic: string): void
       disconnect(): void
+    }
+    peripheral: {
+      channel: {
+        open(service: string, notify: string, write: string, options: { security: 'open' | 'encrypted' | 'authenticated' }): boolean
+        close(): void
+        bound(): boolean
+        send(bytes: Uint8Array): boolean
+        read(): Uint8Array
+      }
     }
     enabled(): boolean
     setEnabled(enabled: boolean): void
@@ -412,6 +422,32 @@ declare const __gea_Uart: {
   available(port: number): number
   writable(port: number): number
 }
+declare const __gea_LoRaWAN: {
+  join(joinEui: Uint8Array, devEui: Uint8Array, appKey: Uint8Array, nwkKey: Uint8Array, region: string, subBand: number): boolean
+  joined(): boolean
+  send(port: number, bytes: Uint8Array, confirmed: boolean): boolean
+  receive(bytes: Uint8Array): number
+  downlinkPort(): number
+  close(): boolean
+  complete(callback: (status: number) => void): void
+  listen(callback: () => void): number
+  unsubscribe(id: number): void
+}
+declare const __gea_LoRa: {
+  available(): boolean
+  open(frequencyHz: number, sf: number, bandwidth: number, rate: number, power: number, preamble: number, sync: number, crc: boolean): boolean
+  openSecure(frequencyHz: number, address: string, key: Uint8Array, sf: number, bandwidth: number, rate: number, power: number, preamble: number, sync: number, crc: boolean): boolean
+  sendTo(address: string, bytes: Uint8Array): boolean
+  sender(): string
+  send(bytes: Uint8Array): boolean
+  receive(bytes: Uint8Array): number
+  rssi(): number
+  snr(): number
+  close(): boolean
+  complete(callback: (status: number) => void): void
+  listen(callback: () => void): number
+  unsubscribe(id: number): void
+}
 declare const __gea_EspNow: {
   open(channel: number, rate: number): boolean
   setMaxTxPower(quarterDbm: number): boolean
@@ -579,29 +615,20 @@ declare const __gea_DeviceControl: {
   exec(command: string): string
 }
 
-// The `__gea_embedded_touch` global this used to reach for is registered by
-// NOTHING in this repository — `touch.read()` has always returned the zero
-// sample on every board. Reaching for it was not free, though: the
-// `globalThis as EmbeddedHostGlobals` cast minted a file-scope record out of
-// the entire global surface, and the hook's own `read()` is a callable member,
-// which D0 record identity declines by design (a callable key is coarser than
-// the physical ABI). The field therefore reached emission with no frozen
-// representation authority and `widenValueClassFieldForFileScope` failed
-// closed, taking every embedded build down with it.
-//
-// Keep the public surface (`export declare const touch: TouchHost`) and the
-// observable behaviour exactly as they were. When a board does grow a raw
-// touch source, give it a real ambient `declare const __gea_*` host object
-// like every other one in this file rather than a globalThis intersection.
+// The embedded host exposes touch.read() as a native namespace. Keep
+// its ambient name separate from the public export, as for apps.launch.
+// On non-device runtimes with no touch host, retain the idle sample.
+declare const touch: { read(): TouchSample }
 
 export const defaults = {}
 
-export const touch = {
+const panelTouch = {
   read(): TouchSample {
+    if (typeof touch !== 'undefined') return touch.read()
     return { touching: false, x: 0, y: 0 }
   },
 }
-
+export { panelTouch as touch }
 export const Apps = {
   launch(appId: string): number {
     return apps.launch(appId)
@@ -828,6 +855,28 @@ export const BLE: typeof navigator.bluetooth = {
     },
     disconnect(): void {
       navigator.bluetooth.central.disconnect()
+    },
+  },
+  // Local GATT server role (a Gea extension: Web Bluetooth is central-only).
+  // The data channel is one service of the app's own, with a notify
+  // characteristic out and a write characteristic in.
+  peripheral: {
+    channel: {
+      open(service: string, notify: string, write: string, options: { security: 'open' | 'encrypted' | 'authenticated' }): boolean {
+        return navigator.bluetooth.peripheral.channel.open(service, notify, write, options)
+      },
+      close(): void {
+        navigator.bluetooth.peripheral.channel.close()
+      },
+      bound(): boolean {
+        return navigator.bluetooth.peripheral.channel.bound()
+      },
+      send(bytes: Uint8Array): boolean {
+        return navigator.bluetooth.peripheral.channel.send(bytes)
+      },
+      read(): Uint8Array {
+        return navigator.bluetooth.peripheral.channel.read()
+      },
     },
   },
   enabled(): boolean {
@@ -1326,6 +1375,102 @@ export const Magnetometer = {
     const values = new Float64Array(5)
     const valid = typeof __gea_Magnetometer !== 'undefined' && __gea_Magnetometer.read(index, values)
     return { x: values[0], y: values[1], z: values[2], valid, saturatedAxes: values[3], timestampUs: values[4] }
+  },
+}
+
+// The driver snapshots each request before returning. Only promise callbacks
+// live on this thread. Count outstanding slots to distinguish overflow from
+// invalid input without scheduling any radio work from a frame callback.
+let radioOutstanding = 0
+
+function enqueueRadio(wan: boolean, start: () => boolean): Promise<void> {
+  if (radioOutstanding >= 9) return Promise.reject(new Error('Radio queue full'))
+  const name = wan ? 'LoRaWAN' : 'LoRa'
+  return new Promise<void>((resolve, reject) => {
+    if (!start()) {
+      reject(new Error(name + ' unavailable or invalid request'))
+      return
+    }
+    radioOutstanding++
+    const complete = (status: number) => {
+      radioOutstanding--
+      if (status === 0) resolve()
+      else reject(new Error(name + ' error ' + status))
+    }
+    if (wan) __gea_LoRaWAN.complete(complete)
+    else __gea_LoRa.complete(complete)
+  })
+}
+
+export const LoRaWAN = {
+  joined(): boolean { return typeof __gea_LoRaWAN !== 'undefined' && __gea_LoRaWAN.joined() },
+  join(options: LoRaWANOptions): Promise<void> {
+    if (typeof __gea_LoRaWAN === 'undefined') return Promise.reject(new Error('LoRaWAN unavailable'))
+    const join = options.joinEui
+    const dev = options.devEui
+    const app = options.appKey
+    const nwk = options.nwkKey ?? new Uint8Array(0)
+    const region = options.region
+    const bank = options.subBand ?? 0
+    return enqueueRadio(true, () => __gea_LoRaWAN.join(join, dev, app, nwk, region, bank))
+  },
+  send(port: number, bytes: Uint8Array, confirmed = false): Promise<void> {
+    if (bytes.length > 255) return Promise.reject(new Error('Radio packet too large'))
+    return enqueueRadio(true, () => typeof __gea_LoRaWAN !== 'undefined' && __gea_LoRaWAN.send(port, bytes, confirmed))
+  },
+  close(): Promise<void> {
+    return enqueueRadio(true, () => typeof __gea_LoRaWAN !== 'undefined' && __gea_LoRaWAN.close())
+  },
+  onMessage(handler: (packet: LoRaWANPacket) => void): () => void {
+    if (typeof __gea_LoRaWAN === 'undefined') return () => {}
+    const buffer = new Uint8Array(255)
+    const id = __gea_LoRaWAN.listen(() => {
+      const length = __gea_LoRaWAN.receive(buffer)
+      if (length > 0) handler({ data: buffer.slice(0, length), port: __gea_LoRaWAN.downlinkPort() })
+    })
+    return () => __gea_LoRaWAN.unsubscribe(id)
+  },
+}
+
+export const LoRa = {
+  available(): boolean { return typeof __gea_LoRa !== 'undefined' && __gea_LoRa.available() },
+  open(options: number | LoRaRawOptions | LoRaSecureOptions): Promise<void> {
+    if (typeof __gea_LoRa === 'undefined') return Promise.reject(new Error('LoRa unavailable or invalid credentials'))
+    const frequency = typeof options === 'number' ? options : options.frequency
+    if (typeof options === 'number') return enqueueRadio(false, () => __gea_LoRa.open(frequency, 7, 125000, 5, 10, 8, 0x12, true))
+    const sf = options.spreadingFactor ?? 7
+    const bandwidth = options.bandwidth ?? 125000
+    const rate = options.codingRate ?? 5
+    const power = options.transmitPower ?? 10
+    const preamble = options.preambleLength ?? (sf < 7 ? 12 : 8)
+    const sync = options.syncWord ?? 0x12
+    const crc = options.crc ?? true
+    if (options.address === undefined && options.key === undefined)
+      return enqueueRadio(false, () => __gea_LoRa.open(frequency, sf, bandwidth, rate, power, preamble, sync, crc))
+    if (options.address == null || options.key == null) return Promise.reject(new Error('LoRa unavailable or invalid credentials'))
+    const address = options.address
+    const key = options.key
+    return enqueueRadio(false, () => __gea_LoRa.openSecure(frequency, address, key, sf, bandwidth, rate, power, preamble, sync, crc))
+  },
+  sendTo(address: string, bytes: Uint8Array): Promise<void> {
+    if (bytes.length > 255) return Promise.reject(new Error('Radio packet too large'))
+    return enqueueRadio(false, () => typeof __gea_LoRa !== 'undefined' && __gea_LoRa.sendTo(address, bytes))
+  },
+  send(bytes: Uint8Array): Promise<void> {
+    if (bytes.length > 255) return Promise.reject(new Error('Radio packet too large'))
+    return enqueueRadio(false, () => typeof __gea_LoRa !== 'undefined' && __gea_LoRa.send(bytes))
+  },
+  close(): Promise<void> {
+    return enqueueRadio(false, () => typeof __gea_LoRa !== 'undefined' && __gea_LoRa.close())
+  },
+  onMessage(handler: (packet: LoRaPacket) => void): () => void {
+    if (typeof __gea_LoRa === 'undefined') return () => {}
+    const buffer = new Uint8Array(255)
+    const id = __gea_LoRa.listen(() => {
+      const length = __gea_LoRa.receive(buffer)
+      if (length > 0) handler({ data: buffer.slice(0, length), from: __gea_LoRa.sender(), rssi: __gea_LoRa.rssi(), snr: __gea_LoRa.snr() })
+    })
+    return () => __gea_LoRa.unsubscribe(id)
   },
 }
 

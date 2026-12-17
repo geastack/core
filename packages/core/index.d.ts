@@ -1,3 +1,4 @@
+/// <reference path="./embedded-i2c.d.ts" />
 /// <reference path="./css.d.ts" />
 
 export type * from './workers'
@@ -438,6 +439,7 @@ export interface TouchHost {
 export declare const touch: TouchHost
 
 export interface Style {
+  [property: `--${string}`]: string | number | undefined
   font?: string
   display?: 'block' | 'flex' | 'grid' | 'none'
   visibility?: 'visible' | 'hidden' | 'collapse'
@@ -1372,6 +1374,20 @@ export interface ImageProps extends DataAttributes {
   onFrame?: (frame: number) => void
 }
 
+export interface ImageData {
+  readonly width: number
+  readonly height: number
+  readonly data: Uint8ClampedArray
+}
+
+declare global {
+  /** Offscreen pixel upload followed by a scaled draw. */
+  interface OffscreenCanvas {
+    getContext(kind: '2d'): { putImageData(image: ImageData, dx: number, dy: number): void } | null
+  }
+  var OffscreenCanvas: { new (width: number, height: number): OffscreenCanvas }
+}
+
 export interface ImageData565 {
   readonly width: number
   readonly height: number
@@ -1702,6 +1718,118 @@ export interface BluetoothCentral {
   disconnect(): void
 }
 
+/**
+ * What a central's link needs before it may write to a peripheral data
+ * channel or subscribe to its notifications:
+ *
+ * - `"open"`: nothing. Any device in range can connect, read the
+ *   notifications and write, without pairing. Fits a public sensor or a game.
+ * - `"encrypted"`: an encrypted link. A central that is not paired is refused
+ *   with an insufficient-encryption error, and browsers then pair on their
+ *   own. Any device in range can still pair (Just Works), so this stops
+ *   eavesdropping, not strangers; send no secrets.
+ * - `"authenticated"`: an encrypted link with authenticated (MITM-protected)
+ *   pairing, such as a passkey the user confirms. On a board that cannot pair
+ *   that way (ESP32 today) open() returns false and registers nothing.
+ *
+ * Whether pairing keys are kept across connections (bonding) is the board's
+ * choice, not part of this: ESP32 always bonds.
+ */
+export type BluetoothPeripheralSecurity = "open" | "encrypted" | "authenticated"
+export interface BluetoothPeripheralChannelOptions {
+  /** Required: there is no default, so no app ends up with an open channel by accident. */
+  security: BluetoothPeripheralSecurity
+}
+
+/**
+ * A data channel this device serves as a GATT server: one primary service of
+ * the app's own with two characteristics, for talking to a companion (a Web
+ * Bluetooth page, a phone app) in the app's own byte format. Centrals receive
+ * the device's bytes as notifications on the `notify` characteristic and
+ * send theirs as writes, with or without response, to the `write`
+ * characteristic. Supported on ESP32; elsewhere open() returns false and the
+ * other calls do nothing.
+ *
+ * This is a Gea extension, not a web standard: Web Bluetooth only defines the
+ * central role, where the browser connects to a remote GATT server. The
+ * companion side of this channel is ordinary Web Bluetooth (`requestDevice`
+ * with the service UUID, `startNotifications()` on `notify`,
+ * `writeValueWithoutResponse()` on `write`).
+ *
+ * The app states the security a central's link needs before it may write
+ * to the channel or subscribe to its notifications (see
+ * BluetoothPeripheralSecurity); the Bluetooth stack enforces it. Writes from
+ * every qualifying connection arrive in one stream, so treat what read()
+ * returns as untrusted input: validate it, and authenticate the peer in your
+ * own protocol before acting on it.
+ */
+export interface BluetoothPeripheralChannel {
+  /**
+   * Open the channel for this app, naming three 128-bit UUIDs: the service,
+   * its notify characteristic and its write characteristic
+   * (`"06A90D01-EC4F-475D-A5B7-72DD7862672E"`). True when the channel is
+   * open, or will be as soon as Bluetooth has registered the service; check
+   * it, and tell the user when it is false.
+   *
+   * Called before Bluetooth starts on this boot (before your init()), the
+   * service is registered when it starts. Called after (BLE OTA starts
+   * Bluetooth at boot, or an earlier app on this boot did), the board
+   * rebuilds its GATT table to add the service, which drops every Bluetooth
+   * link, an OTA transfer or a bonded keyboard host included; they reconnect,
+   * and advertising resumes with the service. Opening again with the same
+   * UUIDs and security is free; other security is another service, added the
+   * same way.
+   *
+   * False, and nothing is registered or advertised, when a UUID does not
+   * parse, the board cannot enforce `options.security`, or a channel with
+   * other UUIDs or security is open (close() it first). If the board then
+   * cannot add the service (no room
+   * in a phone-link extension's table), it logs why and the channel stays
+   * closed: bound() never becomes true.
+   *
+   * While the channel is open its service UUID is advertised in the scan
+   * response, so a central can filter on it; it replaces the BLE-MIDI UUID
+   * there when MIDI is enabled too, and is not advertised while a phone-link
+   * extension advertises.
+   */
+  open(service: string, notify: string, write: string, options: BluetoothPeripheralChannelOptions): boolean
+  /**
+   * Close the channel: unread writes are dropped, the peers that used it are
+   * disconnected, and until the next open() the service refuses writes,
+   * sends nothing and is not advertised. When an installed app is unloaded
+   * (a program switch under Home) its channel is closed for it, so the next
+   * app on this boot never inherits its peers or their bytes; it has to
+   * open() a channel of its own.
+   */
+  close(): void
+  /** True while the channel is open and at least one central is subscribed to the notify characteristic. */
+  bound(): boolean
+  /**
+   * Send one notification to every subscribed central. The bytes must fit one
+   * notification, ATT_MTU - 3 bytes (20 on the default 23-byte MTU, more once
+   * the central negotiates a larger one) on every subscriber's link; longer
+   * sends are not cut short, they send nothing and return false. Also false
+   * when the channel is closed, nobody is subscribed, or the bytes are empty.
+   */
+  send(bytes: Uint8Array): boolean
+  /**
+   * Drain what peers wrote since the last call, back to back, with no framing
+   * between writes. Up to 256 bytes and 64 writes are kept; a longer single
+   * write is refused with an ATT error (Invalid Attribute Value Length). When
+   * full, the oldest whole writes are dropped to make room, so you never get
+   * part of a write but may miss old ones.
+   */
+  read(): Uint8Array
+}
+
+/**
+ * The local GATT server (peripheral) role. Web Bluetooth defines no such
+ * role, so this is a Gea extension; today it offers one data channel.
+ */
+export interface BluetoothPeripheral {
+  readonly channel: BluetoothPeripheralChannel
+}
+
 export interface BluetoothController {
   readonly keyboard: BluetoothKeyboard
   readonly mouse: BluetoothMouse
@@ -1710,6 +1838,7 @@ export interface BluetoothController {
   readonly connections: BluetoothConnections
   readonly config: BluetoothConfig
   readonly central: BluetoothCentral
+  readonly peripheral: BluetoothPeripheral
   enabled(): boolean
   setEnabled(enabled: boolean): void
   connected(): boolean
@@ -1733,6 +1862,16 @@ export interface AudioController {
 export declare const Audio: AudioController
 
 export interface CanvasRenderingContext2D {
+  createImageData(width: number, height: number): ImageData
+  putImageData(image: ImageData, dx: number, dy: number): void
+  putImageData(image: ImageData, dx: number, dy: number, dirtyX: number, dirtyY: number, dirtyWidth: number, dirtyHeight: number): void
+  drawImage(image: OffscreenCanvas, dx: number, dy: number, width: number, height: number): void
+  /** @internal Compiler-only operations for a closed image producer. */
+  __createPackedImage(width: number, height: number): ImageData
+  /** @internal */
+  __storeOpaque(image: ImageData, index: number, r: number, g: number, b: number): void
+  /** @internal */
+  __drawPixels(image: ImageData, dx: number, dy: number, width: number, height: number): void
   fillStyle: string | number
   strokeStyle: string | number
   globalAlpha: number
@@ -1873,7 +2012,10 @@ export interface CanvasRenderingContext2D {
    * into the image before it is scaled (on the accelerator too), so drawing it
    * again under a clip gives exactly the pixels the whole draw gave there.
    */
-  drawImageData(image: ImageData565, dx: number, dy: number, width: number, height: number): void
+  // At 8× and full opacity, bilinearBlocksOnFill selects a hardware resize
+  // or bilinear sampling at 2×2 block centres. Clear to the current fillStyle
+  // first: flat blocks of that colour may be skipped.
+  drawImageData(image: ImageData565, dx: number, dy: number, width: number, height: number, bilinearBlocksOnFill?: boolean): void
   /** Draw only the dirty rectangle of an `ImageData565`, at (dx + dirtyX, dy + dirtyY). */
   putImageData(
     image: ImageData565,
@@ -2283,6 +2425,75 @@ export interface EspNowController {
   receive(source: Uint8Array, buffer: Uint8Array): number
 }
 export declare const EspNow: EspNowController
+
+export interface LoRaRadioOptions {
+  /** Carrier frequency in Hz. */
+  frequency: number
+  /** 5–12, default 7. */
+  spreadingFactor?: number
+  /** Bandwidth in Hz, default 125000. */
+  bandwidth?: number
+  /** Denominator of 4/5 through 4/8, default 5. */
+  codingRate?: number
+  /** Output power in dBm, default 10. */
+  transmitPower?: number
+  /** Symbols, default 8. Use at least 12 for SF5 or SF6. */
+  preambleLength?: number
+  /** One byte, default 0x12. */
+  syncWord?: number
+  /** Payload CRC, default true. Independent of secure authentication. */
+  crc?: boolean
+}
+export interface LoRaRawOptions extends LoRaRadioOptions {
+  address?: never
+  key?: never
+}
+export interface LoRaSecureOptions extends LoRaRadioOptions {
+  /** 1–16 ASCII letters, digits, underscores or hyphens. */
+  address: string
+  /** Dedicated random 32-byte shared secret. Rotate after erasing counter storage. */
+  key: Uint8Array
+}
+/** from is empty in raw mode. Secure addresses are authenticated by the shared key. */
+export interface LoRaPacket { from: string; data: Uint8Array; rssi: number; snr: number }
+export interface LoRaWANPacket { data: Uint8Array; port: number }
+/** EUIs are 8 bytes, MSB first. Keys are 16 bytes. Supply nwkKey only for 1.1. */
+export interface LoRaWANOptions {
+  region: 'EU868' | 'US915' | 'AU915' | 'AS923' | 'AS923_2' | 'AS923_3' | 'AS923_4' | 'KR920' | 'IN865'
+  /** US915/AU915 channel bank 1–8. Omit for all channels. */
+  subBand?: number
+  joinEui: Uint8Array
+  devEui: Uint8Array
+  appKey: Uint8Array
+  nwkKey?: Uint8Array
+}
+/** LoRa and LoRaWAN share a FIFO with one active operation and eight waiting.
+ * Each request snapshots its bytes. A full queue rejects the newest request.
+ * Close the current mode before switching. Failures do not cancel later requests.
+ * onMessage replaces the current handler and returns an unsubscribe function. */
+export interface LoRaWANController {
+  joined(): boolean
+  join(options: LoRaWANOptions): Promise<void>
+  send(port: number, bytes: Uint8Array, confirmed?: boolean): Promise<void>
+  close(): Promise<void>
+  onMessage(handler: (packet: LoRaWANPacket) => void): () => void
+}
+export declare const LoRaWAN: LoRaWANController
+
+/** LoRa and LoRaWAN share a FIFO with one active operation and eight waiting.
+ * Each request snapshots its bytes. A full queue rejects the newest request.
+ * Close the current mode before switching. Failures do not cancel later requests.
+ * onMessage replaces the current handler and returns an unsubscribe function. */
+export interface LoRaController {
+  available(): boolean
+  open(options: number | LoRaRawOptions | LoRaSecureOptions): Promise<void>
+  /** Secure mode only. 1–194 bytes. */
+  sendTo(address: string, bytes: Uint8Array): Promise<void>
+  send(bytes: Uint8Array): Promise<void>
+  close(): Promise<void>
+  onMessage(handler: (packet: LoRaPacket) => void): () => void
+}
+export declare const LoRa: LoRaController
 
 export interface LedController {
   // A WS2812/NeoPixel strand on one pin — what "the onboard LED" is on most
@@ -3847,3 +4058,7 @@ export interface PcmAudioStreamConstructor {
 declare global {
   const PcmAudioStream: PcmAudioStreamConstructor
 }
+
+export * from './runtime/i2c'
+export * from './runtime/sensor'
+export * from './runtime/device-power'

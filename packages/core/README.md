@@ -120,12 +120,108 @@ function frame() {
   const bytes = BLE.central.read(SERVICE, MEASUREMENT); // notifications since the last frame
   requestAnimationFrame(frame);
 }
+requestAnimationFrame(frame);
 ```
 
 Scan results stay one entry per peripheral (`scanIdAt`, `scanNameAt`,
 `scanRssiAt`, `scanServicesAt`, `scanManufacturerDataAt`) until `clearScan()`.
 `write()` splits a long value into consecutive ATT writes. `link()` reports
 `"closed"` with the reason in `linkError()` when the peripheral goes away.
+
+## Bluetooth LE peripheral data channel
+
+`BLE.peripheral.channel` lets the device act as a GATT server for a companion
+(a Web Bluetooth page, a phone app) that talks to it in the app's own byte
+format. The channel is one primary service of the app's own with two
+characteristics: centrals receive the device's bytes as notifications on the
+notify characteristic and send theirs as writes to the write characteristic.
+ESP32 implements it; elsewhere `open()` returns `false` and the other calls do
+nothing.
+
+This is a Gea extension, not a web standard. [Web Bluetooth](https://webbluetoothcg.github.io/web-bluetooth/)
+only defines the central role, where the browser connects to a remote GATT
+server; it has no API for serving one. `BLE.peripheral` is that local server
+role, and the channel is a convenience within it, leaving room for a general
+API that registers any services and characteristics.
+
+```ts
+import { BLE } from "@geastack/core";
+
+const SERVICE = "06A90D01-EC4F-475D-A5B7-72DD7862672E";
+const NOTIFY = "06A90D02-EC4F-475D-A5B7-72DD7862672E";
+const WRITE = "06A90D03-EC4F-475D-A5B7-72DD7862672E";
+
+// Open it before init() where you can: then the service is registered when
+// Bluetooth starts, and nothing has to reconnect.
+// security is required: "open", "encrypted" or "authenticated".
+const open = BLE.peripheral.channel.open(SERVICE, NOTIFY, WRITE, { security: "encrypted" });
+BLE.init("My Device");
+if (open) {
+  BLE.startAdvertising();
+} else {
+  console.log("No Bluetooth data channel on this device"); // tell the user
+}
+
+function frame() {
+  if (BLE.peripheral.channel.bound()) BLE.peripheral.channel.send(new Uint8Array([1, 2, 3]));
+  const bytes = BLE.peripheral.channel.read(); // what peers wrote since the last frame
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+```
+
+The companion side is plain Web Bluetooth:
+
+```ts
+const device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE.toLowerCase()] }] });
+const service = await (await device.gatt!.connect()).getPrimaryService(SERVICE.toLowerCase());
+const notify = await service.getCharacteristic(NOTIFY.toLowerCase());
+notify.addEventListener("characteristicvaluechanged", () => console.log(new Uint8Array(notify.value!.buffer)));
+await notify.startNotifications();
+const write = await service.getCharacteristic(WRITE.toLowerCase());
+await write.writeValueWithoutResponse(new Uint8Array([4, 5]));
+```
+
+- `open()` returns `false`, registering and advertising nothing, when a UUID
+  does not parse, the board cannot enforce the requested security, or another
+  channel is open. Check it.
+- `security` says what a central's link needs before it may write to the
+  channel or subscribe to its notifications, and the Bluetooth stack enforces
+  it:
+  - `"open"`: nothing; any device in range connects without pairing. Fits a
+    public sensor or a game.
+  - `"encrypted"`: an encrypted link. An unpaired central is refused with an
+    insufficient-encryption error, and browsers then pair on their own. Any
+    device in range can still pair (Just Works), so this stops eavesdropping,
+    not strangers.
+  - `"authenticated"`: encrypted with authenticated (MITM-protected) pairing,
+    such as a passkey. ESP32 cannot pair that way yet, so there `open()`
+    returns `false`.
+
+  Bonding (keeping keys across connections) is separate: ESP32 always bonds.
+- Opened before Bluetooth starts on this boot, the service is registered when
+  it starts. Opened after (BLE OTA starts Bluetooth at boot, or an earlier
+  app did), the board rebuilds its GATT table to add the service, which drops
+  every Bluetooth link, an OTA transfer included; they reconnect, and
+  advertising resumes with the service. If the service cannot be added the
+  board logs why and `bound()` stays `false`.
+- `close()` drops the unread writes and disconnects the peers that used the
+  channel; until the next `open()` the service refuses writes, sends nothing
+  and is not advertised. When an installed app is unloaded (a program switch
+  under Home) its channel is closed for it, so the next app on this boot never
+  inherits its peers or their bytes.
+- While open, the service UUID is advertised in the scan response, in place
+  of the BLE-MIDI UUID when MIDI is on too, and not while a phone-link
+  extension advertises.
+- `send()` notifies every subscribed central. The bytes must fit one
+  notification, ATT_MTU - 3 bytes (20 until the central negotiates a larger
+  MTU); a longer send sends nothing and returns `false`.
+- `read()` returns the writes back to back, with no framing between them. Up
+  to 256 bytes and 64 writes are kept; a longer write is refused with an ATT
+  error, and when full the oldest whole writes are dropped.
+- Writes from every qualifying connection arrive in one stream. Treat what
+  `read()` returns as untrusted: validate it, and authenticate the peer in
+  your own protocol before acting on it.
 
 ## Cryptography, Opus, files and menu bar mode
 

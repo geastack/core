@@ -1,0 +1,10 @@
+{
+  "name": "@geastack/sensors",
+  "version": "0.0.1",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "files": ["src", "README.md"],
+  "peerDependencies": { "@geastack/core": "*" },
+  "scripts": { "test": "node --test test/*.test.mjs" }
+}

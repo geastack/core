@@ -236,6 +236,33 @@ void HidBackend::configPushActivity(double index) {
   bluetooth().hid().configPushActivity(HidValue::from(index));
 }
 
+// Peripheral data channel (navigator.bluetooth.peripheral.channel).
+bool HidBackend::peripheralChannelOpen(const std::string &service, const std::string &notify, const std::string &write,
+                                       const std::string &security) {
+  PeripheralChannelSecurity level;
+  if (security == "open") level = PeripheralChannelSecurity::Open;
+  else if (security == "encrypted") level = PeripheralChannelSecurity::Encrypted;
+  else if (security == "authenticated") level = PeripheralChannelSecurity::Authenticated;
+  else return false;
+  return bluetooth().hid().peripheralChannelOpen(service.c_str(), notify.c_str(), write.c_str(), level);
+}
+
+void HidBackend::peripheralChannelClose() {
+  bluetooth().hid().peripheralChannelClose();
+}
+
+bool HidBackend::peripheralChannelBound() {
+  return bluetooth().hid().peripheralChannelBound();
+}
+
+bool HidBackend::peripheralChannelSend(const std::vector<std::uint8_t> &bytes) {
+  return bluetooth().hid().peripheralChannelSend(bytes.data(), static_cast<int>(bytes.size()));
+}
+
+std::vector<std::uint8_t> HidBackend::peripheralChannelRead() {
+  return bluetooth().hid().peripheralChannelRead();
+}
+
 // Generic GATT central (navigator.bluetooth.central).
 namespace {
 std::string text(const char *value) { return value ? value : ""; }
@@ -282,3 +309,11 @@ void CentralBackend::requestRead(const std::string &service, const std::string &
 void CentralBackend::disconnect() { bluetooth().central().disconnect(); }
 
 }  // namespace gea::framework::bluetooth
+
+// For the program host to call when it switches a program out, next to
+// gea_host_media_release_program and gea_host_workers_release_program: the
+// departing app's peripheral data channel closes, so the next app inherits
+// neither its peers nor their unread bytes.
+extern "C" void gea_host_bluetooth_release_program() {
+  gea::framework::bluetooth::HidBackend::peripheralChannelClose();
+}

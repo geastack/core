@@ -132,6 +132,12 @@ ApplicationFramePhase phase = ApplicationFramePhase::Idle;
 ApplicationFramePhase applicationFramePhaseRead() { return phase; }
 void applicationFramePhaseSet(ApplicationFramePhase value) { phase = value; }
 struct Application {
+  static inline unsigned asyncCalls = 0;
+  static void microtaskCheckpoint() { assert(locked); }
+  static void asyncReady() {
+    assert(locked);
+    ++asyncCalls;
+  }
   static void frame(int) {
     // Application::frame owns this scope even for the direct-canvas runtime,
     // which intentionally has no input/poll prelude around it.
@@ -142,7 +148,7 @@ struct Application {
 };
 } // namespace app
 namespace events {
-enum class EventType { Touch, Frame, Timeout };
+enum class EventType { Touch, Frame, Timeout, Async };
 enum class TouchPhase { Down, Move, Up };
 enum class PointerEventType { KeyDown, KeyUp };
 struct Event {
@@ -368,6 +374,14 @@ void testInputCollection() {
   verify();
   assert(callbackCount == 2 && postedFrames == 2 && collections == 4);
 
+#if !defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) || !GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
+  // Catch-up dispatch already owns a frame. A changed touch must still
+  // collect, but must not post another frame behind queued input.
+  dispatch_event(touch, {}, true);
+  verify();
+  assert(callbackCount == 3 && postedFrames == 2);
+#endif
+
   changed = false;
   dispatch_event(touch, {});
   verify();
@@ -548,6 +562,10 @@ void testUiPause() {
 }
 
 int main() {
+  using namespace gea::framework;
+  dispatch_event({events::EventType::Async, events::TouchPhase::Up}, {});
+  assert(app::Application::asyncCalls == 1 && !locked);
+  assert(!frames && !postedFrames && !storageFlushes);
 #if !GEA_EMBEDDED_NO_DISPLAY &&                                                \
     (!defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) ||                           \
      !GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT)

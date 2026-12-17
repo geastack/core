@@ -154,7 +154,11 @@ namespace {
 // Without PSRAM the sprites would eat internal RAM, so only large text caches.
 #ifndef GEA_EMBEDDED_TEXT_SPRITE_SLOTS
 #if defined(CONFIG_SPIRAM) && CONFIG_SPIRAM
+#if GEA_EMBEDDED_DISPLAY_LAYER_CACHE
+#define GEA_EMBEDDED_TEXT_SPRITE_SLOTS 64
+#else
 #define GEA_EMBEDDED_TEXT_SPRITE_SLOTS 32
+#endif
 #else
 #define GEA_EMBEDDED_TEXT_SPRITE_SLOTS 4
 #endif
@@ -1656,6 +1660,15 @@ void Canvas::fillSpanGlobalAlpha(int phys, int x0, int count, pixel::native_t co
 #endif
 }
 
+#if GEA_RP2350_STREAM_FRAMEBUFFER
+// A single-owner display may have prepared a cleared buffer during the
+// last idle frames. A missed swap always falls through to the normal fill.
+extern "C" bool gea_display_swap_cleared(Canvas *owner, pixel::native_t **pixels);
+// Only the primary, single-owner framebuffer can enter this state. On
+// rebind or the first draw mark, stop eliding redundant black backgrounds.
+static const Canvas *gPristineDisplay = nullptr;
+#endif
+
 void Canvas::bindPixels(pixel::native_t *pixels, int width, int height)
 {
 	bindPixels(pixels, width, height, width);
@@ -1663,6 +1676,9 @@ void Canvas::bindPixels(pixel::native_t *pixels, int width, int height)
 
 void Canvas::bindPixels(pixel::native_t *pixels, int width, int height, int stridePixels)
 {
+#if GEA_RP2350_STREAM_FRAMEBUFFER
+	if (gPristineDisplay == this) gPristineDisplay = nullptr;
+#endif
 	width_ = width;
 	height_ = height;
 	stride_ = stridePixels > 0 ? stridePixels : width;
@@ -1793,6 +1809,9 @@ void Canvas::addDirtyRect(int x0, int y0, int x1, int y1)
 
 void Canvas::markDirty(int x0, int y0, int x1, int y1)
 {
+#if GEA_RP2350_STREAM_FRAMEBUFFER
+	if (gPristineDisplay == this) gPristineDisplay = nullptr;
+#endif
 	if (width_ <= 0 || height_ <= 0) return;
 	if (x0 < 0) x0 = 0;
 	if (y0 < 0) y0 = 0;
@@ -2049,6 +2068,16 @@ void Canvas::fillRect(int x, int y, int w, int h, pixel::native_t color)
 #if !GEA_PIXEL_STORAGE_PACKED
 		// Entire physical rows are one contiguous span. In particular, an owned
 		// canvas background needs one PIE pattern setup rather than one per row.
+#if GEA_RP2350_STREAM_FRAMEBUFFER
+		if (!c && gPristineDisplay == this) return;
+		if (!c && !x0 && !y0 && x1 == width_ - 1 && y1 == height_ - 1 &&
+		    width_ == GEA_EMBEDDED_DISPLAY_WIDTH && height_ == GEA_EMBEDDED_DISPLAY_HEIGHT &&
+		    stride_ == width_ && regionH_ <= 0 && !flipRows_ && gea_display_swap_cleared(this, &pixels_)) {
+			markDirty(x0, y0, x1, y1);
+			gPristineDisplay = this;
+			return;
+		}
+#endif
 		const std::size_t fillPixels = static_cast<std::size_t>(count) * (y1 - y0 + 1);
 		if (x0 == 0 && count == stride_ && regionH_ <= 0 &&
 		    fillPixels >= static_cast<std::size_t>(width_) * height_ / 4 &&
@@ -2264,12 +2293,13 @@ bool Canvas::hwScaledBlit(const pixel::native_t *src, int src_w, int src_h, int 
 	const canvas_hw::Picture picture{pixels_, stride_, height_};
 	if (!canvas_hw::usable(picture)) return refused("picture not cache-line aligned");
 	const std::int64_t t0 = esp_timer_get_time();
-	// The whole image is resampled, also for a part of it (a canvas shown
-	// scaled whose changed region is redrawn): the scaler's output follows the
-	// job's size and start, so only the whole-image job gives a part exactly
-	// the pixels it has in the whole image. Only the part is copied.
-	if (!canvas_hw::scale(picture, x0, rowToPhysical(y0), src, src_w, src_h, dst_w, dst_h, x0 - dx, y0 - dy, x1 - x0 + 1, y1 - y0 + 1,
-	                      imageTintColor_, imageTint_))
+	// The regional scaler handles untinted magnification. Keep the whole-image
+	// path for tinted and downscaled draws.
+	const bool regional = !imageTint_ && dst_w > src_w && dst_h > src_h;
+	if (!(regional ? canvas_hw::scaleRegion(picture, x0, rowToPhysical(y0), src, src_w, src_h, dst_w, dst_h, x0 - dx, y0 - dy,
+	                                        x1 - x0 + 1, y1 - y0 + 1)
+	               : canvas_hw::scale(picture, x0, rowToPhysical(y0), src, src_w, src_h, dst_w, dst_h, x0 - dx, y0 - dy,
+	                                  x1 - x0 + 1, y1 - y0 + 1, imageTintColor_, imageTint_)))
 		return refused("ratio out of reach or the PPA failed");
 	if (!toldDone) {
 		toldDone = true;
@@ -4042,6 +4072,48 @@ void Canvas::drawTextFontFamilyOnBackground(const char *text, int x, int y, pixe
 // the atlas: both ask `FontRegistry::rasterizedFamily`, which is exactly what the
 // no-atlas `drawTextFontFamily` above asks, and an invalid font answers 0 either
 // way.
+// Horizontal ink bounds, including glyph overhang and kerning. A strip
+// outside this interval can skip the entire draw, even for italic text.
+bool Canvas::measureTextInkX(const char *text, int family_id, int size_px, int &left, int &right)
+{
+	if (!text || family_id < 0) return false;
+	const auto font = FontRegistry::rasterizedFamily(family_id, size_px);
+	if (!font.valid()) return false;
+	int pen = 0;
+	left = right = 0;
+	for (const char *p = text; *p;) {
+		const int cp = nextUtf8Codepoint(p);
+		if (cp == '\n') { pen = 0; continue; }
+		Glyph glyph{};
+		if (font.glyph(cp, &glyph)) {
+			left = std::min(left, pen + glyph.bearingX);
+			right = std::max(right, pen + glyph.bearingX + glyph.width);
+		}
+		pen += font.advance(cp, peekUtf8Codepoint(p));
+	}
+	return true;
+}
+
+bool Canvas::measureTextInkY(const char *text, int family_id, int size_px, int &top, int &bottom)
+{
+    if (!text || family_id < 0) return false;
+    const auto font = FontRegistry::rasterizedFamily(family_id, size_px);
+    if (!font.valid()) return false;
+    int line = 0;
+    top = INT32_MAX;
+    bottom = INT32_MIN;
+    for (const char *p = text; *p;) {
+        const int cp = nextUtf8Codepoint(p);
+        if (cp == '\n') { line += font.lineHeight(); continue; }
+        Glyph glyph{};
+        if (!font.glyph(cp, &glyph) || glyph.height <= 0) continue;
+        const int y = line + font.ascender() - glyph.bearingY;
+        top = std::min(top, y);
+        bottom = std::max(bottom, y + glyph.height - 1);
+    }
+    return top <= bottom;
+}
+
 int Canvas::measureTextFontFamily(const char *text, int family_id, int size_px)
 {
 	if (!text) return 0;
@@ -4508,7 +4580,36 @@ void Canvas::fillRoundedRect(int x, int y, int w, int h, int tl, int tr, int br,
 	// its row alone, so an edge row computes it once instead of per pixel.
 	const float straightLeftX = static_cast<float>(x) + static_cast<float>(tl > bl ? tl : bl);
 	const float straightRightX = static_cast<float>(x) + static_cast<float>(w) - static_cast<float>(tr > br ? tr : br);
+	// Between the corner arcs every row has the same coverage. For
+	// translucent fills reuse a row only after comparing its original
+	// backdrop byte for byte. Keep the saved input bounded even for a
+	// wide shape exposed through a narrow clip.
+#if GEA_CANVAS_CONST_BLEND && !GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+	const int repeatLeft = std::max(0, std::max(x, int(clip->x0)));
+	const int repeatWidth = std::min(width_, std::min(x + w, int(clip->x1) + 1)) - repeatLeft;
+	pixel::native_t input[64];
+	const pixel::native_t *painted = nullptr;
+	const bool repeat = repeatWidth > 0 && repeatWidth <= 64 && h - top_r - bot_r >= 4 &&
+	    !regionH_ && !flipRows_ && top_r > 0 && bot_r > 0;
+#endif
 	for (int sy = row0; sy <= row1; sy++) {
+#if GEA_CANVAS_CONST_BLEND && !GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+		if (repeat && sy > y + top_r && sy < y + h - bot_r - 1 &&
+		    sy + firstOffset >= straightTop && sy + lastOffset < straightBottom) {
+			auto *row = pixels_ + sy * stride_ + repeatLeft;
+			const auto bytes = repeatWidth * sizeof(*row);
+			if (painted && std::memcmp(input, row, bytes) == 0) {
+				pixel::copyNative(row, painted, repeatWidth);
+				dirtyX0 = std::min(dirtyX0, repeatLeft);
+				dirtyX1 = std::max(dirtyX1, repeatLeft + repeatWidth - 1);
+				dirtyY0 = std::min(dirtyY0, sy);
+				dirtyY1 = sy;
+				continue;
+			}
+			std::memcpy(input, row, bytes);
+			painted = row;
+		}
+#endif
 		int sx0 = width_;
 		int sx1 = -1;
 		// The row's span before clipping: the antialiased edge band is measured
@@ -5101,7 +5202,9 @@ void Canvas::drawImage(
 				if (i > run_start) {
 					std::memcpy(dst_row + run_start, src_row + run_start, (size_t)(i - run_start) * sizeof(pixel::native_t));
 				}
-				if (i < row_w && alpha_row[i] != 0 && alpha_row[i] != 255) {
+				// Gradients and shadows can have a whole row of partial alpha.
+				// Stay in the blend loop until another copy/skip run starts.
+				while (i < row_w && alpha_row[i] != 0 && alpha_row[i] != 255) {
 					dst_row[i] = pixel::blendNative(src_row[i], dst_row[i], alpha_row[i]);
 					i++;
 				}
@@ -5124,10 +5227,135 @@ void Canvas::drawImage(
 
 void Canvas::drawImage(
 	const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h,
-	int dx, int dy, int dst_w, int dst_h, bool pixelDouble)
+	int dx, int dy, int dst_w, int dst_h, bool pixelDouble, bool bilinearBlocks)
 {
 	if (!pixels_ || !src) return;
 	if (dst_w <= 0 || dst_h <= 0 || src_w <= 0 || src_h <= 0) return;
+
+	// One bilinear sample per 2x2 block at 8x magnification. Keep two
+	// nearest vertical interpolants in registers as the window advances.
+	if (bilinearBlocks && !alpha && globalAlpha_ == 255 && !imageTint_ &&
+	    dst_w == 8LL * src_w && dst_h == 8LL * src_h) {
+		const auto &clip = clipStack_[clipDepth_];
+		const int x0 = std::max(dx, std::max(0, int(clip.x0)));
+		const int y0 = std::max(dy, std::max(0, int(clip.y0)));
+		const int x1 = std::min(dx + dst_w, std::min(int(width_), int(clip.x1) + 1));
+		const int y1 = std::min(dy + dst_h, std::min(int(height_), int(clip.y1) + 1));
+		if (x0 >= x1 || y0 >= y1) return;
+#if GEA_CANVAS_HW
+		// Only the explicit block filter permits a hardware 8x resize.
+		// Preserve the normal scale policy for photographs and other images.
+		const canvas_hw::Picture picture{pixels_, stride_, height_};
+		// Strip displays can replay a fraction of the image into a small
+		// buffer. Scale only its source rows plus the filter neighbours,
+		// then copy the clipped result in the canvas's physical row order.
+		const auto resize = [&]() {
+			if (!GEA_CANVAS_HW_ENABLED || 1LL * dst_w * dst_h > 1024 * 1024) return false;
+			const int first = std::max(0, (y0 - dy) / 8 - 1);
+			const int end = std::min(src_h, (y1 - dy + 7) / 8 + 1);
+			const int rows = (end - first) * 8;
+			constexpr int factor = 8 * PPA_LL_SRM_SCALING_FRAG_MAX;
+			std::size_t bytes = 0;
+			auto *tile = canvas_hw::detail::scratch(0, std::size_t(dst_w) * rows, &bytes);
+			if (!tile || !canvas_hw::detail::srm(src, src_w, src_h, 0, first, src_w, end - first,
+			                                     canvas_hw::kSwap, tile, bytes, dst_w, rows, 0, 0, factor, factor, false))
+				return false;
+			for (int y = y0; y < y1; ++y)
+				canvas_hw::detail::rowFromScratch(pixels_ + rowToPhysical(y) * stride_ + x0,
+				    tile + (y - dy - first * 8) * dst_w + x0 - dx, x1 - x0);
+			canvas_hw::stats().scales++;
+			return true;
+		};
+		const bool accelerated = resize();
+		static std::atomic<unsigned> successes{0}, fallbacks{0};
+		const auto n = ++(accelerated ? successes : fallbacks);
+		if (n == 1 || n % 240 == 0)
+			std::printf("[block-scale] PPA=%u CPU=%u src=%dx%d clip=%dx%d region=%d aligned=%d\n",
+			            successes.load(), fallbacks.load(), src_w, src_h, x1-x0, y1-y0, regionH_, int(canvas_hw::usable(picture)));
+		if (accelerated) {
+			markDirtyClipped(x0, y0, x1 - 1, y1 - 1);
+			return;
+		}
+#endif
+		// Split green away from red and blue. Unsigned wrap is intentional:
+		// bits above the three channels disappear after the shift and mask.
+		const auto spread = [](pixel::native_t p) {
+			const auto v = std::uint32_t(pixel::standard565(pixel::fromNative(p)));
+			return (v | (v << 16)) & 0x07e0f81fu;
+		};
+		const auto mix = [](std::uint32_t a, std::uint32_t b, unsigned w) {
+			return (a + (((b - a) * w) >> 3)) & 0x07e0f81fu;
+		};
+		const auto pack = [](std::uint32_t v) {
+			return pixel::toNative(pixel::native565((v | (v >> 16)) & 0xffff));
+		};
+		// In this mode the caller has cleared to fillStyle, carried in the
+		// image colour field even when tint is zero. Test the complete filter
+		// footprint before omitting any stores.
+		const auto background = spread(imageTintColor_);
+		for (int y = y0; y < y1;) {
+			const int cy = (y - dy) >> 3;
+			const int phase = ((y - dy) >> 1) & 3;
+			const int adj = phase < 2 ? std::max(0, cy - 1) : std::min(src_h - 1, cy + 1);
+			const unsigned weight = (phase == 0 || phase == 3) ? 3 : 1;
+			const auto *a = src + cy * src_w;
+			const auto *b = src + adj * src_w;
+			const auto vertical = [&](int i) { return mix(spread(a[i]), spread(b[i]), weight); };
+			const bool two = ((y - dy) & 1) == 0 && y + 1 < y1;
+#if !GEA_PIXEL_STORAGE_PACKED
+			auto *row = pixels_ + rowToPhysical(y) * stride_;
+			auto *second = two ? pixels_ + rowToPhysical(y + 1) * stride_ : row;
+#endif
+			int i = (x0 - dx) >> 3;
+			auto prev = vertical(std::max(0, i - 1));
+			auto mid = vertical(i);
+			for (int x = dx + i * 8; x < x1; x += 8, ++i) {
+				const auto next = i + 1 < src_w ? vertical(i + 1) : mid;
+				if (prev == background && mid == background && next == background) continue;
+				const auto p0 = pack(mix(mid, prev, 3));
+				const auto p1 = pack(mix(mid, prev, 1));
+				const auto p2 = pack(mix(mid, next, 1));
+				const auto p3 = pack(mix(mid, next, 3));
+				prev = mid;
+				mid = next;
+#if !GEA_PIXEL_STORAGE_PACKED
+				if (x >= x0 && x + 8 <= x1
+#if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+				    && !landscapeRot_
+#endif
+				) {
+					for (auto *out : {row + x, second + x}) {
+						out[0] = out[1] = p0;
+						out[2] = out[3] = p1;
+						out[4] = out[5] = p2;
+						out[6] = out[7] = p3;
+					}
+					continue;
+				}
+#endif
+				const pixel::native_t samples[] = {p0, p1, p2, p3};
+				for (int k = std::max(x, x0); k < std::min(x + 8, x1); ++k) {
+					const auto color = samples[(k - x) >> 1];
+#if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+					if (landscapeRot_) {
+						rotSet(k, y, color);
+						if (two) rotSet(k, y + 1, color);
+						continue;
+					}
+#endif
+#if GEA_PIXEL_STORAGE_PACKED
+					pixel::packed::set(packedRow(rowToPhysical(y)), k, color);
+					if (two) pixel::packed::set(packedRow(rowToPhysical(y + 1)), k, color);
+#else
+					row[k] = second[k] = color;
+#endif
+				}
+			}
+			y += two ? 2 : 1;
+		}
+		markDirtyClipped(x0, y0, x1 - 1, y1 - 1);
+		return;
+	}
 
 	// Opaque ImageData at exactly 2x. Keep the source phase when a display
 	// strip or clip begins halfway through a pair. Never filter photo draws here.
@@ -5154,6 +5382,19 @@ void Canvas::drawImage(
 			auto *dst = pixels_ + rowToPhysical(y) * stride_;
 			int x = x0;
 			const auto *in = row + ((x - dx) >> 1);
+			// Expand both rows together. Resolve each physical row separately
+			// because consecutive logical rows can straddle the scroll origin.
+			if (((y - dy) & 1) == 0 && y + 1 < y1 && ((x - dx) & 1) == 0) {
+				auto *other = pixels_ + rowToPhysical(y + 1) * stride_;
+				for (; x + 1 < x1; x += 2) {
+					const auto color = *in++;
+					dst[x] = dst[x + 1] = color;
+					other[x] = other[x + 1] = color;
+				}
+				if (x < x1) dst[x] = other[x] = *in;
+				++y;
+				continue;
+			}
 			if ((x - dx) & 1) dst[x++] = *in++;
 			for (; x + 1 < x1; x += 2) {
 				const auto color = *in++;
@@ -5250,6 +5491,11 @@ void Canvas::drawImage(
 				if (sx > src_w - 1) sx = src_w - 1;
 				sxMap[x - x0] = static_cast<std::int16_t>(sx);
 			}
+#if !GEA_PIXEL_STORAGE_PACKED
+			// Downsampling advances by at least one source pixel per column.
+			// Equal spans therefore imply a contiguous row, even after clipping.
+			const bool contiguous = sxMap[count - 1] - sxMap[0] == count - 1;
+#endif
 			for (int y = y0; y <= y1; y++) {
 				int sy = (((y - dy) * 2 + 1) * src_h) / (dst_h * 2);
 				if (sy > src_h - 1) sy = src_h - 1;
@@ -5285,7 +5531,25 @@ void Canvas::drawImage(
 				}
 #else
 				pixel::native_t *dst_row = &pixels_[rowToPhysical(y) * stride_ + x0];
-				if (!alpha_row) {
+				// A rounded PNG is usually opaque between its corner rows.
+				// Check the contiguous source interval in words before gathering
+				// pixels so the inner loop only streams colour and the index map.
+				// Restrict this to modest reductions where the scan is bounded.
+				if (alpha_row && count >= 32 && src_w <= 2 * dst_w) {
+					const auto *mask = alpha_row + sxMap[0];
+					const auto *end = alpha_row + sxMap[count - 1] + 1;
+					while (end - mask >= 4) {
+						std::uint32_t word;
+						std::memcpy(&word, mask, sizeof(word));
+						if (word != 0xffffffffu) break;
+						mask += 4;
+					}
+					while (mask < end && *mask == 255) ++mask;
+					if (mask == end) alpha_row = nullptr;
+				}
+				if (!alpha_row && contiguous) {
+					pixel::copyNative(dst_row, src_row + sxMap[0], count);
+				} else if (!alpha_row) {
 					for (int i = 0; i < count; i++) dst_row[i] = src_row[sxMap[i]];
 				} else {
 					for (int i = 0; i < count; i++) {

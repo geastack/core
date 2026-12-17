@@ -10,6 +10,7 @@
 #define GEA_HTTP_RESTORE_CPP_VALUE_AVAILABLE 1
 #undef GEA_CPP_VALUE_AVAILABLE
 #endif
+#include "host/event_loop.h"
 #include "host/http.h"
 #ifdef GEA_HTTP_RESTORE_CPP_VALUE_AVAILABLE
 #define GEA_CPP_VALUE_AVAILABLE 1
@@ -67,6 +68,7 @@ HttpReply dispatchAndWait(NativeHttpServerHandle server, HttpRequest req,
   {
     std::lock_guard<std::mutex> lock(queueMutex());
     requestQueue().push_back(pending);
+    gea::host::wakeApplication();
   }
   int waited = 0;
   while (!pending->done.load(std::memory_order_acquire)) {

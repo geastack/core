@@ -67,6 +67,8 @@ const geaGpioHostMethods = ['configureOutput', 'configureInput', 'write', 'read'
 const geaMenuHostMethods = ['create', 'item', 'separator', 'append', 'clear', 'setLabel', 'setEnabled', 'setChecked', 'setVisible', 'setSymbol', 'setSubmenu', 'release']
 const geaButtonsHostMethods = ['count', 'code', 'key', 'pin', 'pressed']
 const geaMagnetometerHostMethods = ['open', 'close', 'count', 'read']
+const geaLoRaWANHostMethods = ['join', 'joined', 'send', 'receive', 'downlinkPort', 'close', 'complete', 'listen', 'unsubscribe']
+const geaLoRaHostMethods = ['openSecure', 'sendTo', 'sender', 'available', 'open', 'send', 'receive', 'rssi', 'snr', 'close', 'complete', 'listen', 'unsubscribe']
 const geaEspNowHostMethods = ['open', 'isOpen', 'canSend', 'setMaxTxPower', 'getMaxTxPower', 'close', 'addPeer', 'send', 'receive']
 const geaUartHostMethods = ['open', 'isOpen', 'close', 'read', 'write', 'available', 'writable']
 const geaLedHostMethods = ['set', 'off', 'attach', 'setPixel', 'show', 'detach']
@@ -161,7 +163,11 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ...geaMenuHostMethods.map((method): [string, string[]] => [`gea::host::Menu.${method}`, geaHostDeclarations]),
       ...geaButtonsHostMethods.map((method): [string, string[]] => [`gea::host::Buttons.${method}`, geaHostDeclarations]),
       ...geaMagnetometerHostMethods.map((method): [string, string[]] => [`gea::host::Magnetometer.${method}`, geaHostDeclarations]),
+      ...geaLoRaWANHostMethods.map((method): [string, string[]] => [`gea::host::LoRaWAN.${method}`, geaHostDeclarations]),
+      ...geaLoRaHostMethods.map((method): [string, string[]] => [`gea::host::LoRa.${method}`, geaHostDeclarations]),
       ...geaEspNowHostMethods.map((method): [string, string[]] => [`gea::host::EspNow.${method}`, geaHostDeclarations]),
+      ...['open', 'close', 'transfer'].map((method): [string, string[]] => [`gea::host::I2C.${method}`, geaHostDeclarations]),
+      ...['sleep', 'reason', 'external', 'radioSleep'].map((method): [string, string[]] => [`gea::host::DevicePower.${method}`, geaHostDeclarations]),
       ...geaUartHostMethods.map((method): [string, string[]] => [`gea::host::Uart.${method}`, geaHostDeclarations]),
       ...geaLedHostMethods.map((method): [string, string[]] => [`gea::host::Led.${method}`, geaHostDeclarations]),
       ...geaClockHostMethods.map((method): [string, string[]] => [`gea::host::Clock.${method}`, geaHostDeclarations]),
@@ -362,6 +368,11 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ['gea::host::navigator.bluetooth.central.requestRead', geaHostDeclarations],
       ['gea::host::navigator.bluetooth.central.select', geaHostDeclarations],
       ['gea::host::navigator.bluetooth.central.disconnect', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.peripheral.channel.open', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.peripheral.channel.close', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.peripheral.channel.bound', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.peripheral.channel.send', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.peripheral.channel.read', geaHostDeclarations],
       ['gea::host::navigator.bluetooth.connections.count', geaHostDeclarations],
       ['gea::host::navigator.bluetooth.connections.kindAt', geaHostDeclarations],
       ['gea::host::navigator.bluetooth.connections.nameAt', geaHostDeclarations],

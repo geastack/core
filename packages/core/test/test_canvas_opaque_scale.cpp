@@ -8,6 +8,14 @@
 
 int main() {
   using namespace gea::framework::graphics;
+  pixel::ConstBlend565 table;
+  for (int opacity : {1, 37, 128, 213, 254}) {
+    for (auto fg : {pixel::fromRgb565(0), pixel::fromRgb565(0xf471)}) {
+      table.prepare(fg, opacity);
+      for (unsigned bg = 0; bg <= 65535; ++bg)
+        assert(table.apply(bg) == pixel::blend(fg, bg, opacity));
+    }
+  }
   constexpr int width = 43, height = 47;
   std::array<pixel::native_t, width * height> actual{}, reference{};
   Canvas fast, general;
@@ -40,6 +48,32 @@ int main() {
                        sample, i, opacity, unsigned(actual[i]), unsigned(reference[i]));
           return 1;
         }
+      }
+    }
+  }
+  // Masked minification. Cover unaligned source starts, mask tails,
+  // full opaque rows and isolated partially transparent samples.
+  fast.setGlobalAlpha(255);
+  for (int sw = 45; sw <= 83; ++sw) {
+    constexpr int sh = 57;
+    std::vector<pixel::native_t> input(sw * sh);
+    std::vector<uint8_t> alpha(input.size(), 255);
+    for (auto& p : input) p = pixel::fromRgb565(next());
+    for (int y = 0; y < sh; y += 2) {
+      alpha[y * sw + next() % sw] = y % 4 ? 0 : 79;
+      alpha[y * sw + sw - 2] = 123;
+    }
+    const auto base = pixel::nativeColor(12, 34, 56);
+    actual.fill(base);
+    fast.pushClip(1, 0, width - 2, height);
+    fast.drawImage(input.data(), alpha.data(), sw, sh, 0, 0, width, height);
+    fast.popClip();
+    for (int y = 0; y < height; ++y) {
+      for (int x = 1; x < width - 1; ++x) {
+        const int i = (2 * y + 1) * sh / (2 * height) * sw + (2 * x + 1) * sw / (2 * width);
+        const auto expected = alpha[i] == 255 ? input[i] : alpha[i] == 0 ? base
+            : pixel::blendNative(input[i], base, alpha[i]);
+        assert(actual[y * width + x] == expected);
       }
     }
   }

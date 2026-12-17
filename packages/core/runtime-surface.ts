@@ -64,6 +64,9 @@ export type {
 export type {
   UartOptions,
   UartController,
+  LoRaRadioOptions, LoRaRawOptions, LoRaSecureOptions, LoRaPacket, LoRaWANPacket, LoRaWANOptions,
+  LoRaWANController,
+  LoRaController,
   EspNowController,
   AccelerometerController,
   AccelerometerReading,
@@ -94,6 +97,10 @@ export type {
   BluetoothKeyboard,
   BluetoothMidi,
   BluetoothMouse,
+  BluetoothPeripheral,
+  BluetoothPeripheralChannel,
+  BluetoothPeripheralChannelOptions,
+  BluetoothPeripheralSecurity,
   ButtonProps,
   CameraController,
   CameraProps,
@@ -136,6 +143,7 @@ export type {
   HttpModule,
   HttpRequestHandler,
   HttpServer,
+  ImageData,
   ImageData565,
   ImageProps,
   ImageSource,
@@ -220,3 +228,7 @@ export type {
   WebSocketMessageEvent,
   WiFiController,
 } from './index'
+
+export * from './runtime/i2c'
+export * from './runtime/sensor'
+export * from './runtime/device-power'

@@ -185,6 +185,23 @@ int main(int argc, char **argv) {
     assert(liveImages() <= 2);
   }
 
+  // A definite CSS length need not be stored in width/height directly.
+  // Swapping the asset in this box must leave unrelated pixels untouched.
+  image.style().setProperty("width", "calc(4px + 4px)");
+  image.style().setProperty("height", "calc(4px + 4px)");
+  document.refresh(root, 32, 32);
+  gea::platform::display::Display::flush();
+  const auto swappedSerial = DisplayList::instance().recordSerial();
+  gea::platform::display::Display::canvas()->pixels()[31 * 32 + 31] = 0xf800;
+  image.setAttribute("src", firstPath.c_str());
+  assert(!treeState().displayListRebuildStructural);
+  document.refresh(root, 32, 32);
+  assert(Tree::instance().node(image.id()).layout.width == 8);
+  assert(Tree::instance().node(image.id()).layout.height == 8);
+  assert(DisplayList::instance().recordSerial() == swappedSerial);
+  assert(displayPixelAt(31, 31) == 0xf800);
+  assertGray(2, 2, 48);
+
   // An overwritten upload at the same pathname must not show a cached decode.
   writeGrayImage(secondPath, 112);
   image.setAttribute("src", secondPath.c_str());
@@ -343,6 +360,25 @@ int main(int argc, char **argv) {
     assert(images.currentPixels(id));  // the next draw decodes it again
     images.dispose(id);
   }
+  // Equal intrinsic dimensions keep an auto-sized image in place.
+  {
+    auto parent = document.createView();
+    parent.style().width(32);
+    parent.style().height(32);
+    auto icon = document.createImage();
+    icon.setAttribute("src", firstPath.c_str());
+    parent.appendChild(icon);
+    document.mount(parent, 32, 32);
+    document.refresh(parent, 32, 32);
+    const auto serial = DisplayList::instance().recordSerial();
+    const auto before = displayPixelAt(0, 0);
+    icon.setAttribute("src", secondPath.c_str());
+    assert(!treeState().displayListDirty);
+    document.refresh(parent, 32, 32);
+    assert(DisplayList::instance().recordSerial() == serial);
+    assert(displayPixelAt(0, 0) != before);
+    icon.remove();
+  }
   // HTML dimensions participate in the cascade and can change after mounting.
   {
     auto sizedRoot = document.createView();
@@ -366,6 +402,39 @@ int main(int argc, char **argv) {
     document.refresh(sizedRoot, 32, 32);
     assert(tree.node(sized.id()).computedStyle().height == kUnset);
     sized.remove();
+  }
+  // A scaled image under a translucent sibling must match ordinary
+  // command replay, including after a partial redraw and an alpha change.
+  {
+    auto root = document.createView();
+    root.style().width(32);
+    root.style().height(32);
+    root.style().backgroundColor(0);
+    auto photo = document.createImage();
+    photo.setAttribute("src", secondPath.c_str());
+    auto wash = document.createView();
+    wash.style().backgroundColor(0x07e0);
+    for (NodeHandle node : std::array<NodeHandle, 2>{photo, wash}) {
+      node.style().setProperty("position", "absolute");
+      node.style().width(6);
+      node.style().height(5);
+      node.style().setProperty("transform", "translate(3px, 2px) scale(1)");
+      root.appendChild(node);
+    }
+    document.mount(root, 32, 32);
+    for (int opacity : {38, 144, 217}) {
+      Tree::instance().setStyle(wash.id(), Property::Opacity, opacity);
+      document.refresh(root, 32, 32);
+      auto &list = DisplayList::instance();
+      list.replay();
+      const auto expected = displayPixelAt(5, 4);
+      assert(expected != 0 && expected != pixel::fromRgb888(208, 208, 208));
+      auto *surface = gea::platform::display::Display::canvas();
+      surface->fillRect(4, 3, 3, 3, 0);
+      assert(displayPixelAt(5, 4) == 0);
+      list.replayDirectDirtyRegion(4, 3, 6, 5, -1);
+      assert(displayPixelAt(5, 4) == expected);
+    }
   }
   std::puts("PASS image lifetime: 200 toggles, overwrite, clone/remove, "
             "retained disposal, canvas batch, 100 JPEG reloads, drawn "

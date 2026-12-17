@@ -9,9 +9,20 @@ namespace {
 
 // One node's half of capture(): its current layout becomes the previous one
 // and its per-frame dirt is cleared.
-void captureNode(int i, bool captureTransforms)
+void captureNode(TreeState &state, int i, bool captureTransforms)
 {
-	auto &state = treeState();
+#if GEA_EMBEDDED_RETAINED_PAGES && !GEA_CSS_SCROLLING && !GEA_CSS_TRANSFORMS && !GEA_CSS_FILTERS
+	// Avoid writing back unchanged pages to external RAM. Compare every
+	// piece of state copied or cleared below, including command damage.
+	const auto &node = state.nodes[i];
+	const auto &r = node.render;
+	const auto &box = node.layout;
+	if (node.type != NodeType::VirtualList && !r.dirty && !r.canvas_pixels_only_dirty && !r.layout_dirty &&
+	    !r.bg_recolor_pending && !r.text_layout_stable && !r.text_partial_dirty &&
+	    !state.nodeCommandDirty[i] && !state.nodeCommandDirtyBoundsValid[i] && !state.nodeCommandDirtyCanOverpaint[i] &&
+	    box.x == box.previous_x && box.y == box.previous_y &&
+	    box.width == box.previous_width && box.height == box.previous_height) return;
+#endif
 	(void)captureTransforms;
 	state.nodes[i].layout.previous_x = state.nodes[i].layout.x;
 	state.nodes[i].layout.previous_y = state.nodes[i].layout.y;
@@ -106,7 +117,7 @@ void LayoutSnapshot::capture()
 #else
 	constexpr bool captureTransforms = false;
 #endif
-	for (int i = 0; i < state.nodeCount; i++) captureNode(i, captureTransforms);
+	for (int i = 0; i < state.nodeCount; i++) captureNode(state, i, captureTransforms);
 #if GEA_CSS_SCROLLING
 	for (int i = 0; i < kScrollDirtyWordCount; i++)
 		state.scrollDirtyNodes[i] = 0;
@@ -135,10 +146,10 @@ void LayoutSnapshot::captureNodes(const int *ids, int count, int subtreeRoot)
 	}
 #endif
 	constexpr bool captureTransforms = false;
-	for (int k = 0; k < count; k++) captureNode(ids[k], captureTransforms);
+	for (int k = 0; k < count; k++) captureNode(state, ids[k], captureTransforms);
 	const Node *nodes = state.nodes;
 	for (int id = subtreeRoot; id >= 0;) {
-		captureNode(id, captureTransforms);
+		captureNode(state, id, captureTransforms);
 		if (nodes[id].first_child >= 0) {
 			id = nodes[id].first_child;
 			continue;

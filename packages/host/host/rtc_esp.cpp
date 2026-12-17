@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #if defined(ESP_PLATFORM) && !defined(GEA_EMBEDDED_RTC_UNUSED)
 
+#include "host/event_loop.h"
 #include "host/rtc.h"
 #include "host/media.h"
 #include "host/rtc_opus.h"
@@ -985,6 +986,7 @@ void platform_request_description(NativeRtcPeerHandle id, bool offer, std::share
     } catch (const std::exception& error) { result->error = error.what(); }
     catch (...) { result->error = "OperationError: SDP creation failed"; }
     result->ready.store(true, std::memory_order_release);
+    gea::host::wakeApplication();
   });
 }
 

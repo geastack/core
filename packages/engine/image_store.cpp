@@ -22,6 +22,9 @@
 // pixels. Keep unsupported JPEG variants on stb's general-purpose path.
 #ifdef ESP_PLATFORM
 #include "sdkconfig.h"
+#if GEA_EMBEDDED_DISPLAY_LAYER_CACHE
+#include "esp_heap_caps.h"
+#endif
 #endif
 #if !defined(GEA_EMBEDDED_ROM_TJPGD) && defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32S3)
 #define GEA_EMBEDDED_ROM_TJPGD 1
@@ -789,41 +792,54 @@ struct PngStream {
 		const std::uint8_t filter = cur[0];
 		std::uint8_t *line = cur + 1;
 		const std::uint8_t *up = prev + 1;
-		for (std::size_t i = 0; i < stride; i++) {
-			const int left = i >= static_cast<std::size_t>(bpp) ? line[i - bpp] : 0;
-			const int above = up[i];
-			const int corner = i >= static_cast<std::size_t>(bpp) ? up[i - bpp] : 0;
-			int predictor = 0;
-			switch (filter) {
-			case 0: predictor = 0; break;
-			case 1: predictor = left; break;
-			case 2: predictor = above; break;
-			case 3: predictor = (left + above) >> 1; break;
-			case 4: {
+		// The prediction mode is constant across the whole scanline. The
+		// first pixel has a zero left neighbour. Unsigned byte stores
+		// provide PNG's modulo-256 reconstruction.
+		switch (filter) {
+		case 0: break;
+		case 1:
+			for (std::size_t i = bpp; i < stride; ++i) line[i] += line[i - bpp];
+			break;
+		case 2:
+			for (std::size_t i = 0; i < stride; ++i) line[i] += up[i];
+			break;
+		case 3:
+			for (int i = 0; i < bpp; ++i) line[i] += up[i] >> 1;
+			for (std::size_t i = bpp; i < stride; ++i) line[i] += (line[i - bpp] + up[i]) >> 1;
+			break;
+		case 4:
+			for (int i = 0; i < bpp; ++i) line[i] += up[i];
+			for (std::size_t i = bpp; i < stride; ++i) {
+				const int left = line[i - bpp], above = up[i], corner = up[i - bpp];
 				const int p = left + above - corner;
 				const int pa = p > left ? p - left : left - p;
 				const int pb = p > above ? p - above : above - p;
 				const int pc = p > corner ? p - corner : corner - p;
-				predictor = (pa <= pb && pa <= pc) ? left : (pb <= pc ? above : corner);
-				break;
+				line[i] += (pa <= pb && pa <= pc) ? left : (pb <= pc ? above : corner);
 			}
-			default: failed = true; return;
-			}
-			line[i] = static_cast<std::uint8_t>(line[i] + predictor);
+			break;
+		default: failed = true; return;
 		}
 		const int base = row * width;
-		for (int x = 0; x < width && !failed; x++) {
-			const std::uint8_t *px = line + static_cast<std::size_t>(x) * channels;
-			switch (colorType) {
-			case 0: emitPixel(base + x, px[0], px[0], px[0], 255); break;
-			case 2: emitPixel(base + x, px[0], px[1], px[2], 255); break;
-			case 3: {
-				const std::uint8_t *e = palette[px[0]];
-				emitPixel(base + x, e[0], e[1], e[2], e[3]);
-				break;
+		if (colorType == 2) {
+			auto *dst = pixels + base;
+			for (int x = 0; x < width; ++x) {
+				const auto *rgb = line + 3 * x;
+				dst[x] = rgbaToNative(rgb[0], rgb[1], rgb[2], 255);
 			}
-			case 4: emitPixel(base + x, px[0], px[0], px[0], px[1]); break;
-			default: emitPixel(base + x, px[0], px[1], px[2], px[3]); break;
+		} else {
+			for (int x = 0; x < width && !failed; x++) {
+				const std::uint8_t *px = line + static_cast<std::size_t>(x) * channels;
+				switch (colorType) {
+				case 0: emitPixel(base + x, px[0], px[0], px[0], 255); break;
+				case 3: {
+					const std::uint8_t *e = palette[px[0]];
+					emitPixel(base + x, e[0], e[1], e[2], e[3]);
+					break;
+				}
+				case 4: emitPixel(base + x, px[0], px[0], px[0], px[1]); break;
+				default: emitPixel(base + x, px[0], px[1], px[2], px[3]); break;
+				}
 			}
 		}
 		std::uint8_t *swap = prev;
@@ -1204,6 +1220,10 @@ int ImageStore::decodeWithHint(const std::uint8_t *data, int length, int preferr
 	return id;
 }
 
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && GEA_EMBEDDED_DISPLAY_LAYER_CACHE && GEA_EMBEDDED_PIXEL_PANEL_ENDIAN && GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565
+extern "C" const unsigned short *gea_embedded_rgb565(const unsigned char *, unsigned long, int, int) __attribute__((weak));
+#endif
+
 int ImageStore::decodeDeferred(const std::uint8_t *data, int length, int preferredSlot)
 {
 	if (!data || length <= 0) return -1;
@@ -1269,6 +1289,28 @@ void ImageStore::materializeDeferred(int id) const
 	image->sourceData = data;
 	image->sourceLength = length;
 	image->sourceOpaque = opaque;
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && GEA_EMBEDDED_DISPLAY_LAYER_CACHE && GEA_EMBEDDED_PIXEL_PANEL_ENDIAN && GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565
+	if (gea_embedded_rgb565) {
+		if (auto *panel = gea_embedded_rgb565(data, length, image->width, image->height)) {
+			// Two crossfade sources read on every frame contend for flash with
+			// instruction fetches. Stage active images under the normal idle
+			// decode policy and fall back to the mapped copy under pressure.
+			const auto count = std::size_t(image->width) * image->height;
+			const auto bytes = count * sizeof(pixel::native_t);
+			if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > bytes + 1536 * 1024) {
+				if (auto *pixels = ImageMemory::allocate<pixel::native_t>(count)) {
+					std::memcpy(pixels, panel, bytes);
+					image->pixels = pixels;
+					image->ownsPixels = true;
+					return;
+				}
+			}
+			image->pixels = const_cast<pixel::native_t *>(panel);
+			image->ownsPixels = false;
+			return;
+		}
+	}
+#endif
 	if (self->decodeStatic(*image, data, length, opaque) == 0) return;
 	// Out of memory, most likely: keep the bytes so a later draw tries again,
 	// instead of leaving the image blank until the program ends.
@@ -1289,10 +1331,30 @@ void ImageStore::materializeDeferred(int id) const
 void ImageStore::releaseIdleDecodes()
 {
 	ImageStoreLock lock(slotMutex_);
+#if defined(ESP_PLATFORM) && GEA_EMBEDDED_DISPLAY_LAYER_CACHE
+	// Hold at most one recently retired opaque backing store for reverse
+	// navigation. No extra reference: dispose and replacement still win.
+	static int recent = -1;
+	int keep = -1;
+	for (int id = 0; id < kImageMax; ++id) {
+		const auto &im = images_[id];
+		if (touched_[id] || !used_[id] || references_[id] || retired_[id] || !im.sourceData ||
+		    !im.ownsPixels || !im.pixels || im.mutablePixels || im.alpha) continue;
+		const auto size = std::size_t(im.width) * im.height * sizeof(pixel::native_t);
+		if (size < GEA_IMAGE_IDLE_DECODE_RELEASE_BYTES || size > 512 * 1024) continue;
+		if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < 1536 * 1024) break;
+		keep = id;
+		if (id != recent) break;
+	}
+	recent = keep;
+#endif
 	for (int id = 0; id < kImageMax; ++id) {
 		ImageSlot &image = images_[id];
 		const bool touched = touched_[id];
 		touched_[id] = false;
+#if defined(ESP_PLATFORM) && GEA_EMBEDDED_DISPLAY_LAYER_CACHE
+		if (id == keep) continue;
+#endif
 		if (touched || !used_[id] || references_[id] != 0 || retired_[id]) continue;
 		if (!image.sourceData || !image.ownsPixels || !image.pixels || image.mutablePixels) continue;
 		const std::size_t bytes = static_cast<std::size_t>(image.width) * static_cast<std::size_t>(image.height) *

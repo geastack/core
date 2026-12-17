@@ -320,6 +320,39 @@ public:
   }
 };
 
+class BluetoothPeripheralChannel {
+public:
+  // Peripheral data channel -- see BluetoothPeripheralChannel in the TS API
+  // (index.d.ts) and peripheralChannelOpen() in ble.h.
+  // options: the app's { security } record (a Ref to it), or any value with
+  // a `security` string.
+  template <typename Options>
+  bool open(const std::string &service, const std::string &notify, const std::string &write,
+            const Options &options) const {
+    std::string security;
+    if constexpr (requires { options->security; }) {
+      if (!options) return false;
+      security = options->security;
+    } else {
+      security = options.security;
+    }
+    return gea::framework::bluetooth::HidBackend::peripheralChannelOpen(service, notify, write, security);
+  }
+  void close() const { gea::framework::bluetooth::HidBackend::peripheralChannelClose(); }
+  bool bound() const { return gea::framework::bluetooth::HidBackend::peripheralChannelBound(); }
+  bool send(const std::vector<std::uint8_t> &bytes) const {
+    return gea::framework::bluetooth::HidBackend::peripheralChannelSend(bytes);
+  }
+  std::vector<std::uint8_t> read() const { return gea::framework::bluetooth::HidBackend::peripheralChannelRead(); }
+};
+
+// The local GATT server role. Web Bluetooth only defines the central role, so
+// this is a Gea extension; today it holds the data channel.
+class BluetoothPeripheral {
+public:
+  BluetoothPeripheralChannel channel;
+};
+
 class BluetoothCentral {
 public:
   // Generic GATT central role -- see BluetoothCentral in the TS API
@@ -376,6 +409,7 @@ public:
   BluetoothConnections connections;
   BluetoothConfig config;
   BluetoothCentral central;
+  BluetoothPeripheral peripheral;
 
   const Bluetooth &operator()() const { return *this; }
   bool enabled() const {

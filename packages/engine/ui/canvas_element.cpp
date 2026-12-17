@@ -17,6 +17,7 @@
 #include <cstring>
 #include <new>
 #if defined(ESP_PLATFORM)
+extern "C" bool gea_display_vertical_runs() __attribute__((weak));
 // Async-present displays fill each draw buffer with the frame's backdrop off the
 // app's thread (targets/esp32/display.cpp); absent elsewhere.
 extern "C" bool gea_display_backdrop(int imageId, const std::uint16_t *pixels, int width, int height, int dx, int dy)
@@ -491,6 +492,20 @@ gea::framework::graphics::pixel::native_t parseCanvasColor(const std::string &va
 	int r = 0, g = 0, b = 0;
 	if (value.rfind("rgb(", 0) == 0) {
 		cursor += 4;
+		// Avoid three libc conversions for plain decimal RGB channels.
+		auto channel = [&](int &out, char terminator) {
+			if (*cursor < '0' || *cursor > '9') return false;
+			out = *cursor++ - '0';
+			for (int i = 0; i < 2 && *cursor >= '0' && *cursor <= '9'; ++i)
+				out = out * 10 + (*cursor++ - '0');
+			if (*cursor != terminator) return false;
+			++cursor;
+			return true;
+		};
+		if (channel(r, ',') && channel(g, ',') && channel(b, ')'))
+			return gea::framework::graphics::pixel::nativeColor(
+			    clampColorChannel(r), clampColorChannel(g), clampColorChannel(b));
+		cursor = value.c_str() + 4;
 		if (readCssNumber(r) && consume(',') && readCssNumber(g) && consume(',') &&
 		    readCssNumber(b) && consume(')')) {
 			return gea::framework::graphics::pixel::nativeColor(
@@ -534,6 +549,15 @@ std::uint8_t alphaFromUnit(double value)
 }
 
 // Pixel size from a CSS font shorthand ("16px Inter") — 0 when absent.
+// The common integer CSS size needs no floating point conversion.
+int leadingFontPixels(const char *s)
+{
+	int size = 0;
+	while (*s >= '0' && *s <= '9' && size < 10000)
+		size = size * 10 + (*s++ - '0');
+	return s[0] == 'p' && s[1] == 'x' ? size : 0;
+}
+
 int fontPxFromCss(const std::string &font)
 {
 	const char *cursor = font.c_str();
@@ -878,12 +902,12 @@ void CanvasRenderingContext2D::appendPresentDrawImage(const gea::framework::grap
                                                       int srcWidth,
                                                       int srcHeight,
                                                       int x,
-                                                      int y)
+                                                      int y, int imageId)
 {
 	if (!pixels || srcWidth <= 0 || srcHeight <= 0) return;
 	CanvasPresentCommand &command = appendPresentCommand(CanvasPresentCommandType::DrawImage);
 	command.imageReference = gea::framework::graphics::ImageReference(
-		gea::framework::graphics::ImageStore::instance().idForPixels(pixels));
+		gea::framework::graphics::ImageStore::instance().idForPixels(pixels, imageId));
 	command.pixels = pixels;
 	command.alphaPixels = alphaPixels;
 	command.srcWidth = srcWidth;
@@ -919,7 +943,8 @@ void CanvasRenderingContext2D::appendPresentDrawImageScaled(int imageId, const g
 	command.alpha = state_->globalAlpha_;
 	command.tint = state_->imageTint_;
 	command.pixelDouble = state_->pixelDouble_;
-	command.color = state_->imageTint_ ? state_->imageTintColor_ : 0;
+	command.bilinearBlocks = state_->bilinearBlocks_;
+	command.color = (state_->imageTint_ || state_->bilinearBlocks_) ? state_->imageTintColor_ : 0;
 	state_->batchDirty_ = true;
 }
 void CanvasRenderingContext2D::appendPresentDrawImageRotated90CW(const gea::framework::graphics::pixel::native_t *, const std::uint8_t *, int, int, int, int, int, int) {}
@@ -979,14 +1004,14 @@ bool CanvasRenderingContext2D::presentBatch()
 		case CanvasPresentCommandType::DrawImage:
 			displayCommand.type = gea::platform::display::DisplayPresentCommandType::DrawImage;
 			displayCommand.drawImage = {command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight,
-			                            command.x,      command.y,          command.alpha};
+			                            command.x,      command.y,          command.alpha, command.imageReference.id() + 1};
 			break;
 		case CanvasPresentCommandType::DrawImageScaled:
 			displayCommand.type = gea::platform::display::DisplayPresentCommandType::DrawImageScaled;
 			displayCommand.drawImageScaled = {command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight,
 			                                  command.x,      command.y,           command.w,        command.h,
 			                                  command.alpha,  command.radius,      command.color,    command.tint,
-				static_cast<std::uint8_t>(command.imageReference.id() < 255 ? command.imageReference.id() + 1 : 0), command.pixelDouble};
+				static_cast<std::uint8_t>(command.imageReference.id() < 255 ? command.imageReference.id() + 1 : 0), command.pixelDouble, command.bilinearBlocks};
 			break;
 		default:
 			continue;
@@ -1170,7 +1195,7 @@ void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy)
 	if (!recordingPresentBatch()) return;
 	const std::int64_t started = nowUs();
 	gCanvasPerfStats.drawImageCalls++;
-	appendPresentDrawImage(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy);
+	appendPresentDrawImage(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, imageId);
 	gCanvasPerfStats.drawImageUs += nowUs() - started;
 }
 void CanvasRenderingContext2D::drawImage(int imageId, double x, double y) { drawImage(imageId, rounded(x), rounded(y)); }
@@ -1192,7 +1217,7 @@ void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy)
 	drawImage(imageId, dx, dy);
 	state_->globalAlpha_ = previousAlpha;
 }
-void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy, int dw, int dh)
+void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy, int dw, int dh, bool bilinearBlocks)
 {
 	// drawImageData: putImage scaled. The image is opaque; a globalAlpha below 1
 	// shows it at that alpha over a backdrop of the fillStyle colour, mixed in
@@ -1201,11 +1226,13 @@ void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy, int dw, int
 	state_->imageTint_ = static_cast<std::uint8_t>(255 - previousAlpha);
 	state_->imageTintColor_ = state_->fillStyle_;
 	state_->pixelDouble_ = previousAlpha == 255;
+	state_->bilinearBlocks_ = bilinearBlocks && previousAlpha == 255;
 	state_->globalAlpha_ = 255;
 	drawImage(imageId, dx, dy, dw, dh);
 	state_->globalAlpha_ = previousAlpha;
 	state_->imageTint_ = 0;
 	state_->pixelDouble_ = false;
+	state_->bilinearBlocks_ = false;
 }
 void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy, int dw, int dh)
 {
@@ -1220,7 +1247,7 @@ void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy, int dw, in
 	gCanvasPerfStats.drawImageCalls++;
 	// A 1:1 destination takes the unscaled command, whose executor is a row
 	// memcpy (or a per-pixel alpha blend) instead of the resampler.
-	if (dw == srcW && dh == srcH) appendPresentDrawImage(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy);
+	if (dw == srcW && dh == srcH) appendPresentDrawImage(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, imageId);
 	else appendPresentDrawImageScaled(imageId, pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, dw, dh);
 	gCanvasPerfStats.drawImageUs += nowUs() - started;
 }
@@ -1357,7 +1384,16 @@ void CanvasRenderingContext2D::appendPresentClear(gea::framework::graphics::pixe
 void CanvasRenderingContext2D::appendPresentFillRect(int x, int y, int w, int h, gea::framework::graphics::pixel::native_t color)
 {
 	if (w <= 0 || h <= 0) return;
+    if (w == 1 && state_->presentCommandCount_) {
+        auto &last = state_->presentCommands_[state_->presentCommandCount_ - 1];
+        if (last.type == CanvasPresentCommandType::FillRectRgb565 && last.w == 1 &&
+            last.color == color && last.alpha == state_->globalAlpha_) {
+            last.extraStrokes.push_back({x, y, h});
+            return;
+        }
+    }
 	CanvasPresentCommand &command = appendPresentCommand(CanvasPresentCommandType::FillRectRgb565);
+	command.extraStrokes.clear();
 	command.x = x;
 	command.y = y;
 	command.w = w;
@@ -1606,12 +1642,12 @@ void CanvasRenderingContext2D::appendPresentDrawImage(const gea::framework::grap
                                                       int srcWidth,
                                                       int srcHeight,
                                                       int x,
-                                                      int y)
+                                                      int y, int imageId)
 {
 	if (!pixels || srcWidth <= 0 || srcHeight <= 0) return;
 	CanvasPresentCommand &command = appendPresentCommand(CanvasPresentCommandType::DrawImage);
 	command.imageReference = gea::framework::graphics::ImageReference(
-		gea::framework::graphics::ImageStore::instance().idForPixels(pixels));
+		gea::framework::graphics::ImageStore::instance().idForPixels(pixels, imageId));
 	command.pixels = pixels;
 	command.alphaPixels = alphaPixels;
 	command.srcWidth = srcWidth;
@@ -1647,7 +1683,8 @@ void CanvasRenderingContext2D::appendPresentDrawImageScaled(int imageId, const g
 	command.alpha = state_->globalAlpha_;
 	command.tint = state_->imageTint_;
 	command.pixelDouble = state_->pixelDouble_;
-	command.color = state_->imageTint_ ? state_->imageTintColor_ : 0;
+	command.bilinearBlocks = state_->bilinearBlocks_;
+	command.color = (state_->imageTint_ || state_->bilinearBlocks_) ? state_->imageTintColor_ : 0;
 	state_->batchDirty_ = true;
 }
 
@@ -1725,6 +1762,8 @@ void CanvasRenderingContext2D::replayPresentBatchToCanvas(gea::framework::graphi
 			break;
 		case CanvasPresentCommandType::FillRectRgb565:
 			surface.fillRect(command.x, command.y, command.w, command.h, command.color);
+            for (const auto &r : command.extraStrokes)
+                surface.fillRect(r.x, r.y, 1, r.height, command.color);
 			break;
 		case CanvasPresentCommandType::StrokeRectRgb565:
 			surface.strokeRect(command.x, command.y, command.w, command.h, command.color);
@@ -1769,7 +1808,7 @@ void CanvasRenderingContext2D::replayPresentBatchToCanvas(gea::framework::graphi
 			else {
 				surface.setImageTint(command.color, command.tint);
 				surface.drawImage(command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight,
-				                  command.x, command.y, command.w, command.h, command.pixelDouble);
+				                  command.x, command.y, command.w, command.h, command.pixelDouble, command.bilinearBlocks);
 				surface.setImageTint(0, 0);
 			}
 			break;
@@ -1793,11 +1832,23 @@ void CanvasRenderingContext2D::replayPresentBatchToCanvas(gea::framework::graphi
 }
 
 std::vector<gea::platform::display::DisplayPresentCommand>
-CanvasRenderingContext2D::displayPresentCommands() const
+CanvasRenderingContext2D::displayPresentCommands(bool compact) const
 {
 
 	std::vector<gea::platform::display::DisplayPresentCommand> commands;
-	commands.reserve(state_->presentCommandCount_);
+	std::size_t capacity = state_->presentCommandCount_;
+	// Only large runs justify a separate vector in the replay frame.
+	// Keep short runs as individual commands even if their alpha happens
+	// to match for one frame during an animation.
+	auto grouped = [compact](const CanvasPresentCommand &c) {
+		return compact && c.extraStrokes.size() >= 15;
+	};
+	for (std::size_t i = 0; i < state_->presentCommandCount_; ++i) {
+		const auto &c = state_->presentCommands_[i];
+		if (c.type == CanvasPresentCommandType::FillRectRgb565 && !grouped(c))
+			capacity += c.extraStrokes.size();
+	}
+    commands.reserve(capacity);
 	for (std::size_t commandIndex = 0; commandIndex < state_->presentCommandCount_; ++commandIndex)
 	{
 		const CanvasPresentCommand &command = state_->presentCommands_[commandIndex];
@@ -1852,7 +1903,7 @@ CanvasRenderingContext2D::displayPresentCommands() const
 			displayCommand.type = gea::platform::display::DisplayPresentCommandType::DrawImage;
 			displayCommand.drawImage = {command.pixels,	   command.alphaPixels, command.srcWidth,
 										command.srcHeight, command.x,			command.y,
-										command.alpha};
+										command.alpha, command.imageReference.id() + 1};
 			break;
 		case CanvasPresentCommandType::DrawImageScaled:
 			displayCommand.type = gea::platform::display::DisplayPresentCommandType::DrawImageScaled;
@@ -1860,7 +1911,7 @@ CanvasRenderingContext2D::displayPresentCommands() const
 				command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight, command.x,
 				command.y,		command.w,			 command.h,		   command.alpha,	  command.radius,
 				command.color,	command.tint,
-				static_cast<std::uint8_t>(command.imageReference.id() < 255 ? command.imageReference.id() + 1 : 0), command.pixelDouble};
+				static_cast<std::uint8_t>(command.imageReference.id() < 255 ? command.imageReference.id() + 1 : 0), command.pixelDouble, command.bilinearBlocks};
 			break;
 		case CanvasPresentCommandType::DrawImageRotated90CW:
 			displayCommand.type = gea::platform::display::DisplayPresentCommandType::DrawImageRotated90CW;
@@ -1881,7 +1932,19 @@ CanvasRenderingContext2D::displayPresentCommands() const
 									   command.fontSizePx,	 command.alpha};
 			break;
 		}
+		if (command.type == CanvasPresentCommandType::FillRectRgb565 && grouped(command)) {
+			displayCommand.fillRectRgb565.extraRuns = command.extraStrokes.data();
+			displayCommand.fillRectRgb565.extraCount = static_cast<int>(command.extraStrokes.size());
+		}
 		commands.push_back(displayCommand);
+        if (command.type == CanvasPresentCommandType::FillRectRgb565 && !grouped(command)) {
+            for (const auto &r : command.extraStrokes) {
+                displayCommand.fillRectRgb565.x = r.x;
+                displayCommand.fillRectRgb565.y = r.y;
+                displayCommand.fillRectRgb565.h = r.height;
+                commands.push_back(displayCommand);
+            }
+        }
 	}
 	return commands;
 }
@@ -1891,7 +1954,11 @@ bool CanvasRenderingContext2D::presentBatch()
 	if (state_->presentCommandCount_ == 0)
 		return false;
 	gTotalPresentBatchOk++;
+#if defined(ESP_PLATFORM)
+	auto commands = displayPresentCommands(gea_display_vertical_runs && gea_display_vertical_runs());
+#else
 	auto commands = displayPresentCommands();
+#endif
 	return gea::platform::display::Display::present(commands.data(), static_cast<int>(commands.size()));
 }
 
@@ -1969,8 +2036,9 @@ void CanvasRenderingContext2D::setFont(const std::string &font)
 	// skip the CSS parse + FontRegistry family/atlas lookups entirely.
 	if (font == state_->lastFontStr_) return;
 	state_->lastFontStr_ = font;
-	state_->fontScale_ = fontScaleFromCss(font);
-	const int px = fontPxFromCss(font);
+	const int simple = leadingFontPixels(font.c_str());
+	state_->fontScale_ = simple ? simple / 16.0f : fontScaleFromCss(font);
+	const int px = simple ? simple : fontPxFromCss(font);
 	if (px > 0) state_->fontSizePx_ = px;
 	const std::string family = fontFamilyFromCss(font);
 	state_->fontFamilyId_ = family.empty() ? -1 : gea::framework::graphics::FontRegistry::familyId(family.c_str());
@@ -2572,7 +2640,7 @@ void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy)
 	const std::int64_t started = nowUs();
 	gCanvasPerfStats.drawImageCalls++;
 	if (recordingPresentBatch()) {
-		appendPresentDrawImage(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy);
+		appendPresentDrawImage(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, imageId);
 		gCanvasPerfStats.drawImageUs += nowUs() - started;
 		return;
 	}
@@ -2642,7 +2710,7 @@ void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy)
 	state_->globalAlpha_ = previousAlpha;
 }
 
-void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy, int dw, int dh)
+void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy, int dw, int dh, bool bilinearBlocks)
 {
 	// drawImageData: putImage scaled. The image is opaque; a globalAlpha below 1
 	// shows it at that alpha over a backdrop of the fillStyle colour, mixed in
@@ -2651,11 +2719,13 @@ void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy, int dw, int
 	state_->imageTint_ = static_cast<std::uint8_t>(255 - previousAlpha);
 	state_->imageTintColor_ = state_->fillStyle_;
 	state_->pixelDouble_ = previousAlpha == 255;
+	state_->bilinearBlocks_ = bilinearBlocks && previousAlpha == 255;
 	state_->globalAlpha_ = 255;
 	drawImage(imageId, dx, dy, dw, dh);
 	state_->globalAlpha_ = previousAlpha;
 	state_->imageTint_ = 0;
 	state_->pixelDouble_ = false;
+	state_->bilinearBlocks_ = false;
 }
 void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy, int dw, int dh)
 {
@@ -2677,7 +2747,7 @@ void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy, int dw, in
 	if (!surface) return;
 	applyDrawState(*surface);
 	surface->setImageTint(state_->imageTintColor_, state_->imageTint_);
-	surface->drawImage(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, dw, dh, state_->pixelDouble_);
+	surface->drawImage(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, dw, dh, state_->pixelDouble_, state_->bilinearBlocks_);
 	surface->setImageTint(0, 0);
 	gCanvasPerfStats.drawImageUs += nowUs() - started;
 	markDrawDirty();

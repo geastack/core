@@ -33,5 +33,28 @@ int main()
 		return 1;
 	}
 
+	// A one-row clip cannot reuse a previous row. Compare a strip with
+	// repeated rows and a single differing pixel against that reference.
+	for (int aa : {1, 2, 4}) {
+		Canvas::setAntialiasSamples(aa);
+		pixels.fill(0x781f);
+		pixels[25 * kWidth + 32] = 0xffff;
+		auto reference = pixels;
+		Canvas single;
+		single.bindPixels(reference.data(), kWidth, kHeight);
+		single.setGlobalAlpha(45);
+		canvas.pushClip(16, 0, 27, kHeight);
+		canvas.fillRoundedRect(6, 1, 36, 48, 9, 8, 7, 6, kGreen);
+		canvas.popClip();
+		for (int row = 0; row < kHeight; ++row) {
+			single.pushClip(16, row, 27, 1);
+			single.fillRoundedRect(6, 1, 36, 48, 9, 8, 7, 6, kGreen);
+			single.popClip();
+		}
+		if (pixels != reference) {
+			std::fprintf(stderr, "clipped alpha fill changed pixels at AA %d\n", aa);
+			return 1;
+		}
+	}
 	return 0;
 }

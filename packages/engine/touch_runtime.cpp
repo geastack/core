@@ -186,8 +186,7 @@ public:
 			startY_ = lastY_ = ty;
 			dragged_ = false;
 			activeDefaultPrevented_ = false;
-			gea::embedded::ui::Tree::instance().pointerDown(tx, ty);
-			const int targetId = gea::embedded::ui::Tree::instance().hitTestNode(tx, ty);
+			const int targetId = gea::embedded::ui::Tree::instance().pointerDown(tx, ty);
 			if (targetId >= 0) {
 				activeTargetId_ = targetId;primaryOwner_=gea::embedded::ui::NodeHandle(targetId);
 				wasActive_=true;primaryBegan=true;primaryEnding_=false;dispatchTicket=++primaryTicket_;

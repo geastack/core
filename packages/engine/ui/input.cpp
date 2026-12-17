@@ -107,7 +107,7 @@ public:
 		return hitTestNodeId(inputRoot(tree), x, y);
 	}
 
-	void pointerDown(int x, int y)
+	int pointerDown(int x, int y)
 	{
 		Tree &tree = Tree::instance();
 		clearActiveTouch();
@@ -120,7 +120,10 @@ public:
 		carryOverAxis_ = momentumAxis_;
 		cancelMomentum();
 		pointerDownMs_ = gea::framework::services::FrameScheduler::nowMs();
-		activeScrollNode_ = tree.nodeCount() == 0 ? -1 : findScrollNodeId(inputRoot(tree), x, y);
+		HitTargets targets;
+		if (tree.nodeCount() != 0)
+			pickTargets(targets, inputRoot(tree), x, y, true, true);
+		activeScrollNode_ = targets.scroll;
 		activeScrollOwner_=NodeHandle(activeScrollNode_);
 		snapAccumDy_ = 0;
 		downX_ = x;
@@ -135,14 +138,8 @@ public:
 			             gea::framework::services::FrameScheduler::nowMs(), x, y, activeScrollNode_,
 			             carryOverVelocity_);
 
-		if (tree.nodeCount() == 0) {
-			return;
-		}
-
-		const int nodeId = hitTestNodeId(inputRoot(tree), x, y);
-		if (nodeId < 0) {
-			return;
-		}
+		const int nodeId = targets.hit;
+		if (nodeId < 0) return -1;
 		// A `touch-action="none"` element (e.g. a horizontal drag slider) owns the
 		// gesture: don't let an ancestor scroll container steal it.
 		if (activeScrollNode_ >= 0 && nodeChainDisablesScroll(nodeId)) {
@@ -163,14 +160,19 @@ public:
 
 		const int activeNodeId = findActiveTouchNodeId(nodeId);
 		if (activeNodeId < 0) {
-			return;
+			return nodeId;
 		}
 
 		Node &node = tree.nodes()[activeNodeId];
+		// Avoid invalidating an entire button on both press and release
+		// when changing the background color cannot change a pixel.
+		const auto &style = node.computedStyle();
+		const auto active = style.has_active_bg ? style.active_bg_color : lightenNativeColor(style.bg_color);
+		if (style.has_bg && (!style.bg_alpha || active == style.bg_color)) return nodeId;
 		activeTouchNode_ = activeNodeId;activeTouchOwner_=NodeHandle(activeNodeId);
 		savedBackgroundColor_ = node.computedStyle().bg_color;
 		savedHasBackground_ = node.computedStyle().has_bg;
-		node.mutableStyle().bg_color = node.mutableStyle().has_active_bg ? node.mutableStyle().active_bg_color : lightenNativeColor(node.mutableStyle().bg_color);
+		node.mutableStyle().bg_color = active;
 		node.mutableStyle().has_bg = 1;
 		activeBackgroundColor_ = node.computedStyle().bg_color;
 		activeHasBackground_ = node.computedStyle().has_bg;
@@ -183,6 +185,7 @@ public:
 		// pre-press color in the display list. Mark commands dirty so the
 		// new pressed color actually renders.
 		tree.markNodeDisplayCommandsDirty(activeNodeId);
+		return nodeId;
 	}
 
 	int pointerMove(int x, int y)
@@ -716,87 +719,78 @@ private:
 		return true;
 	}
 
-	int hitTestNodeId(int id, int x, int y, bool clipped = false, bool groupRoot = true, bool includePositioned = true)
+	struct HitTargets {
+		int hit = -1;
+		int scroll = -1;
+	};
+
+	int hitTestNodeId(int id, int x, int y)
 	{
-		Node &node = Tree::instance().nodes()[id];
-		if (isStructuralNodeType(node.type) || node.computedStyle().display == 1 || isCollapsedFlexSubtree(node)) return -1;
-		// CSS `pointer-events: none` — this node and its subtree are never the
-		// target of a pointer event, so the hit-test falls through to whatever is
-		// painted behind it. Without this, a decorative overlay image positioned
-		// over interactive controls (e.g. the weather hero art over the city rail)
-		// swallows their clicks. Matches the browser/DOM build, which honors it.
-		if (node.computedStyle().pointer_events == 1) return -1;
-
-		const bool inside = pointInsideNodeHitArea(node, x, y);
-		if (LayoutEngine::isViewportFixed(node)) clipped = false;
-		int clipX, clipY, clipW, clipH;
-		overflowClipBounds(node, clipX, clipY, clipW, clipH);
-		const bool outsideClip = x < clipX || y < clipY || x >= clipX + clipW || y >= clipY + clipH;
-		const bool childClipped = clipped || (outsideClip && node.computedStyle().overflow != 0);
-		if (childClipped && (!inside || clipped) && !LayoutEngine::containsViewportFixed(id)) return -1;
-
-		const auto children = PaintOrder::collectChildren(id, groupRoot, includePositioned);
-		for (auto child = children.rbegin(); child != children.rend(); ++child) {
-			bool inheritedClip = childClipped, ignored = false;
-			const Node *nodes = Tree::instance().nodes();
-			for (int p = nodes[*child].parent; p >= 0 && p != id; p = nodes[p].parent) {
-				const auto &ancestor = nodes[p];
-				if (ancestor.computedStyle().pointer_events == 1) ignored = true;
-				int ax, ay, aw, ah;
-				overflowClipBounds(ancestor, ax, ay, aw, ah);
-				if (ancestor.computedStyle().overflow && (x < ax || y < ay || x >= ax + aw || y >= ay + ah)) inheritedClip = true;
-			}
-			if (ignored) continue;
-			const int result = hitTestNodeId(*child, x, y, inheritedClip, PaintOrder::isGroup(*child), PaintOrder::isContext(*child));
-			if (result >= 0) return result;
-		}
-
-#if GEA_UI_SVG
-		// Inside an <svg>, the target is the topmost shape under the point, by
-		// its painted geometry; the svg itself when none is.
-		if (inside && !clipped && svg::isRoot(node)) {
-			const int shape = svg::hitTest(id, x, y);
-			if (shape >= 0) return shape;
-		}
-#endif
-		if (!inside || clipped || node.computedStyle().visibility != 0) return -1;
-		return id;
+		HitTargets targets;
+		pickTargets(targets, id, x, y, true, false);
+		return targets.hit;
 	}
 
-	int findScrollNodeId(int id, int x, int y, bool clipped = false, bool groupRoot = true, bool includePositioned = true)
+	// Hit and scroll routing use the same back-to-front stacking order and
+	// clipping. Resolve them in a single walk. They remain independent:
+	// pointer-events:none passes hits through, and a scroller behind the
+	// first hit may still be the scroll target.
+	void pickTargets(HitTargets &out, int id, int x, int y, bool hit, bool scroll,
+	                 bool clipped = false, bool groupRoot = true, bool includePositioned = true)
 	{
-		Node &node = Tree::instance().nodes()[id];
-		if (isStructuralNodeType(node.type) || node.computedStyle().display == 1 || isCollapsedFlexSubtree(node)) return -1;
+		const auto *nodes = Tree::instance().nodes();
+		const Node &node = nodes[id];
+		if (isStructuralNodeType(node.type) || node.computedStyle().display == 1 || isCollapsedFlexSubtree(node)) return;
+		hit = hit && node.computedStyle().pointer_events != 1;
+		if (!hit && !scroll) return;
 
-		const bool inside = pointInsideNodeHitArea(node, x, y);
 		if (LayoutEngine::isViewportFixed(node)) clipped = false;
-		int clipX, clipY, clipW, clipH;
-		overflowClipBounds(node, clipX, clipY, clipW, clipH);
-		const bool outsideClip = x < clipX || y < clipY || x >= clipX + clipW || y >= clipY + clipH;
-		const bool childClipped = clipped || (outsideClip && node.computedStyle().overflow != 0);
-		if (childClipped && (!inside || clipped) && !LayoutEngine::containsViewportFixed(id)) return -1;
+		bool childClipped = clipped;
+		if (!childClipped && node.computedStyle().overflow) {
+			int ax, ay, aw, ah;
+			overflowClipBounds(node, ax, ay, aw, ah);
+			childClipped = x < ax || y < ay || x >= ax + aw || y >= ay + ah;
+		}
+		const bool inside = !clipped && pointInsideNodeHitArea(node, x, y);
+		if (childClipped && !inside && !LayoutEngine::containsViewportFixed(id)) return;
 
-		const auto children = PaintOrder::collectChildren(id, groupRoot, includePositioned);
-		for (auto child = children.rbegin(); child != children.rend(); ++child) {
-			bool inheritedClip = childClipped, ignored = false;
-			const Node *nodes = Tree::instance().nodes();
-			for (int p = nodes[*child].parent; p >= 0 && p != id; p = nodes[p].parent) {
-				const auto &ancestor = nodes[p];
-
-				int ax, ay, aw, ah;
-				overflowClipBounds(ancestor, ax, ay, aw, ah);
-				if (ancestor.computedStyle().overflow && (x < ax || y < ay || x >= ax + aw || y >= ay + ah)) inheritedClip = true;
+		if (node.first_child >= 0 && groupRoot) {
+			const auto children = PaintOrder::collectChildren(id, groupRoot, includePositioned);
+			for (auto child = children.rbegin(); child != children.rend(); ++child) {
+				bool inheritedClip = childClipped, childHit = hit;
+				for (int p = nodes[*child].parent; p >= 0 && p != id; p = nodes[p].parent) {
+					const auto &ancestor = nodes[p];
+					if (ancestor.computedStyle().pointer_events == 1) childHit = false;
+					if (inheritedClip || !ancestor.computedStyle().overflow) continue;
+					int ax, ay, aw, ah;
+					overflowClipBounds(ancestor, ax, ay, aw, ah);
+					if (x < ax || y < ay || x >= ax + aw || y >= ay + ah) inheritedClip = true;
+				}
+				if (!childHit && !scroll) continue;
+				const bool branch = nodes[*child].first_child >= 0;
+				pickTargets(out, *child, x, y, childHit, scroll, inheritedClip,
+				            branch && PaintOrder::isGroup(*child), branch && PaintOrder::isContext(*child));
+				if (out.hit >= 0) hit = false;
+				if (out.scroll >= 0) scroll = false;
+				if (!hit && !scroll) return;
 			}
-			if (ignored) continue;
-			const int result = findScrollNodeId(*child, x, y, inheritedClip, PaintOrder::isGroup(*child), PaintOrder::isContext(*child));
-			if (result >= 0) return result;
 		}
 
-		if (!inside || clipped || node.computedStyle().visibility != 0) return -1;
-		const bool scrollableVirtualList = node.type == NodeType::VirtualList && VirtualListRenderer::scrollMaxY(id) > 0;
-		const bool scrollableView = node.type != NodeType::VirtualList && isViewLikeNodeType(node.type) &&
-		                            (nodeCanScrollX(id, node) || nodeCanScrollY(id, node));
-		return (scrollableVirtualList || scrollableView) ? id : -1;
+		if (!inside) return;
+#if GEA_UI_SVG
+		if (hit && svg::isRoot(node)) {
+			const int shape = svg::hitTest(id, x, y);
+			if (shape >= 0) out.hit = shape;
+		}
+#endif
+		if (node.computedStyle().visibility != 0) return;
+		if (hit && out.hit < 0) out.hit = id;
+		if (scroll) {
+			const bool list = node.type == NodeType::VirtualList;
+			if (list ? VirtualListRenderer::scrollMaxY(id) > 0
+			         : isViewLikeNodeType(node.type) && (nodeCanScrollX(id, node) || nodeCanScrollY(id, node)))
+				out.scroll = id;
+		}
 	}
 
 	static int scrollLeft(int nodeId)
@@ -1234,9 +1228,9 @@ void retirePointerInputForSubtrees(const InputRetirementRoots &removed,const Inp
 {InputController::instance().retireSubtrees(removed,retained);}
 void cancelPrimaryPointerInput(){InputController::instance().cancelActiveGesture();}
 
-void Tree::pointerDown(int x, int y)
+int Tree::pointerDown(int x, int y)
 {
-	InputController::instance().pointerDown(x, y);
+	return InputController::instance().pointerDown(x, y);
 }
 
 int Tree::pointerMove(int x, int y)

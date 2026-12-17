@@ -85,7 +85,9 @@ void clearInterval(double id = 0);
 void resetScheduledTimers();
 
 double requestAnimationFrame(AnimationFrameCallback callback);
+void runEventLoopTasks(void (*checkpoint)());
 void runAnimationFrameCallbacks(AnimationFrameTimestamp timestampMs);
+void runAnimationFrameCallbacks(AnimationFrameTimestamp timestampMs, void (*checkpoint)());
 const char *animationFrameCallbackStage();
 void resetAnimationFrameCallbacks();
 // Process-terminal, idempotent, called on the application thread before native

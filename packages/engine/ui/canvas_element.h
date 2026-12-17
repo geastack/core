@@ -104,6 +104,7 @@ enum class CanvasPresentCommandType : std::uint8_t {
 };
 
 struct CanvasPresentCommand {
+	std::vector<gea::platform::display::DisplayVerticalRun> extraStrokes;
 	gea::framework::graphics::ImageReference imageReference;
 	CanvasPresentCommandType type = CanvasPresentCommandType::Clear;
 	gea::framework::graphics::pixel::native_t clearColor = 0;
@@ -132,6 +133,7 @@ struct CanvasPresentCommand {
 	// DrawImageScaled: the image mixed with `color` at tint/255 (0: none).
 	std::uint8_t tint = 0;
 	bool pixelDouble = false;
+	bool bilinearBlocks = false;
 	std::string text;
 	std::vector<std::uint16_t> xs;
 	std::vector<std::uint16_t> ys;
@@ -186,6 +188,7 @@ struct CanvasContextState {
 	// imageTintColor_ (the fillStyle) at imageTint_/255 (0: none).
 	std::uint8_t imageTint_ = 0;
 	bool pixelDouble_ = false;
+	bool bilinearBlocks_ = false;
 	gea::framework::graphics::pixel::native_t imageTintColor_ = 0;
 	int batchDepth_ = 0;
 	bool fillStyleCached_ = false;
@@ -319,7 +322,7 @@ public:
 	// drawImage at full opacity whatever globalAlpha is: putImageData.
 	void putImage(int imageId, int dx, int dy);
 	// putImage scaled into (dx, dy, dw, dh): drawImageData.
-	void putImage(int imageId, int dx, int dy, int dw, int dh);
+	void putImage(int imageId, int dx, int dy, int dw, int dh, bool bilinearBlocks = false);
 	// Draws `height` rows of `width` opaque pixels, row r read from
 	// `pixels + r * stride`, at (dx, dy). The rows must stay valid until the
 	// frame is presented: they are recorded, not copied. This is a sub-rectangle
@@ -375,7 +378,7 @@ private:
 	bool recordingPresentBatch() const;
 	void prepareBitmapOnlyDraw();
 	bool retainNumericBatch();
-	std::vector<gea::platform::display::DisplayPresentCommand> displayPresentCommands() const;
+	std::vector<gea::platform::display::DisplayPresentCommand> displayPresentCommands(bool compact = false) const;
 	void appendPresentClear(gea::framework::graphics::pixel::native_t color);
 	void appendPresentFillRect(int x, int y, int w, int h, gea::framework::graphics::pixel::native_t color);
 	void appendPresentStrokeRect(int x, int y, int w, int h, gea::framework::graphics::pixel::native_t color);
@@ -426,7 +429,7 @@ private:
 	                            int srcWidth,
 	                            int srcHeight,
 	                            int x,
-	                            int y);
+	                            int y, int imageId = -1);
 	void appendPresentDrawImageScaled(int imageId, const gea::framework::graphics::pixel::native_t *pixels,
 	                                  const std::uint8_t *alphaPixels,
 	                                  int srcWidth,

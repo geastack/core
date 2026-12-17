@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "host/event_loop.h"
 #include "host/rtc.h"
 
 #include <atomic>
@@ -209,6 +210,7 @@ void enqueue_internal(PendingEvent ev) {
 #endif
   std::lock_guard<std::mutex> lock(queueMutex());
   eventQueue().push_back(std::move(ev));
+  gea::host::wakeApplication();
 }
 
 }  // namespace
@@ -253,6 +255,7 @@ __attribute__((weak)) void platform_request_description(NativeRtcPeerHandle id, 
   try { result->sdp = offer ? platform_create_offer(id) : platform_create_answer(id); }
   catch (const std::exception& error) { result->error = error.what(); }
   result->ready.store(true, std::memory_order_release);
+  gea::host::wakeApplication();
 }
 
 #endif

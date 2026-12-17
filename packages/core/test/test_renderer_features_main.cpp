@@ -197,6 +197,26 @@ int main(int argc, char **argv)
 			assert(displayPixelAt(60, 60) != pixel::nativeColor(18, 24, 30));
 			fingerprint("gradient-scratch");
 		}
+		for (int i = 0; i < 4; ++i) {
+			canvas->clear(pixel::nativeColor(18, 24 + i, 30));
+			DisplayList::instance().clear();
+			auto *command = DisplayList::instance().append(); assert(command);
+			*command = DisplayCommand{};
+			command->type = DisplayCommandType::FillRadialGradient;
+			auto &g = command->radialGradient;
+			command->bx = g.x = 7 + i; command->by = g.y = 5;
+			command->bw = g.w = 99 + i / 2; command->bh = g.h = 104;
+			g.cxPermille = g.cyPermille = 500;
+			g.rxPermille = 490; g.ryPermille = 530;
+			g.fromColor = pixel::nativeColor(180, 39 + i * 36, 76);
+			g.toColor = pixel::nativeColor(2, 4, 6);
+			g.fromAlpha = 178; g.toAlpha = 0;
+			g.fromPermille = 50; g.stopPermille = 925;
+			g.tl = g.br = 13;
+			DisplayList::instance().replay();
+			assert(displayPixelAt(60, 60) != pixel::nativeColor(18, 24 + i, 30));
+			fingerprint("radial-coverage");
+		}
 		if (argc == 2 && std::strcmp(argv[1], "--gradient-scratch") == 0) return 0;
 	}
 	// Exercise all three circle cache paths, including the rounded CSS circle
