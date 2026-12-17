@@ -49,6 +49,10 @@ const outCpp = path.resolve(readOption('--out-cpp') ?? fail('missing --out-cpp <
 // Compiled Lottie programs (gea-vite-lottie-plugin.mjs). They live outside the
 // app, so each is named `lottie/<file>`; the file name carries its hash.
 const lottieDir = readOption('--lottie-dir')
+// The Vite module graph (gea-vite-module-graph-plugin.mjs): every asset an
+// entry-reachable module imports for its URL (plain or `?url`), of any type.
+// Its `gea-asset://` URL is what the program holds at run time.
+const moduleGraphPath = readOption('--module-graph')
 const manifestPath = path.join(appDir, 'package.json')
 const manifest = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : {}
 const compileTimeOnly = compileTimeOnlyAssetPaths(manifest)
@@ -246,7 +250,31 @@ function writeFileIfChanged(filePath, contents) {
   return changed
 }
 
-const assets = [...collectAssets(appDir).map((file) => ({ file, rel: relPath(file) })), ...collectLottiePrograms(lottieDir)]
+// Imported assets the folder scan does not cover: other types, or files
+// outside the app folder. One outside the folder is named by its content.
+function collectGraphAssets(scanned) {
+  if (!moduleGraphPath || !fs.existsSync(moduleGraphPath)) return []
+  const graph = JSON.parse(fs.readFileSync(moduleGraphPath, 'utf8'))
+  const known = new Set(scanned.map((file) => path.resolve(file)))
+  const found = []
+  for (const asset of graph.assets ?? []) {
+    const file = asset.source ? path.resolve(asset.source) : ''
+    if (!file || known.has(file) || !fs.existsSync(file) || !fs.statSync(file).isFile()) continue
+    known.add(file)
+    const rel = relPath(file)
+    const inside = !rel.startsWith('..') && !path.isAbsolute(rel)
+    if (inside && (compileTimeOnly.has(rel) || [...compileTimeOnlyDirs].some((dir) => rel.startsWith(dir + '/')))) continue
+    found.push({ file, rel: inside ? rel : `sha256/${describeStaticAsset(file).sha256}/${path.basename(file)}` })
+  }
+  return found.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))
+}
+
+const scannedAssets = collectAssets(appDir)
+const assets = [
+  ...scannedAssets.map((file) => ({ file, rel: relPath(file) })),
+  ...collectGraphAssets(scannedAssets),
+  ...collectLottiePrograms(lottieDir)
+]
 const bundleEntries = new Map()
 for (const { file, rel } of assets) {
   const symbol = assetSymbol(rel)
