@@ -1,6 +1,6 @@
 {
   "name": "@geastack/sensors",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Polling adapters for Geastack motion and magnetic sensors and an I2C driver for the BME280.",
   "repository": {
     "type": "git",
