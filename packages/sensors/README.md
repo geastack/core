@@ -4,7 +4,7 @@ This package, including the board adapters and BME280 driver, is licensed under
 [GPL-3.0-only](LICENSE). The generic polling base, options and reading types
 are available separately from Apache-2.0 Core.
 
-Use with a Geastack Core build that exports I2C and PollingSensor. Existing apps can keep importing
+Requires `@geastack/core` 0.1.98 or later in the 0.1 series for I2C and PollingSensor. Existing apps can keep importing
 the singleton controllers from Core. Import the classes here for managed polling.
 Avoid closing a Core controller directly while an adapter owns it.
 
