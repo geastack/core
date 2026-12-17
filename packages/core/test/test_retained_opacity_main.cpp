@@ -557,13 +557,67 @@ static void testVariableTransformAndAlpha() {
     const auto local = pixels();
     assert(local[16 * 80 + 10] == 0);
     assert((local[16 * 80 + 40] != 0) == (std::string_view(shade) != "0"));
+    // A hidden transformed tile keeps its patchable fill but must reveal the background.
+    assert(DisplayList::instance().nodeCommandCount(tile.id()) == 1);
+    Tree::instance().markDisplayListDirty();
+    document.refresh(root, 80, 80);
+    assert(local == pixels());
+  }
+  // Compare fractional CSS scales on both sides of the permille rounding
+  // boundary. A moving translucent rectangle must clear its previous edges.
+  for (const auto &[pose, scale] : {
+           std::pair{"translateX(19px) scale(0.6666666666666666)", 667},
+           std::pair{"translateX(22px) scale(0.749499999999)", 749},
+           std::pair{"translateX(23px) scale(0.749500000001)", 750},
+           std::pair{"translateX(14px) scale(0.8123456789)", 812}}) {
+    beginStyleMountBatch();
+    root.style().setProperty("--pose", pose);
+    root.style().setProperty("--shade", "0.5");
+    endStyleMountBatch();
+    document.refresh(root, 80, 80);
+    const auto &style = rstyle(treeState().nodes[tile.id()].computedStyle());
+    assert(style.transform_scale_x == scale && style.transform_scale_y == scale);
+    const auto local = pixels();
     Tree::instance().markDisplayListDirty();
     document.refresh(root, 80, 80);
     assert(local == pixels());
   }
 }
 
+static void testScaledGroup() {
+  resetNativeHost();
+  setNativeDisplaySize(80, 80);
+  StyleSheet::instance().clear();
+  auto &doc = Document::instance();
+  auto root = doc.createView();
+  root.style().width(80);
+  root.style().height(80);
+  root.style().backgroundColor(0x001f);
+  auto child = doc.createView();
+  child.style().width(12);
+  child.style().height(16);
+  child.style().backgroundColor(0xf800);
+  auto group = doc.createView();
+  group.style().width(48);
+  group.style().height(48);
+  group.style().backgroundColor(0x07e0);
+  group.style().setProperty("transform", "scale(0.9)");
+  group.appendChild(child);
+  root.appendChild(group);
+  doc.mount(root, 80, 80);
+  doc.refresh(root, 80, 80);
+  for (const char *scale : {"scale(0.6)", "scale(1.05)", "scale(1)"}) {
+    group.style().setProperty("transform", scale);
+    doc.refresh(root, 80, 80);
+    const auto local = pixels();
+    Tree::instance().markDisplayListDirty();
+    doc.refresh(root, 80, 80);
+    assert(local == pixels());
+  }
+}
+
 int main() {
+  testScaledGroup();
   resetNativeHost();
   setNativeDisplaySize(80, 80);
   StyleSheet::instance().clear();

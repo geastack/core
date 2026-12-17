@@ -885,7 +885,46 @@ namespace gea::embedded::ui
 			return false;
 		}
 
-		bool commandsAreSameOpaqueFillShape(DisplayCommand oldCommand, DisplayCommand newCommand)
+#if GEA_EMBEDDED_RETAINED_PAGES
+		// In a retained page stack, preparing a hidden page must update
+		// its recorded commands. Only skip the screen damage, and only
+		// when the fully transparent ancestor itself is unchanged.
+		bool underUnchangedTransparentPage(const TreeState &state, int id)
+		{
+			for (int left = state.nodeCount; id >= 0 && id < state.nodeCount && left > 0; --left)
+			{
+				const auto &parent = state.nodes[id];
+				if (!parent.render.dirty && parent.computedStyle().opacity == 0) return true;
+				id = parent.parent;
+			}
+			return false;
+		}
+
+		// A solid bar that changes width retains its left cap and the
+		// overlap between its two bodies. Keep both right caps and two
+		// guard pixels in the damage, in either direction of travel.
+		bool barDamageStart(const Node &node, const DisplayCommand &before, const DisplayCommand *after, int &left)
+		{
+			const auto &box = node.layout;
+			if (!after || before.type != DisplayCommandType::FillRoundedRect || after->type != before.type ||
+			    node.first_child >= 0 || node.render.transform_dirty || node.computedStyle().opacity != 255 ||
+			    box.width == box.previous_width || box.height != box.previous_height ||
+			    box.x != box.previous_x || box.y != box.previous_y ||
+			    gea::platform::display::Display::aa() >= 2) return false;
+			const auto &a = before.fillRoundedRect;
+			const auto &b = after->fillRoundedRect;
+			if (a.w != box.previous_width || b.w != box.width || a.color != b.color ||
+			    a.x != b.x || a.y != b.y || b.x != box.x || b.y != box.y || a.h != b.h || b.h != box.height ||
+			    a.tl != b.tl || a.tr != b.tr || a.bl != b.bl || a.br != b.br) return false;
+			const int radius = std::max({b.tl, b.tr, b.bl, b.br});
+			const int overlap = std::min(a.w, b.w);
+			if (overlap < 2 * radius + 4) return false;
+			left = b.x + overlap - radius - 2;
+			return true;
+		}
+#endif
+
+		bool commandsAreSameOpaqueFillShape(const DisplayCommand &oldCommand, const DisplayCommand &newCommand)
 		{
 			if (oldCommand.type != newCommand.type)
 				return false;
@@ -894,32 +933,26 @@ namespace gea::embedded::ui
 					oldCommand.bw != newCommand.bw ||
 					oldCommand.bh != newCommand.bh)
 				return false;
+			auto sameShape = [](auto shape, const auto &next) {
+				shape.color = next.color;
+				return std::memcmp(&shape, &next, sizeof(shape)) == 0;
+			};
 			switch (oldCommand.type)
 			{
 			case DisplayCommandType::FillRect:
-				oldCommand.fill.color = newCommand.fill.color;
-				return std::memcmp(&oldCommand.fill, &newCommand.fill, sizeof(oldCommand.fill)) == 0;
+				return sameShape(oldCommand.fill, newCommand.fill);
 			case DisplayCommandType::FillCircle:
-				oldCommand.fillCircle.color = newCommand.fillCircle.color;
-				return std::memcmp(&oldCommand.fillCircle,
-													 &newCommand.fillCircle,
-													 sizeof(oldCommand.fillCircle)) == 0;
+				return sameShape(oldCommand.fillCircle, newCommand.fillCircle);
 			case DisplayCommandType::FillRoundedRect:
 				if (gea::platform::display::Display::aa() >= 2 &&
 						(oldCommand.fillRoundedRect.tl || oldCommand.fillRoundedRect.tr ||
 						 oldCommand.fillRoundedRect.br || oldCommand.fillRoundedRect.bl))
 					return false;
-				oldCommand.fillRoundedRect.color = newCommand.fillRoundedRect.color;
-				return std::memcmp(&oldCommand.fillRoundedRect,
-													 &newCommand.fillRoundedRect,
-													 sizeof(oldCommand.fillRoundedRect)) == 0;
+				return sameShape(oldCommand.fillRoundedRect, newCommand.fillRoundedRect);
 			case DisplayCommandType::FillTransformedRoundedRect:
 				if (gea::platform::display::Display::aa() >= 2)
 					return false;
-				oldCommand.transformedRoundedRect.color = newCommand.transformedRoundedRect.color;
-				return std::memcmp(&oldCommand.transformedRoundedRect,
-													 &newCommand.transformedRoundedRect,
-													 sizeof(oldCommand.transformedRoundedRect)) == 0;
+				return sameShape(oldCommand.transformedRoundedRect, newCommand.transformedRoundedRect);
 			default:
 				return false;
 			}
@@ -2491,6 +2524,40 @@ namespace gea::embedded::ui
 			return true;
 		}
 
+		// A scaling box changes the projection of its immediate leaves.
+		// Re-record them in place when no nested clips, text runs or 3D
+		// ordering depend on the transform. Validate the whole group before
+		// marking any child, including children allocated before the parent.
+		bool rerecordScaledGroup(TreeState &state, int id)
+		{
+			const auto &n = state.nodes[id];
+			const auto &rs = rstyle(n.computedStyle());
+			if (n.type != NodeType::View || n.render.layout_dirty ||
+			    !n.render.previous_transformable_box || !ViewRenderer::isTransformableBox(n) ||
+			    rs.transform_scale_x <= 0 || rs.transform_scale_y <= 0 ||
+			    n.render.previous_transform_scale_x <= 0 || n.render.previous_transform_scale_y <= 0 ||
+			    rs.transform_rotate || n.render.previous_transform_rotate ||
+			    hasThreeDimensionalTransformState(n) || hasIndividualLinearTransform(rs) ||
+			    hadIndividualLinearTransform(n.render) || DisplayList::instance().staticBackdropActive() ||
+			    (rs.transform_scale_x == 1000 && rs.transform_scale_y == 1000 &&
+			     n.render.previous_transform_scale_x == 1000 && n.render.previous_transform_scale_y == 1000))
+				return false;
+			for (int p = n.parent; p >= 0; p = state.nodes[p].parent)
+				if (hasTransformState(state.nodes[p]) || state.nodes[p].render.transform_dirty) return false;
+			for (int c = n.first_child; c >= 0; c = state.nodes[c].next_sibling) {
+				const auto &child = state.nodes[c];
+				if (child.first_child >= 0 || child.type == NodeType::Text ||
+				    child.render.layout_dirty || hasTransformState(child) ||
+				    DisplayList::instance().nodeCommandCount(c) != 1) return false;
+			}
+			if (!canTranslatePaintGroup(state, id, id)) return false;
+			for (int c = n.first_child; c >= 0; c = state.nodes[c].next_sibling) {
+				state.nodes[c].render.dirty = 1;
+				state.nodeCommandDirty[c] = 1;
+			}
+			return true;
+		}
+
 		bool translatePaintGroup(TreeState &state, int id)
 		{
 			const auto &n = state.nodes[id];
@@ -3018,6 +3085,8 @@ namespace gea::embedded::ui
 		SlidingFill slide;
 		int translatedGroup = -1;
 		[[maybe_unused]] bool slideDamage = false;
+		// Stored in nodeCommandDirtyBoundsValid until the frame snapshot.
+		constexpr uint8_t recordedBounds = 1, exactLeafBounds = 2, resizedBar = 3;
 		bool displayListFullRecord = false;
 		if (keep_display_list)
 		{
@@ -3061,7 +3130,7 @@ namespace gea::embedded::ui
 				if (state.nodeCommandDirty[i] && n->render.transform_dirty && n->first_child >= 0 &&
 				    !descendantsPaintNothing(state, i)) {
 					if (translatePaintGroup(state, i)) translatedGroup = i;
-					else rebuild_for_transform = 1;
+					else if (!rerecordScaledGroup(state, i)) rebuild_for_transform = 1;
 				}
 				// Shift this node's commands still owe AFTER its ancestors translate theirs.
 				// Every dirty ancestor with children translates its WHOLE subtree by its own
@@ -3132,7 +3201,7 @@ namespace gea::embedded::ui
 				const bool hadOldCommandBounds =
 						state.nodeCommandDirty[i] &&
 						DisplayList::instance().nodeCommandBounds(i, &oldCmdX0, &oldCmdY0, &oldCmdX1, &oldCmdY1);
-				DisplayCommand oldSingleCommand{};
+				DisplayCommand oldSingleCommand;
 				bool hadOldSingleCommand = false;
 				if (state.nodeCommandDirty[i] && DisplayList::instance().nodeCommandCount(i) == 1)
 				{
@@ -3166,14 +3235,15 @@ namespace gea::embedded::ui
 						    now->fill.color == oldSingleCommand.fill.color)
 							slide = {i, dx};
 					}
-					// A translated container has already shifted its retained
-					// bounds. Its old subtree still needs background repair.
+					// A translated container still needs its previous bounds repaired.
+					// Matching fill commands alone do not prove opaque coverage:
+					// the opacity scope sits outside the node's command range.
 					if (hadOldSingleCommand && !(n->render.transform_dirty && n->first_child >= 0) &&
 					    DisplayList::instance().nodeCommandCount(i) == 1)
 					{
 						if (const DisplayCommand *newCommand = DisplayList::instance().nodeCommandAt(i, 0))
 							state.nodeCommandDirtyCanOverpaint[i] =
-									commandsAreSameOpaqueFillShape(oldSingleCommand, *newCommand) ? 1 : 0;
+									n->computedStyle().opacity == 255 && commandsAreSameOpaqueFillShape(oldSingleCommand, *newCommand) ? 1 : 0;
 					}
 					int newCmdX0 = 0;
 					int newCmdY0 = 0;
@@ -3198,7 +3268,25 @@ namespace gea::embedded::ui
 							if (newCmdY1 > by1)
 								by1 = newCmdY1;
 						}
-						state.nodeCommandDirtyBoundsValid[i] = 1;
+						// Axis-aligned leaf commands already carry the projected ink
+						// bounds. Reuse the old/new union, independently of whether
+						// this leaf can cover earlier paint (a veil may be translucent).
+						auto rectangular = [](DisplayCommandType type) {
+							return type == DisplayCommandType::FillRect || type == DisplayCommandType::BlitImage ||
+							       type == DisplayCommandType::BlitImageScaled;
+						};
+						const bool exact = n->render.transform_dirty && n->first_child < 0 && hadOldSingleCommand &&
+						    hadOldCommandBounds && hasNewCommandBounds && rectangular(oldSingleCommand.type) &&
+						    !n->render.previous_filter_blur_radius && !rstyle(n->computedStyle()).filter_blur_radius &&
+						    DisplayList::instance().nodeCommandCount(i) == 1 &&
+						    rectangular(DisplayList::instance().nodeCommandAt(i, 0)->type);
+						state.nodeCommandDirtyBoundsValid[i] = exact ? exactLeafBounds : recordedBounds;
+#if GEA_EMBEDDED_RETAINED_PAGES
+						if (hadOldSingleCommand && hadOldCommandBounds && hasNewCommandBounds &&
+						    DisplayList::instance().nodeCommandCount(i) == 1 &&
+						    barDamageStart(*n, oldSingleCommand, DisplayList::instance().nodeCommandAt(i, 0), bx0))
+							state.nodeCommandDirtyBoundsValid[i] = resizedBar;
+#endif
 						state.nodeCommandDirtyX0[i] = static_cast<int16_t>(bx0);
 						state.nodeCommandDirtyY0[i] = static_cast<int16_t>(by0);
 						state.nodeCommandDirtyX1[i] = static_cast<int16_t>(bx1);
@@ -3352,6 +3440,9 @@ namespace gea::embedded::ui
 				continue;
 			Node *n = &state.nodes[i];
 
+#if GEA_EMBEDDED_RETAINED_PAGES
+			if (underUnchangedTransparentPage(state, n->parent)) continue;
+#endif
 			int dr_x0 = width, dr_y0 = height, dr_x1 = -1, dr_y1 = -1;
 
 			int canvas_x0 = 0, canvas_y0 = 0, canvas_x1 = -1, canvas_y1 = -1;
@@ -3624,6 +3715,8 @@ namespace gea::embedded::ui
 																		cx1 > px1 ? cx1 : px1,
 																		cy1 > py1 ? cy1 : py1,
 																		i};
+				if (!displayListFullRecord && !reprojected && state.nodeCommandDirtyBoundsValid[i] == resizedBar)
+					leafRect.x0 = state.nodeCommandDirtyX0[i];
 				leafRect = dirtyRectWithRetainedMoveGuard(leafRect);
 				leafRect = dirtyRectWithRasterGuard(*n, leafRect);
 				addDirtyRegion(rects, &rect_count, leafRect, width, height);
@@ -3638,7 +3731,8 @@ namespace gea::embedded::ui
 			bool usedReprojectRect = false;
 			const bool canUseCommandDirtyBounds =
 					state.nodeCommandDirtyBoundsValid[i] &&
-					(!n->render.transform_dirty || state.nodeCommandDirtyCanOverpaint[i]);
+					(!n->render.transform_dirty || state.nodeCommandDirtyCanOverpaint[i] ||
+					 state.nodeCommandDirtyBoundsValid[i] == exactLeafBounds);
 			if (state.nodeCommandDirtyBoundsValid[i] &&
 					canUseCommandDirtyBounds &&
 					!canvas_dirty &&
@@ -3927,6 +4021,18 @@ namespace gea::embedded::ui
 			}
 		}
 #endif
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+		// Once a structural repaint covers the entire surface there is no
+		// retained geometry to trust. Use the fresh draw order for both bands.
+		if (!direct_replay && displayListFullRecord && display_list_was_structural &&
+		    !framebuffer_was_dirty && !banded && rect_count == 1 &&
+		    rects[0].x0 == 0 && rects[0].y0 == 0 && rects[0].x1 == width - 1 && rects[0].y1 == height - 1 &&
+		    !DisplayList::instance().staticBackdropActive() &&
+		    DisplayList::instance().canReplayDirectDirtyRegions(width, height)) {
+			direct_replay = 1;
+			rects[0].origin = -1;
+		}
+#endif
 		const bool hasFlushOnlyRecolorRegions = preserveFlushOnlyRecolorRegions && flush_rect_count > 0;
 		// Direct replay draws node command ranges, and a scroll container's
 		// scrollbar thumb lies outside them. The direct-replay entry points paint
@@ -4198,6 +4304,14 @@ namespace gea::embedded::ui
 			// over (on a busy screen that copy was the whole repaint area again).
 			gea::platform::display::DisplayFlushRect repaints[DirtyRegions::kMaxRects];
 			int repaintCount = 0;
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+			// A parked edge first enters as three vertically disjoint
+			// windows. Start the leading cap before lateral updates so
+			// the scan can advance while their commands are replayed.
+			if (slideDamage && slide.delta < 0 && rect_count > 3 && !flushOncePerFrame &&
+			    rects[rect_count - 3].y0 == 0 && rects[rect_count - 3].x1 == width - 1)
+				std::swap(rects[0], rects[rect_count - 3]);
+#endif
 			if (flushOncePerFrame && rect_count > 0)
 			{
 				for (int i = 0; i < rect_count && repaintCount < DirtyRegions::kMaxRects; i++)

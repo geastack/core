@@ -274,5 +274,29 @@ int main()
 	if (!expectEqual(box.computedStyle().opacity, 102, "release interpolates opacity")) return 1;
 	Tree::instance().removeNode(tile);
 
+	// Inline palette changes obey CSS timing and preserve panel byte order.
+	transitions.registerRule("swatch", "transition", "background-color 400ms linear, border-color 400ms linear");
+	const int swatch = Tree::instance().createView();
+	NodeHandle color(swatch);
+	color.classList().set("swatch");
+	color.style().setProperty("background-color", "#f80000");
+	color.style().setProperty("border-color", "#00fc00");
+	auto &sample = Tree::instance().node(swatch);
+	sample.layout.width = sample.layout.previous_width = 32;
+	sample.layout.height = sample.layout.previous_height = 32;
+	transitions.startCssAnimations(4000);
+	color.style().setProperty("background-color", "#0000f8");
+	color.style().setProperty("border-color", "#f80000");
+	using gea::framework::graphics::pixel::fromRgb565;
+	if (!expectEqual(sample.computedStyle().bg_color, fromRgb565(0xf800), "color starts at previous value")) return 1;
+	transitions.startCssAnimations(4200); gea::css::AnimationEngine::instance().tick(4200);
+	if (!expectEqual(sample.computedStyle().bg_color, fromRgb565(0x8010), "background interpolates channels")) return 1;
+	if (!expectEqual(sample.computedStyle().border_color, fromRgb565(0x8400), "border interpolates channels")) return 1;
+	color.style().setProperty("background-color", "#00fc00");
+	if (!expectEqual(sample.computedStyle().bg_color, fromRgb565(0x8010), "retarget uses displayed color")) return 1;
+	transitions.startCssAnimations(4600); gea::css::AnimationEngine::instance().tick(4600);
+	if (!expectEqual(sample.computedStyle().bg_color, fromRgb565(0x07e0), "background finishes at new target")) return 1;
+	Tree::instance().removeNode(swatch);
+
 	return 0;
 }

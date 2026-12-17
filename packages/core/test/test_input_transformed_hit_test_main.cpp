@@ -112,6 +112,8 @@ int main() {
     return 1;
   }
 
+  assert(tree.pointerDown(45, 45) == buttonId);
+  tree.pointerUp();
   if (tree.hitTestNode(95, 95) == buttonId) {
     std::fprintf(
         stderr, "[test_input_transformed_hit_test] expected untransformed "
@@ -196,5 +198,26 @@ int main() {
     return 1;
   }
 
+  assert(tree.pointerDown(20, 20) == laterButtonId);
+  tree.pointerUp();
+
+#if GEA_CSS_SCROLLING
+  // The press belongs to the button. Scroll ownership must still be found
+  // afterwards, and a transparent-to-input ancestor only suppresses hits.
+  NodeHandle(laterRootId).style().setProperty("overflow-y", "scroll");
+  tree.node(laterRootId).layout.width = 120;
+  tree.node(laterRootId).layout.height = 120;
+  tree.node(laterRootId).layout.scroll_content_height = 260;
+  assert(tree.pointerDown(20, 40) == laterButtonId);
+  tree.pointerMove(20, 15);
+  assert(tree.scrollTop(laterRootId) > 0);
+  tree.pointerUp();
+  NodeHandle(laterRootId).style().setProperty("pointer-events", "none");
+  const int before = tree.scrollTop(laterRootId);
+  assert(tree.pointerDown(20, 40) == -1);
+  tree.pointerMove(20, 15);
+  assert(tree.scrollTop(laterRootId) > before);
+  tree.pointerUp();
+#endif
   return 0;
 }

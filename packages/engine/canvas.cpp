@@ -1660,6 +1660,15 @@ void Canvas::fillSpanGlobalAlpha(int phys, int x0, int count, pixel::native_t co
 #endif
 }
 
+#if GEA_RP2350_STREAM_FRAMEBUFFER
+// A single-owner display may have prepared a cleared buffer during the
+// last idle frames. A missed swap always falls through to the normal fill.
+extern "C" bool gea_display_swap_cleared(Canvas *owner, pixel::native_t **pixels);
+// Only the primary, single-owner framebuffer can enter this state. On
+// rebind or the first draw mark, stop eliding redundant black backgrounds.
+static const Canvas *gPristineDisplay = nullptr;
+#endif
+
 void Canvas::bindPixels(pixel::native_t *pixels, int width, int height)
 {
 	bindPixels(pixels, width, height, width);
@@ -1667,6 +1676,9 @@ void Canvas::bindPixels(pixel::native_t *pixels, int width, int height)
 
 void Canvas::bindPixels(pixel::native_t *pixels, int width, int height, int stridePixels)
 {
+#if GEA_RP2350_STREAM_FRAMEBUFFER
+	if (gPristineDisplay == this) gPristineDisplay = nullptr;
+#endif
 	width_ = width;
 	height_ = height;
 	stride_ = stridePixels > 0 ? stridePixels : width;
@@ -1797,6 +1809,9 @@ void Canvas::addDirtyRect(int x0, int y0, int x1, int y1)
 
 void Canvas::markDirty(int x0, int y0, int x1, int y1)
 {
+#if GEA_RP2350_STREAM_FRAMEBUFFER
+	if (gPristineDisplay == this) gPristineDisplay = nullptr;
+#endif
 	if (width_ <= 0 || height_ <= 0) return;
 	if (x0 < 0) x0 = 0;
 	if (y0 < 0) y0 = 0;
@@ -2053,6 +2068,16 @@ void Canvas::fillRect(int x, int y, int w, int h, pixel::native_t color)
 #if !GEA_PIXEL_STORAGE_PACKED
 		// Entire physical rows are one contiguous span. In particular, an owned
 		// canvas background needs one PIE pattern setup rather than one per row.
+#if GEA_RP2350_STREAM_FRAMEBUFFER
+		if (!c && gPristineDisplay == this) return;
+		if (!c && !x0 && !y0 && x1 == width_ - 1 && y1 == height_ - 1 &&
+		    width_ == GEA_EMBEDDED_DISPLAY_WIDTH && height_ == GEA_EMBEDDED_DISPLAY_HEIGHT &&
+		    stride_ == width_ && regionH_ <= 0 && !flipRows_ && gea_display_swap_cleared(this, &pixels_)) {
+			markDirty(x0, y0, x1, y1);
+			gPristineDisplay = this;
+			return;
+		}
+#endif
 		const std::size_t fillPixels = static_cast<std::size_t>(count) * (y1 - y0 + 1);
 		if (x0 == 0 && count == stride_ && regionH_ <= 0 &&
 		    fillPixels >= static_cast<std::size_t>(width_) * height_ / 4 &&

@@ -170,11 +170,16 @@ std::string windowTypeKey(const char *type) {
 }
 std::vector<gea::framework::events::EventTarget> captureEventPath(Tree &tree, int target) {
  std::vector<gea::framework::events::EventTarget> path;
- for (int node = target, left = tree.nodeCount(); left > 0 && node >= 0 && node < tree.nodeCount(); --left) {
+ const auto count = tree.nodeCount();
+ if (target < 0 || target >= count) return path;
+ // One allocation for a typical capture path. Deeper trees can grow.
+ path.reserve(std::min(count, 12));
+ const auto *nodes = tree.nodes();
+ for (int node = target, left = count; left > 0 && node >= 0 && node < count; --left) {
   gea::framework::events::EventTarget owner(node);
   if (!owner.valid()) break;
   path.push_back(owner);
-  node = tree.node(node).parent;
+  node = nodes[node].parent;
  }
  return path;
 }
@@ -216,7 +221,7 @@ void resetWindowEventListeners() {
  g_resettingWindowListeners = false;
 }
 bool dispatchWindowEvent(gea::framework::events::PointerEvent &event, bool capture) {
- if (g_nativeEventRealmRetired || staleListenerRealm()) return false;
+ if (g_windowListeners.empty() || g_nativeEventRealmRetired || staleListenerRealm()) return false;
  const auto maximum = g_nextWindowListenerId - 1;
  const auto dispatchRealm = g_rootEventRealm;
  std::uint64_t cursor = 0;
@@ -292,7 +297,7 @@ void resetDocumentEventListeners() {
  g_resettingDocumentListeners = false;
 }
 bool dispatchDocumentEvent(gea::framework::events::PointerEvent &event, bool capture) {
- if (g_nativeEventRealmRetired || staleListenerRealm()) return false;
+ if (g_documentListeners.empty() || g_nativeEventRealmRetired || staleListenerRealm()) return false;
  const auto maximum = g_nextDocumentListenerId - 1;
  const auto dispatchRealm = g_rootEventRealm;
  std::uint64_t cursor = 0;
@@ -818,7 +823,13 @@ void toCssPixels(gea::framework::events::PointerEvent &event)
 	event.cssPixels = true;
 	const double ratio = devicePixelRatio();
 	if (ratio == 1.0 || ratio <= 0) return;
-	const auto css = [ratio](int &value) { value = static_cast<int>(std::lround(value / ratio)); };
+	// Integer division plus the signed remainder implements lround(x/2)
+	// exactly, including negative ties and the limits of int. This avoids
+	// 24 software double divisions per event on a DPR 2 display.
+	const auto css = [ratio](int &value) {
+		if (ratio == 2.0) value = value / 2 + value % 2;
+		else value = static_cast<int>(std::lround(value / ratio));
+	};
 	css(event.clientX);
 	css(event.clientY);
 	css(event.pageX);
@@ -883,8 +894,9 @@ bool Tree::dispatchEventAlongPath(gea::framework::events::PointerEvent &event,
 		if (!owner.valid() || g_nativeEventRealmRetired || dispatchRealm != g_rootEventRealm) return;
 		const int node = owner.id();
 		auto *record = rareDataFor(node);
+		if (!record || record->listeners.entries.empty()) return;
 		const int typeIndex = eventTypeIndex(event.typeName());
-		if (!record || !record->listeners.hasType(typeIndex)) return;
+		if (!record->listeners.hasType(typeIndex)) return;
 		event.currentTargetId = node;
 		event.currentTarget = owner;
 		event.eventPhase = phase;

@@ -5719,9 +5719,28 @@ bool parsePixelTranslation(const std::string &value, TransformComponents &out)
 	if (*p) {
 		if (std::strncmp(p, " scale(", 7)) return false;
 		p += 7;
-		const double scale = cssDecimal(p, &end);
-		if (end == p || !std::isfinite(scale) || *end != ')' || end + 1 != value.data() + value.size()) return false;
-		out.scaleX = out.scaleY = multiplyScalePermille(1000, roundToInt(scale * 1000.0));
+		// A downscale computed as width / sourceWidth often carries 16
+		// decimals. The stored unit is a thousandth. Decide directly when
+		// the first five digits exclude a half-step, leaving borderline
+		// values and all other syntax to the original floating-point path.
+		int permille = -1;
+		if (p[0] == '0' && p[1] == '.') {
+			const char *q = p + 2;
+			int prefix = 0;
+			while (*q >= '0' && *q <= '9') {
+				if (q - p < 7) prefix = prefix * 10 + (*q - '0');
+				++q;
+			}
+			if (q - p >= 7 && *q == ')' && q + 1 == value.data() + value.size() &&
+			    prefix % 100 != 49 && prefix % 100 != 50)
+				permille = (prefix + 50) / 100;
+		}
+		if (permille < 0) {
+			const double scale = cssDecimal(p, &end);
+			if (end == p || !std::isfinite(scale) || *end != ')' || end + 1 != value.data() + value.size()) return false;
+			permille = multiplyScalePermille(1000, roundToInt(scale * 1000.0));
+		}
+		out.scaleX = out.scaleY = permille;
 		out.hasScaleX = out.hasScaleY = true;
 	} else if (p != value.data() + value.size()) return false;
 	if (!std::isfinite(first) || !std::isfinite(y)) return false;
@@ -9688,6 +9707,25 @@ void Style::backgroundColor(int rgb565) const
 void Style::setProperty(const std::string &property, const std::string &value) const
 {
 	if (nodeId() < 0) return;
+#if GEA_EMBEDDED_RETAINED_PAGES
+	// Slider geometry uses integer pixel lengths. They can take the same
+	// path as a compiled px length, including clearing an earlier percent.
+	// Keep every other unit and syntax on the regular CSS parser.
+	if (value.size() >= 3 && value.size() <= 7 && value.ends_with("px") &&
+	    (property == "width" || property == "left")) {
+		const bool negative = value[0] == '-';
+		std::size_t i = negative ? 1 : 0;
+		const std::size_t digits = i;
+		int n = 0;
+		for (; i < value.size() - 2 && value[i] >= '0' && value[i] <= '9'; ++i)
+			n = n * 10 + value[i] - '0';
+		if (i == value.size() - 2 && i > digits && n < 10000 && (!negative || property == "left")) {
+			const auto declaration = property == "width" ? StyleDeclaration::Width : StyleDeclaration::Left;
+			if (StyleSheet::instance().applyPixelLengthProperty(NodeHandle(nodeId_, identity_),
+			                                                    declaration, negative ? -n : n)) return;
+		}
+	}
+#endif
 	StyleSheet::instance().applyProperty(NodeHandle(nodeId_, identity_), property, value);
 }
 
@@ -17182,7 +17220,6 @@ void recomputeNodeIncremental(int node, const CssAtomSmallList &changedAbove, bo
 #if GEA_INCREMENTAL_VERIFY
 		g_incrRecomputedNodes.insert(node);
 #endif
-		const ParentStyleSnapshot before = snapshotParentStyle(state.nodes[node].computedStyle());
 		CustomPropertySnapshot beforeCustom;
 		snapshotCustomProperties(rareDataFor(node), beforeCustom);
 		// A variable provider with no var() dependencies of its own only
@@ -17197,8 +17234,11 @@ void recomputeNodeIncremental(int node, const CssAtomSmallList &changedAbove, bo
 			clearCustomPropertyLookupCache();
 		} else
 #endif
-		recomputeNodeClassStyles(node);
-		inheritablesChanged = parentStylesDiffer(before, snapshotParentStyle(state.nodes[node].computedStyle()));
+		{
+			const ParentStyleSnapshot before = snapshotParentStyle(state.nodes[node].computedStyle());
+			recomputeNodeClassStyles(node);
+			inheritablesChanged = parentStylesDiffer(before, snapshotParentStyle(state.nodes[node].computedStyle()));
+		}
 		// Reconcile the cascaded custom-property set for descendants: a (re)defined
 		// property whose value changed is now changed for them; one whose value is
 		// unchanged shadows any same-named change from above; a removed one un-shadows.
@@ -17659,6 +17699,15 @@ CssAnimationSpec animationSpecForNodeFromActivePlan(const ActiveRulePlan &plan)
 
 double currentStyleValue(const ComputedStyle &style, Property property)
 {
+	// Computed colors are stored in native panel order. Animation tracks
+	// use logical channels, and the style setter converts back on write.
+	auto colorValue = [](style_color_t pixel) -> double {
+#if GEA_PIXEL_FORMAT_IS_8888 || GEA_PIXEL_FORMAT_IS_GRAY
+		return static_cast<int>(pixel);
+#else
+		return gea::framework::graphics::pixel::toRgb565(pixel);
+#endif
+	};
 	switch (property) {
 #if GEA_CSS_TRANSFORMS
 	case Property::TransformRotate: return static_cast<double>(rstyle(style).transform_rotate) / 10.0;
@@ -17705,8 +17754,11 @@ double currentStyleValue(const ComputedStyle &style, Property property)
 	case Property::RightPercent: return GEA_CSS_POSITION_PERCENT_1(style) == kUnset ? 0 : GEA_CSS_POSITION_PERCENT_1(style);
 	case Property::BottomPercent: return GEA_CSS_POSITION_PERCENT_2(style) == kUnset ? 0 : GEA_CSS_POSITION_PERCENT_2(style);
 	case Property::LeftPercent: return GEA_CSS_POSITION_PERCENT_3(style) == kUnset ? 0 : GEA_CSS_POSITION_PERCENT_3(style);
-	case Property::BackgroundColor: return style.bg_color;
-	case Property::Color: return style.text_color;
+	case Property::BackgroundColor: return colorValue(style.bg_color);
+#if GEA_CSS_BORDER_COLORS
+	case Property::BorderColor: return colorValue(style.border_color);
+#endif
+	case Property::Color: return colorValue(style.text_color);
 	case Property::BorderRadiusTopLeft: return style.border_radius[GEA_CSS_RADIUS_INDEX(0)];
 	case Property::BorderRadiusTopRight: return style.border_radius[GEA_CSS_RADIUS_INDEX(1)];
 	case Property::BorderRadiusBottomRight: return style.border_radius[GEA_CSS_RADIUS_INDEX(2)];
@@ -18221,17 +18273,21 @@ void clearNodeCssTransitions(int node)
 	}), entries.end());
 }
 
-void primeCssTransitionsForNode(int node, const ComputedStyle &before, const ActiveRulePlan &plan)
+// A transition class often lands on several siblings in one batch.
+// Its resolved timing list is independent of the target node. Retain one
+// parsed declaration, but sample start and target values for every node.
+struct TransitionTiming { Property property; std::uint32_t duration, delay; gea::css::Easing easing; };
+const std::vector<TransitionTiming> &transitionTimings(const std::string &declaration)
 {
-	const std::string declaration = motionDeclaration(plan, CssDeclarationId::Transition);
-	if (declaration.empty() || declaration == "none" || isDisplayNone(treeState().nodes[node].computedStyle())) {
-		clearNodeCssTransitions(node);
-		return;
-	}
-	struct Timing { Property property; std::uint32_t duration, delay; gea::css::Easing easing; };
-	std::vector<Timing> timings;
+	static std::string previous;
+	static std::vector<TransitionTiming> timings;
+	if (previous == declaration) return timings;
+	timings.clear();
 	const Property supported[] = {Property::Width, Property::Height, Property::Left, Property::Top,
 		Property::Opacity, Property::BackgroundColor, Property::Color,
+#if GEA_CSS_BORDER_COLORS
+		Property::BorderColor,
+#endif
 		Property::BorderRadiusTopLeft, Property::BorderRadiusTopRight,
 		Property::BorderRadiusBottomRight, Property::BorderRadiusBottomLeft,
 		Property::TransformRotate, Property::TransformRotateX, Property::TransformRotateY,
@@ -18258,14 +18314,27 @@ void primeCssTransitionsForNode(int node, const ComputedStyle &before, const Act
 			else if (name == "top") matches = property == Property::Top;
 			else if (name == "opacity") matches = property == Property::Opacity;
 			else if (name == "background-color") matches = property == Property::BackgroundColor;
+			else if (name == "border-color") matches = property == Property::BorderColor;
 			else if (name == "color") matches = property == Property::Color;
 			else if (name == "border-radius") matches = property >= Property::BorderRadiusTopLeft && property <= Property::BorderRadiusBottomLeft;
 			else if (name == "transform") matches = property >= Property::TransformRotate && property <= Property::TransformScaleZ;
 			if (!matches) continue;
-			timings.erase(std::remove_if(timings.begin(), timings.end(), [&](const Timing &timing) { return timing.property == property; }), timings.end());
+			timings.erase(std::remove_if(timings.begin(), timings.end(), [&](const TransitionTiming &timing) { return timing.property == property; }), timings.end());
 			timings.push_back({property, duration, delay, easing});
 		}
 	}
+	previous = declaration;
+	return timings;
+}
+
+void primeCssTransitionsForNode(int node, const ComputedStyle &before, const ActiveRulePlan &plan)
+{
+	const std::string declaration = motionDeclaration(plan, CssDeclarationId::Transition);
+	if (declaration.empty() || declaration == "none" || isDisplayNone(treeState().nodes[node].computedStyle())) {
+		clearNodeCssTransitions(node);
+		return;
+	}
+	const auto &timings = transitionTimings(declaration);
 	auto &entries = nodeCssTransitions();
 	entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const NodeCssTransition &entry) {
 		if (entry.node != node) return false;

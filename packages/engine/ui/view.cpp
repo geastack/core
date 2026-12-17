@@ -844,6 +844,7 @@ public:
 		float transX = 0.0f, transY = 0.0f, transZ = 0.0f;
 		float matrix[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
 		bool prevValid = false;
+		bool perspective = false, diagonal = false;
 		float pOx = 0.0f, pOy = 0.0f;
 		float pTransX = 0.0f, pTransY = 0.0f, pTransZ = 0.0f;
 		float previousMatrix[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
@@ -925,6 +926,15 @@ public:
 
 	static void fillLinear(float *m, int rx, int ry, int rz, int sx, int sy, int sz = 1000)
 	{
+		// A translation or scale has no off-axis terms. Avoid building
+		// the basis through three zero-angle rotations per column.
+		if (!(rx || ry || rz)) {
+			std::fill(m, m + 9, 0.0f);
+			m[0] = sx * kInv1000f;
+			m[4] = sy * kInv1000f;
+			m[8] = sz * kInv1000f;
+			return;
+		}
 		const float ax = rx * kPiF * kInv1800f, ay = ry * kPiF * kInv1800f, az = rz * kPiF * kInv1800f;
 		const float sinX = sinf(ax), cosX = cosf(ax), sinY = sinf(ay), cosY = cosf(ay), sinZ = sinf(az), cosZ = cosf(az);
 		for (int column = 0; column < 3; ++column) {
@@ -936,6 +946,7 @@ public:
 
 	static Point3 listTranslation(Point3 shift, unsigned outerAxes, int rx, int ry, int rz)
 	{
+		if (!(rx || ry || rz)) return shift;
 		Point3 inner{(outerAxes & 1) ? 0.0f : shift.x, (outerAxes & 2) ? 0.0f : shift.y, (outerAxes & 4) ? 0.0f : shift.z};
 		float rotation[9]; fillLinear(rotation, rx, ry, rz, 1000, 1000);
 		inner = applyLinear(rotation, inner);
@@ -948,6 +959,12 @@ public:
 	static void composeIndividual(float *matrix, Point3 &shift, int angle, int axisX, int axisY, int axisZ,
 	                              int sx, int sy, int sz, Point3 translation)
 	{
+		if (!angle && sx == 1000 && sy == 1000 && sz == 1000) {
+			shift.x += translation.x;
+			shift.y += translation.y;
+			shift.z += translation.z;
+			return;
+		}
 		float x = static_cast<float>(axisX), y = static_cast<float>(axisY), z = static_cast<float>(axisZ);
 		const float length = sqrtf(x*x + y*y + z*z);
 		float r[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
@@ -973,7 +990,10 @@ public:
 		e.x = node.layout.x; e.y = node.layout.y; e.w = node.layout.width; e.h = node.layout.height;
 		e.ox = e.x + resolveOriginOffset(r.transform_origin_x, e.w);
 		e.oy = e.y + resolveOriginOffset(r.transform_origin_y, e.h);
-		if (!hasTransformableBox(node)) {
+		const bool transformable = hasTransformableBox(node);
+		e.perspective = transformable && r.perspective > 0;
+		e.diagonal = true;
+		if (!transformable) {
 			std::fill(std::begin(e.matrix), std::end(e.matrix), 0.0f);
 			e.matrix[0] = e.matrix[4] = e.matrix[8] = 1.0f;
 			e.transX = e.transY = e.transZ = 0.0f;
@@ -988,6 +1008,8 @@ public:
 		composeIndividual(e.matrix, shift, r.rotate_angle, r.rotate_axis_x, r.rotate_axis_y, r.rotate_axis_z,
 		    r.scale_x, r.scale_y, r.scale_z,
 		    {r.translate_x + e.w*r.translate_x_percent*kInv1000f, r.translate_y + e.h*r.translate_y_percent*kInv1000f, static_cast<float>(r.translate_z)});
+		const auto *m = e.matrix;
+		e.diagonal = !m[1] && !m[2] && !m[3] && !m[5] && !m[6] && !m[7];
 		e.transX = shift.x; e.transY = shift.y; e.transZ = shift.z;
 		e.prevValid = false; e.nodeId = id;
 	}
@@ -1273,7 +1295,7 @@ public:
 			return;
 		}
 		auto &state = treeState();
-		const int perspectiveNode = nearestPerspectiveNode(node, usePrevious);
+		int perspectiveNode = -1;
 		const NodeTransformCache *chain[kMaxChainDepth];
 		// Both frames now gather the chain ONCE and apply pure-FPU cached coefficients
 		// to all 4 corners. The previous-frame path (dirty-bounds collection) used to
@@ -1281,7 +1303,41 @@ public:
 		// dominant cost of the css-3d-cube dirty pass (~280 applyNodeTransform calls/
 		// frame). It now matches the current frame: O(nodes) cached, O(1) per corner.
 		const int depth = usePrevious ? gatherTransformChainPrev(node, chain) : gatherTransformChain(node, chain);
+		if (usePrevious || depth < 0) perspectiveNode = nearestPerspectiveNode(node, usePrevious);
 		if (depth >= 0) {
+			// The chain already contains every ancestor in nearest-first order.
+			// Avoid looking up their styles a second time for perspective.
+			bool rectangular = !usePrevious;
+			if (!usePrevious) {
+				for (int k = 0; k < depth; ++k) {
+					if (chain[k]->perspective) {
+						perspectiveNode = chain[k]->nodeId;
+						rectangular = false;
+						break;
+					}
+					rectangular &= chain[k]->diagonal;
+				}
+			}
+			if (rectangular) {
+				for (int k = 0; k < depth; ++k) {
+					const auto &t = *chain[k];
+					for (int i : {0, 2}) {
+						points[i].x = (points[i].x - t.ox) * t.matrix[0] + (t.transX + t.ox);
+						points[i].y = (points[i].y - t.oy) * t.matrix[4] + (t.transY + t.oy);
+					}
+				}
+				xs[0] = xs[3] = (int16_t)std::lroundf(points[0].x);
+				xs[1] = xs[2] = (int16_t)std::lroundf(points[2].x);
+				ys[0] = ys[1] = (int16_t)std::lroundf(points[0].y);
+				ys[2] = ys[3] = (int16_t)std::lroundf(points[2].y);
+				if (xs8) {
+					xs8[0] = xs8[3] = fx8(points[0].x);
+					xs8[1] = xs8[2] = fx8(points[2].x);
+					ys8[0] = ys8[1] = fx8(points[0].y);
+					ys8[2] = ys8[3] = fx8(points[2].y);
+				}
+				return;
+			}
 			// Apply the gathered chain to all 4 corners with pure FPU math — the
 			// cache lookup happened once during the gather, not per corner.
 			for (int i = 0; i < 4; i++) {
@@ -2391,7 +2447,7 @@ bool ViewRenderer::backfaceSubtreeHidden(const Node &node)
 	const auto &state = treeState();
 	for (int id = ViewGeometry::nodeIndex(node); id >= 0 && id < state.nodeCount; id = state.nodes[id].parent) {
 		const auto &ancestor = state.nodes[id];
-		if (ViewGeometry::hasTransformableBox(ancestor) && ancestor.computedStyle().backface_hidden &&
+		if (ancestor.computedStyle().backface_hidden && ViewGeometry::hasTransformableBox(ancestor) &&
 		    !preserves3D(ancestor.computedStyle()) && ViewGeometry::backFacing(ancestor))
 			return true;
 	}
@@ -2578,8 +2634,6 @@ void GEA_VIEW_HOT_SRAM_SECTION("view_renderer_record_box") ViewRenderer::recordB
 				recordTransformedRoundedRectFill(*n, parentAlpha, clip);
 			} else if (ViewGeometry::hasTransformChain(*n, false)) {
 				int16_t xs[4], ys[4];
-				int bx0, by0, bx1, by1;
-				ViewRenderer::transformedBounds(*n, false, &bx0, &by0, &bx1, &by1);
 				if (hasAnyRadius(*n)) {
 					recordTransformedRoundedRectFill(*n, parentAlpha);
 				} else {
@@ -2593,10 +2647,13 @@ void GEA_VIEW_HOT_SRAM_SECTION("view_renderer_record_box") ViewRenderer::recordB
 					if (upright)
 						appendFillRectWithAlpha(xs[0], ys[0], xs[1] - xs[0], ys[2] - ys[0], n->computedStyle().bg_color,
 						                        n->computedStyle().bg_alpha, parentAlpha, xs[0], ys[0], xs[1] - xs[0], ys[2] - ys[0]);
-					else
+					else {
+						int bx0, by0, bx1, by1;
+						ViewRenderer::transformedBounds(*n, false, &bx0, &by0, &bx1, &by1);
 						appendFillQuadWithAlpha(xs, ys, n->computedStyle().bg_color, n->computedStyle().bg_alpha, parentAlpha,
 						                        bx0, by0, bx1 - bx0 + 1, by1 - by0 + 1,
 						                        x, y, w, h, true);
+					}
 				}
 			} else {
 				if (hasAnyRadius(*n)) {

@@ -88,6 +88,30 @@ static void run(int rowWidth, const int (&lefts)[4], bool expectDirect)
 	}
 }
 
+static void recordedEmptyRange()
+{
+	resetNativeHost();
+	setNativeDisplaySize(kW, kH);
+	auto &doc = Document::instance();
+	auto root = doc.createView();
+	root.style().width(kW); root.style().height(kH);
+	auto wrapper = doc.createView();
+	wrapper.style().width(30); wrapper.style().height(20);
+	auto child = doc.createView();
+	child.style().width(14); child.style().height(14);
+	child.style().backgroundColor(0x07e0);
+	wrapper.appendChild(child);
+	root.appendChild(wrapper);
+	doc.mount(root, kW, kH);
+	doc.refresh(root, kW, kH);
+	auto &list = DisplayList::instance();
+	check(list.nodeCommandCount(wrapper.id()) == 0, "wrapper has no paint of its own");
+	check(list.rerecordNodeCommands(wrapper.id()), "first empty recording retains the wrapper");
+	check(list.rerecordNodeCommands(wrapper.id()), "second empty recording is still local");
+	wrapper.style().backgroundColor(0xf800);
+	check(!list.rerecordNodeCommands(wrapper.id()), "new paint still requires insertion in draw order");
+}
+
 static void translatedGroup(bool nested = false, bool childFirst = false)
 {
 	resetNativeHost();
@@ -208,6 +232,57 @@ static void compositedImageRows()
 	check(tryStreamImageRegions(&region,1,&window,1), "image spans use the staged raster");
 	check(expected == streamed, "all DMA rows including padding match full replay");
 	check(std::equal(expected.begin(),expected.end(),canvas->pixels()), "retained image matches DMA");
+	const DisplayReplayRegion strips[] = {{0,0,81,127,-1},{104,12,191,119,-1}};
+	const gea::platform::display::DisplayFlushRect windows[] = {{0,0,81,127},{104,12,191,119}};
+	canvas->fillRectOpaque(0,0,82,128,0);
+	canvas->fillRectOpaque(104,12,88,108,0);
+	check(tryStreamImageRegions(strips,2,windows,2), "nearby scaled images stream together");
+	check(expected == streamed, "joining image windows preserves the intervening pixels");
+	check(std::equal(expected.begin(),expected.end(),canvas->pixels()), "joined image frames remain readable");
+
+	// Adjacent and overlapping opaque fills share the image transfer path.
+	// Include gaps, a clipped edge and a final span that reverses paint order.
+	for (bool reverse : {false, true}) {
+		list.clear();
+		append(DisplayCommandType::FillRect,0,0,192,128)->fill = {0,0,192,128,0x86a8};
+		append(DisplayCommandType::FillRect,-12,8,98,94)->fill = {-12,8,98,94,0x67dc};
+		append(DisplayCommandType::FillRect,78,3,58,115)->fill = {78,3,58,115,0x1245};
+		append(DisplayCommandType::FillRect,144,14,60,106)->fill = {144,14,60,106,0x2345};
+		if (reverse) append(DisplayCommandType::FillRect,30,15,104,75)->fill = {30,15,104,75,0x13ba};
+		list.replay();
+		expected.assign(canvas->pixels(), canvas->pixels()+192*128);
+		canvas->fillRectOpaque(5,3,179,117,0);
+		check(tryStreamImageRegions(&region,1,&window,1), "opaque rectangles stream directly");
+		check(expected == streamed, "staged rectangles preserve paint order and gaps");
+		check(std::equal(expected.begin(),expected.end(),canvas->pixels()), "retained rectangles match transfer");
+	}
+	// Render a layered frame into odd-height transfer bands. The opaque
+	// image hides part of the radial layer, but the translucent one does not.
+	setNativeDisplaySize(320, 128);
+	canvas = gea::platform::display::Display::canvas();
+	canvas->resetClip();
+	const DisplayReplayRegion full{0,0,319,127,-1};
+	const gea::platform::display::DisplayFlushRect screen{0,0,319,127};
+	for (int opacity : {255, 113}) {
+		list.clear();
+		append(DisplayCommandType::FillRect,0,0,320,128)->fill = {0,0,320,128,0x86a8};
+		auto *glow = append(DisplayCommandType::FillRadialGradient,80,0,160,128);
+		glow->radialGradient = {80,0,160,128,0,0,0,0,500,500,500,500,0xf5c1,0,1000,0,178,0};
+		append(DisplayCommandType::SetAlpha,0,0,320,128)->alpha.alpha = opacity;
+		append(DisplayCommandType::PushClip,109,23,70,83)->clip = {109,23,70,83,-1};
+		auto *cover = append(DisplayCommandType::BlitImageScaled,91,16,97,96);
+		cover->scaledBlit = {image.data(),nullptr,160,160,91,16,97,96,0,0,0,0};
+		append(DisplayCommandType::PopClip,0,0,320,128);
+		append(DisplayCommandType::SetAlpha,0,0,320,128)->alpha.alpha = 255;
+		list.replay();
+		expected.assign(canvas->pixels(), canvas->pixels()+320*128);
+		canvas->fillRectOpaque(0,0,320,128,0);
+		deferBand = true;
+		check(streamRetainedBands(full, &screen), "stream a layered background");
+		deferBand = false;
+		check(expected == streamed, "gradient, opacity and dither match full replay");
+		check(std::equal(expected.begin(),expected.end(),canvas->pixels()), "retained layers match transfer");
+	}
 #endif
 	list.clear();
 }
@@ -296,6 +371,7 @@ int main()
 	translatedLayerRows();
 #endif
 	compositedImageRows();
+	recordedEmptyRange();
 	translatedGroup();
 	translatedGroup(true);
 	translatedGroup(true, true);

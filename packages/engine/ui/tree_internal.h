@@ -171,7 +171,8 @@ public:
 	// Negative coordinates clear hover when the pointer leaves the surface.
 	int pointerHover(int x, int y);
 	bool isHovered(int node) const;
-	void pointerDown(int x, int y);
+	// Return the hit node for the dispatcher, before the pressed paint change.
+	int pointerDown(int x, int y);
 	int pointerMove(int x, int y);
 	int pointerUp();
 	// Programmatic vertical scroll of the first scrollable container by `dy`
