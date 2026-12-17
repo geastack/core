@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 const JS_LIKE_RE = /\.(?:mjs|cjs|js|jsx|ts|tsx)$/i
-const STATIC_ASSET_RE = /\.(?:apng|bmp|png|jpe?g|jfif|pjpeg|pjp|gif|svg|ico|webp|avif|cur|jxl|mp4|webm|ogg|mp3|wav|flac|aac|opus|mov|m4a|vtt|woff2?|eot|ttf|otf|webmanifest|pdf|txt|glb|gltf|hdr)$/i
+const STATIC_ASSET_RE = /\.(?:apng|bmp|png|jpe?g|jfif|pjpeg|pjp|gif|svg|ico|webp|avif|cur|jxl|mp4|webm|ogg|mp3|wav|flac|aac|opus|mov|m4a|vtt|woff2?|eot|ttf|otf|webmanifest|pdf|txt|glb|gltf|hdr|bin|exr|ktx2|ktx|basis|drc)$/i
 const STATIC_ASSET_MODULE_SUFFIX = '.geaassetmodule.js'
 const RAW_MODULE_SUFFIX = '.gearawmodule.js'
 const STATIC_IMPORT_RE = /\bimport\s+(?:[^'"()]*?\s+from\s*)?["']([^"']+)["']/g
@@ -81,6 +81,9 @@ export function geaThreeModuleAliases(options = {}) {
     throw new TypeError('geaThreeSrcDir must be an absolute directory resolved from the application package boundary')
   }
   aliases.push({ find: /^three$/, replacement: path.join(options.geaThreeSrcDir, 'Three.ts') })
+  aliases.push({ find: /^three\/webgpu$/, replacement: path.join(options.geaThreeSrcDir, 'Three.WebGPU.ts') })
+  aliases.push({ find: /^three\/tsl$/, replacement: path.join(options.geaThreeSrcDir, 'Three.TSL.ts') })
+  aliases.push({ find: /^three\/addons$/, replacement: path.join(options.geaThreeSrcDir, 'addons/Addons.ts') })
   aliases.push({ find: /^three\/src\/(.+)\.js$/, replacement: path.join(options.geaThreeSrcDir, '$1.ts') })
   // three's addons, under either of the two spellings upstream publishes.
   aliases.push({
@@ -132,16 +135,20 @@ export function geaModuleGraphPlugins(options = {}) {
         // exports the emitted browser URL. The native compiler consumes source
         // snapshots instead of the browser bundle, so expose the same binding
         // through a compiler-visible synthetic JS module. Raw imports export
-        // file contents instead; other query imports retain Vite semantics.
+        // file contents instead. An explicit `?url` import asks for the same URL a
+        // plain import gets, whatever the file type -- in a library build Vite
+        // would otherwise inline it as a base64 data URL the firmware cannot
+        // serve. Other query imports (`?inline`, ...) retain Vite semantics.
         const normalizedImporter = normalizeModuleId(importer)
         const raw = source.endsWith('?raw')
-        const assetSpecifier = raw ? source.slice(0, -4) : source
+        const url = source.endsWith('?url')
+        const assetSpecifier = raw || url ? source.slice(0, -4) : source
         if (
           !importer ||
           !shouldTrackModule(normalizedImporter) ||
           assetSpecifier.includes('?') ||
           assetSpecifier.includes('#') ||
-          (!raw && !STATIC_ASSET_RE.test(assetSpecifier))
+          (!raw && !url && !STATIC_ASSET_RE.test(assetSpecifier))
         ) return null
 
         let resolvedId = ''

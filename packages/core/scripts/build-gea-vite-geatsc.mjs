@@ -360,7 +360,9 @@ function linkCompatNodeModules(appDir, stagedAppDir, compatSrcDir) {
       if (!fs.existsSync(link)) {
         fs.mkdirSync(staged, { recursive: true })
         try {
-          fs.symlinkSync(source, link, 'dir')
+          // Windows grants directory symlinks only to elevated or developer-mode
+          // accounts (EPERM otherwise); a junction needs neither.
+          fs.symlinkSync(source, link, process.platform === 'win32' ? 'junction' : 'dir')
         } catch {
           // A filesystem without symlinks is not a reason to fail the build:
           // every module the graph tracked still resolves through its stated id.
@@ -4650,6 +4652,9 @@ run('node', [
   path.join(outDir, 'gea_embedded_assets_generated.cpp'),
   '--lottie-dir',
   lottieDir,
+  ...(moduleGraphOutDir && fs.existsSync(path.join(moduleGraphOutDir, 'gea-module-graph.json'))
+    ? ['--module-graph', path.join(moduleGraphOutDir, 'gea-module-graph.json')]
+    : []),
 ])
 const typeHints = collectBundledTypeHints(appDir, entry)
 const typeHintsPath = path.join(path.dirname(bundlePath), 'gea-type-hints.d.ts')
