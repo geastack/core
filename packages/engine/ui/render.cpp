@@ -180,6 +180,12 @@ extern "C" __attribute__((weak)) int gea_current_render_core() { return 0; }
 // rebuilding for a different gradient (Sonora's album glow, drawn half-wide and
 // streaked on the first frame of every background fade).
 constexpr int kRenderScratchBanks = 2;
+// Keep the per-pixel scratch placement change local to the S31 measured on Mosaico.
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+#define GEA_GRADIENT_ROW_BSS GEA_EXT_BSS
+#else
+#define GEA_GRADIENT_ROW_BSS
+#endif
 static inline int renderScratchBank()
 {
 	const int core = gea_current_render_core();
@@ -6380,8 +6386,8 @@ int gLastScrollUiFrame = -1000;
 				const float fMinProjection = static_cast<float>(minProjection);
 				const float invSpanPermille = 1000.0f / static_cast<float>(projectionSpan);
 #if GEA_EMBEDDED_RENDERER_LINEAR_GRADIENTS
-				static gea::framework::graphics::pixel::native_t rowColorByBank[kRenderScratchBanks][gea::platform::display::kWidth];
-				static uint8_t rowAlphaByBank[kRenderScratchBanks][gea::platform::display::kWidth];
+				GEA_GRADIENT_ROW_BSS static gea::framework::graphics::pixel::native_t rowColorByBank[kRenderScratchBanks][gea::platform::display::kWidth];
+				GEA_GRADIENT_ROW_BSS static uint8_t rowAlphaByBank[kRenderScratchBanks][gea::platform::display::kWidth];
 				gea::framework::graphics::pixel::native_t *const rowColor = rowColorByBank[scratchBank];
 				uint8_t *const rowAlpha = rowAlphaByBank[scratchBank];
 #else
@@ -6862,8 +6868,8 @@ int gLastScrollUiFrame = -1000;
 				// scan) — the radial's real cost, just like the linear drawer. blitImage clips
 				// and marks dirty once per row. (baseAlpha is read from Display::alpha() inside.)
 #if GEA_EMBEDDED_RENDERER_RADIAL_GRADIENTS
-				static gea::framework::graphics::pixel::native_t rowColorByBank[kRenderScratchBanks][gea::platform::display::kWidth];
-				static uint8_t rowAlphaByBank[kRenderScratchBanks][gea::platform::display::kWidth];
+				GEA_GRADIENT_ROW_BSS static gea::framework::graphics::pixel::native_t rowColorByBank[kRenderScratchBanks][gea::platform::display::kWidth];
+				GEA_GRADIENT_ROW_BSS static uint8_t rowAlphaByBank[kRenderScratchBanks][gea::platform::display::kWidth];
 				gea::framework::graphics::pixel::native_t *const rowColor = rowColorByBank[scratchBank];
 				uint8_t *const rowAlpha = rowAlphaByBank[scratchBank];
 #else
@@ -6880,7 +6886,7 @@ int gLastScrollUiFrame = -1000;
 				const int mirrorSum = static_cast<int>(mirrorSumF);
 				const bool mirrorable = mirrorSumF == static_cast<float>(mirrorSum);
 #if GEA_EMBEDDED_RENDERER_RADIAL_GRADIENTS
-				static std::uint16_t rowPermilleByBank[kRenderScratchBanks][gea::platform::display::kWidth];
+				GEA_GRADIENT_ROW_BSS static std::uint16_t rowPermilleByBank[kRenderScratchBanks][gea::platform::display::kWidth];
 				std::uint16_t *const rowPermille = rowPermilleByBank[scratchBank];
 #else
 				std::uint16_t rowPermille[gea::platform::display::kWidth];

@@ -4,6 +4,7 @@
 #include "display.h"
 #include "display_present.h"
 #include "internal.h"
+#include "memory.h"
 #include "pixel.h"
 #include "tree_internal.h"
 
@@ -61,24 +62,26 @@ int gAppClipDepth = 0;
 // Per canvas: the outermost clips pushed since the tree last took them, and
 // whether anything was drawn outside a clip (then they are not its damage).
 struct ClipDamage {
-	int nodeId = -1;
+	int nodeId = 0;
 	int count = 0;
 	bool unclipped = false;
+	bool occupied = false; // Keep external BSS zero-initialized even when node 0 is valid.
 	int boxes[gea::embedded::ui::CanvasRenderingContext2D::kClipDamageBoxes][4] = {};
 };
 constexpr int kClipDamageCanvases = 4;
-ClipDamage gClipDamage[kClipDamageCanvases];
+GEA_EXT_BSS ClipDamage gClipDamage[kClipDamageCanvases];
 
 ClipDamage *clipDamageFor(int nodeId, bool create)
 {
 	ClipDamage *free = nullptr;
 	for (auto &entry : gClipDamage) {
-		if (entry.nodeId == nodeId) return &entry;
-		if (!free && entry.nodeId < 0) free = &entry;
+		if (entry.occupied && entry.nodeId == nodeId) return &entry;
+		if (!free && !entry.occupied) free = &entry;
 	}
 	if (!create || !free) return nullptr;
 	*free = ClipDamage{};
 	free->nodeId = nodeId;
+	free->occupied = true;
 	return free;
 }
 

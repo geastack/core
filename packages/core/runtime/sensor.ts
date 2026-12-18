@@ -15,7 +15,7 @@ function interval(ms: number): number {
 
 /** Shared timer ownership and lifecycle for polling sensor drivers. */
 export class PollingSensor {
-  private timer = 0
+  private timer: ReturnType<typeof setInterval> | undefined
   private generation = 0
   private period: number
   private ready?: () => void
@@ -41,8 +41,8 @@ export class PollingSensor {
   }
 
   private stop(): void {
-    if (this.timer) clearInterval(this.timer)
-    this.timer = 0
+    if (this.timer !== undefined) clearInterval(this.timer)
+    this.timer = undefined
   }
 
   protected watch(tick: () => void, ms: number): () => void {
@@ -51,7 +51,7 @@ export class PollingSensor {
     this.stop()
     const generation = ++this.generation
     const id = setInterval(() => {
-      if (!this.timer || generation !== this.generation) return
+      if (this.timer === undefined || generation !== this.generation) return
       try { tick() } catch (error) {
         // A terminal read failure has already stopped polling and notified onError.
         if (!this.failed || !this.error) throw error

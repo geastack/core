@@ -936,6 +936,12 @@ int main()
 	if (!expect_first_node_presented_matches_full_replay("temperature-dial-fan", "settled climate retained recolor over fan")) return 1;
 
 	if (!mount_temperature_dial()) return 1;
+	// The default white button cannot be lightened. Use a dark fill so
+	// pressing it changes paint without changing the solid border geometry.
+	const auto plus = gea::embedded::test::nodesWithClass("temperature-dial-control-plus");
+	if (plus.size() != 1) return 1;
+	gea::embedded::ui::Tree::instance().setStyle(plus.front(), gea::embedded::ui::Property::BackgroundColor, 0);
+	drain_refresh();
 	const int touchInitialCommandCount = gea::embedded::ui::DisplayList::instance().commandCount();
 
 	gea::embedded::ui::refreshPerfStatsReset();
