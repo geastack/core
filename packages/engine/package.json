@@ -47,6 +47,8 @@
     "canvas_hw.h",
     "components",
     "css",
+    "default_font_data.h",
+    "fonts",
     "image_store.cpp",
     "lottie_program.h",
     "lottie_player.cpp",

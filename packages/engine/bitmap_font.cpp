@@ -1,5 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "graphics/font.h"
+#include "memory.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+
+#include "default_font_data.h"
+
+namespace {
+
+void *defaultFontStbttMalloc(std::size_t size, void *)
+{
+	return gea::framework::memory::Allocator::allocatePreferSpiram(size ? size : 1, alignof(std::max_align_t));
+}
+
+void defaultFontStbttFree(void *ptr, void *)
+{
+	gea::framework::memory::Allocator::free(ptr);
+}
+
+}  // namespace
+
+#define STBTT_STATIC
+#define STBTT_malloc(x, u) defaultFontStbttMalloc((x), (u))
+#define STBTT_free(x, u) defaultFontStbttFree((x), (u))
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "vendor/stb/stb_truetype.h"
 
 namespace gea::framework::graphics {
 
@@ -160,6 +188,471 @@ const std::uint8_t *BitmapFont8x16::rowsForCodepoint(int codepoint) const
 		codepoint = '?';
 	}
 	return glyphs[codepoint - kFirstCodepoint];
+}
+
+// ---- DefaultFont -------------------------------------------------------------
+
+#ifndef GEA_DEFAULT_FONT_CACHE_BYTES
+#define GEA_DEFAULT_FONT_CACHE_BYTES (32 * 1024)
+#endif
+
+namespace {
+
+// Where the 8x16 font drew, in sixteenths of the cell height: capitals on rows
+// 2..11, baseline under row 11. Matching the capital height (10/16) and the
+// baseline keeps text at the size and position it had.
+constexpr float kCapHeightInCell = 10.0f / 16.0f;
+constexpr float kBaselineInCell = 12.0f / 16.0f;
+constexpr int kCacheSlots = 192;
+constexpr int kBlueCount = 5;
+
+struct CachedCell {
+	int codepoint = 0;
+	int width = 0;
+	int height = 0;
+	unsigned long lastUse = 0;
+	int pins = 0;
+	std::uint8_t *rows = nullptr;
+};
+
+struct DefaultFontState {
+	stbtt_fontinfo info{};
+	bool ready = false;
+	bool failed = false;
+	float capHeightUnits = 0.0f;
+	// Heights the hinter snaps to whole pixels, in font units: baseline,
+	// x-height, cap height, ascender, descender.
+	float blues[kBlueCount]{};
+	int questionGlyph = 0;
+	CachedCell cells[kCacheSlots]{};
+	std::size_t bytes = 0;
+	unsigned long clock = 0;
+};
+
+DefaultFontState &defaultFontState()
+{
+	static DefaultFontState state;
+	return state;
+}
+
+// Text can be drawn from two cores at once on dual-core boards; the cache is
+// shared, so every lookup takes this lock and pins the slot it returns.
+std::atomic_flag gDefaultFontLock = ATOMIC_FLAG_INIT;
+
+struct DefaultFontLock {
+	DefaultFontLock() { while (gDefaultFontLock.test_and_set(std::memory_order_acquire)) {} }
+	~DefaultFontLock() { gDefaultFontLock.clear(std::memory_order_release); }
+};
+
+bool ensureDefaultFont(DefaultFontState &state)
+{
+	if (state.ready) return true;
+	if (state.failed) return false;
+	namespace data = gea::framework::graphics::default_font_data;
+	const int offset = stbtt_GetFontOffsetForIndex(data::kTtf, 0);
+	if (offset < 0 || !stbtt_InitFont(&state.info, data::kTtf, offset)) {
+		state.failed = true;
+		return false;
+	}
+	int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+	const int capGlyph = stbtt_FindGlyphIndex(&state.info, 'H');
+	if (!capGlyph || !stbtt_GetGlyphBox(&state.info, capGlyph, &x0, &y0, &x1, &y1) || y1 <= 0) {
+		state.failed = true;
+		return false;
+	}
+	state.capHeightUnits = static_cast<float>(y1);
+	// A height the font lacks falls back to one it has, so it never snaps
+	// outlines anywhere odd.
+	const auto top = [&](int codepoint, float fallback) {
+		const int glyph = stbtt_FindGlyphIndex(&state.info, codepoint);
+		int gx0 = 0, gy0 = 0, gx1 = 0, gy1 = 0;
+		return glyph && stbtt_GetGlyphBox(&state.info, glyph, &gx0, &gy0, &gx1, &gy1) ? static_cast<float>(gy1) : fallback;
+	};
+	const auto bottom = [&](int codepoint, float fallback) {
+		const int glyph = stbtt_FindGlyphIndex(&state.info, codepoint);
+		int gx0 = 0, gy0 = 0, gx1 = 0, gy1 = 0;
+		return glyph && stbtt_GetGlyphBox(&state.info, glyph, &gx0, &gy0, &gx1, &gy1) ? static_cast<float>(gy0) : fallback;
+	};
+	state.blues[0] = 0.0f;
+	state.blues[1] = top('x', 0.0f);
+	state.blues[2] = state.capHeightUnits;
+	state.blues[3] = top('d', state.capHeightUnits);
+	state.blues[4] = bottom('p', 0.0f);
+	state.questionGlyph = stbtt_FindGlyphIndex(&state.info, '?');
+	state.ready = true;
+	return true;
+}
+
+// ---- Hinting ----------------------------------------------------------------
+//
+// A default-font cell is small (8 px wide at 16 px text), and an outline drawn
+// there as-is puts most edges between pixels, so stems come out as two grey
+// columns. This light auto-hinter moves each glyph's stems and its baseline,
+// x-height, cap height, ascender and descender onto whole pixels, then
+// stretches the rest of the outline between them, like FreeType's autohinter.
+
+struct HintEdge {
+	float pos = 0.0f;
+	// True where ink starts (left edge of a vertical stem, bottom edge of a
+	// horizontal one), walking the axis from low to high.
+	bool opens = false;
+	// How far the edge runs, in font units. Long stems win over short ones,
+	// so an accent's dot never moves the stem under it.
+	float length = 0.0f;
+	// The span it covers along the other axis.
+	float from = 0.0f;
+	float to = 0.0f;
+};
+
+struct HintAnchor {
+	float font = 0.0f;
+	float px = 0.0f;
+	float priority = 0.0f;
+};
+
+constexpr int kMaxHintEdges = 48;
+constexpr int kMaxHintAnchors = 32;
+
+// Where outline coordinates land in pixels along one axis: pinned at anchors,
+// linear between them, and at the plain scale beyond the outermost ones.
+struct HintAxis {
+	HintAnchor anchors[kMaxHintAnchors];
+	int count = 0;
+
+	void add(float font, float px, float priority)
+	{
+		if (count < kMaxHintAnchors) anchors[count++] = {font, px, priority};
+	}
+
+	// Keeps anchors in order: higher priority wins, and an anchor that would
+	// fold the outline (out of order with one already kept) is dropped.
+	void settle()
+	{
+		for (int i = 1; i < count; ++i) {
+			for (int j = i; j > 0 && anchors[j].priority > anchors[j - 1].priority; --j) {
+				const HintAnchor t = anchors[j];
+				anchors[j] = anchors[j - 1];
+				anchors[j - 1] = t;
+			}
+		}
+		int kept = 0;
+		for (int i = 0; i < count; ++i) {
+			const HintAnchor &c = anchors[i];
+			bool ok = true;
+			for (int k = 0; k < kept && ok; ++k) {
+				const HintAnchor &o = anchors[k];
+				if (std::fabs(o.font - c.font) < 0.5f || o.px == c.px || (o.font < c.font) != (o.px < c.px)) ok = false;
+			}
+			if (ok) anchors[kept++] = c;
+		}
+		count = kept;
+		for (int i = 1; i < count; ++i) {
+			for (int j = i; j > 0 && anchors[j].font < anchors[j - 1].font; --j) {
+				const HintAnchor t = anchors[j];
+				anchors[j] = anchors[j - 1];
+				anchors[j - 1] = t;
+			}
+		}
+	}
+
+	float map(float v, float scale, float origin) const
+	{
+		if (count == 0) return origin + v * scale;
+		if (v <= anchors[0].font) return anchors[0].px + (v - anchors[0].font) * scale;
+		if (v >= anchors[count - 1].font) return anchors[count - 1].px + (v - anchors[count - 1].font) * scale;
+		for (int i = 1; i < count; ++i) {
+			if (v <= anchors[i].font) {
+				const HintAnchor &a = anchors[i - 1];
+				const HintAnchor &b = anchors[i];
+				return a.px + (v - a.font) / (b.font - a.font) * (b.px - a.px);
+			}
+		}
+		return anchors[count - 1].px;
+	}
+};
+
+float along(const stbtt_vertex &v, int axis) { return axis == 0 ? v.y : v.x; }
+float across(const stbtt_vertex &v, int axis) { return axis == 0 ? v.x : v.y; }
+float controlAcross(const stbtt_vertex &v, int axis) { return axis == 0 ? v.cx : v.cy; }
+
+// Edges that run along the other axis: axis 0 finds vertical edges (x
+// positions), axis 1 horizontal ones (y positions). Straight segments count,
+// and so do the flat extremes of curves, like the sides of an 'o'. TrueType
+// outlines keep ink on one side of their direction, which says whether an
+// edge opens or closes the ink.
+int findHintEdges(const stbtt_vertex *v, int n, int axis, float capUnits, HintEdge *edges)
+{
+	const float minLength = capUnits * 0.045f;
+	const float flat = capUnits * 0.018f;
+	int count = 0;
+	const auto push = [&](float pos, bool opens, float a, float b) {
+		const float from = std::min(a, b);
+		const float to = std::max(a, b);
+		for (int k = 0; k < count; ++k) {
+			if (edges[k].opens == opens && std::fabs(edges[k].pos - pos) < capUnits * 0.006f) {
+				edges[k].length += to - from;
+				edges[k].from = std::min(edges[k].from, from);
+				edges[k].to = std::max(edges[k].to, to);
+				return;
+			}
+		}
+		if (count < kMaxHintEdges) edges[count++] = {pos, opens, to - from, from, to};
+	};
+	for (int i = 1; i < n; ++i) {
+		if (v[i].type != STBTT_vline) continue;
+		const float run = along(v[i], axis) - along(v[i - 1], axis);
+		const float drift = across(v[i], axis) - across(v[i - 1], axis);
+		if (std::fabs(run) < minLength || std::fabs(drift) > std::fabs(run) * 0.05f) continue;
+		// Up the left side of ink; leftwards along the bottom of ink.
+		push((across(v[i], axis) + across(v[i - 1], axis)) * 0.5f, axis == 0 ? run > 0 : run < 0, along(v[i - 1], axis),
+		     along(v[i], axis));
+	}
+	for (int i = 1; i + 1 < n; ++i) {
+		const stbtt_vertex &next = v[i + 1];
+		if (v[i].type == STBTT_vmove || next.type == STBTT_vmove) continue;
+		if (v[i].type != STBTT_vcurve && next.type != STBTT_vcurve) continue;
+		const float p = across(v[i], axis);
+		const float a = v[i].type == STBTT_vcurve ? controlAcross(v[i], axis) : across(v[i - 1], axis);
+		const float b = next.type == STBTT_vcurve ? controlAcross(next, axis) : across(next, axis);
+		if (!((a <= p && b <= p) || (a >= p && b >= p))) continue;
+		if (std::fabs(a - p) > flat || std::fabs(b - p) > flat) continue;
+		const float run = along(next, axis) - along(v[i - 1], axis);
+		const float mid = along(v[i], axis);
+		push(p, axis == 0 ? run > 0 : run < 0, mid - std::fabs(run) * 0.25f, mid + std::fabs(run) * 0.25f);
+	}
+	for (int i = 1; i < count; ++i) {
+		for (int j = i; j > 0 && edges[j].pos < edges[j - 1].pos; --j) {
+			const HintEdge t = edges[j];
+			edges[j] = edges[j - 1];
+			edges[j - 1] = t;
+		}
+	}
+	return count;
+}
+
+// Pairs opening and closing edges into stems, gives each stem a whole number
+// of pixels, and pins both its edges. On the y axis a stem edge near a blue
+// height sits on that height.
+void hintStems(const DefaultFontState &state, const HintEdge *edges, int count, int axis, float scale, float origin,
+               const float *bluePx, HintAxis &out)
+{
+	const float capUnits = state.capHeightUnits;
+	const auto nearBlue = [&](float pos) {
+		for (int i = 0; i < kBlueCount; ++i) {
+			if (std::fabs(pos - state.blues[i]) <= capUnits * 0.03f) return i;
+		}
+		return -1;
+	};
+	// Candidate stems: an opening edge and a closing edge after it that face
+	// each other (their spans overlap) and are no wider than a stem. The
+	// narrowest pairs are the real stems; take those first.
+	struct Pair {
+		int open;
+		int close;
+		float width;
+	};
+	constexpr int kMaxPairs = 64;
+	Pair pairs[kMaxPairs];
+	int pairCount = 0;
+	for (int i = 0; i < count; ++i) {
+		if (!edges[i].opens) continue;
+		for (int j = i + 1; j < count && pairCount < kMaxPairs; ++j) {
+			if (edges[j].opens) continue;
+			const float width = edges[j].pos - edges[i].pos;
+			if (width > capUnits * 0.29f) break;
+			if (width < capUnits * 0.015f) continue;
+			if (edges[j].to <= edges[i].from || edges[i].to <= edges[j].from) continue;
+			pairs[pairCount++] = {i, j, width};
+		}
+	}
+	for (int i = 1; i < pairCount; ++i) {
+		for (int j = i; j > 0 && pairs[j].width < pairs[j - 1].width; --j) {
+			const Pair t = pairs[j];
+			pairs[j] = pairs[j - 1];
+			pairs[j - 1] = t;
+		}
+	}
+	bool used[kMaxHintEdges]{};
+	for (int k = 0; k < pairCount; ++k) {
+		const int i = pairs[k].open;
+		const int j = pairs[k].close;
+		if (used[i] || used[j]) continue;
+		used[i] = used[j] = true;
+		const float px = std::max(1.0f, std::round(pairs[k].width * scale));
+		float lo = 0.0f;
+		const int bi = axis == 1 ? nearBlue(edges[i].pos) : -1;
+		const int bj = axis == 1 ? nearBlue(edges[j].pos) : -1;
+		if (bj >= 0 && (bi < 0 || bj != 0)) {
+			lo = bluePx[bj] - px;
+		} else if (bi >= 0) {
+			lo = bluePx[bi];
+		} else {
+			lo = std::round(origin + (edges[i].pos + edges[j].pos) * 0.5f * scale - px * 0.5f);
+		}
+		const float priority = std::min(edges[i].length, edges[j].length);
+		out.add(edges[i].pos, lo, priority);
+		out.add(edges[j].pos, lo + px, priority);
+	}
+}
+
+// Draws `codepoint`, hinted, into a zeroed width x height coverage buffer.
+void rasterizeCell(DefaultFontState &state, int codepoint, int width, int height, std::uint8_t *out)
+{
+	int glyph = stbtt_FindGlyphIndex(&state.info, codepoint);
+	if (!glyph) glyph = state.questionGlyph;
+	if (!glyph) return;
+
+	stbtt_vertex *vertices = nullptr;
+	const int n = stbtt_GetGlyphShape(&state.info, glyph, &vertices);
+	if (n <= 0 || !vertices) return;
+
+	const float scale = static_cast<float>(height) * kCapHeightInCell / state.capHeightUnits;
+	int advance = 0, lsb = 0;
+	stbtt_GetGlyphHMetrics(&state.info, glyph, &advance, &lsb);
+	// The font is monospace and slightly narrower than the cell at this size:
+	// centre each glyph's advance in its cell.
+	const float originX = (static_cast<float>(width) - static_cast<float>(advance) * scale) * 0.5f;
+	const float baseline = std::round(static_cast<float>(height) * kBaselineInCell);
+
+	// x in pixels from the cell's left edge; y in pixels above the baseline.
+	float bluePx[kBlueCount];
+	HintAxis xs, ys;
+	for (int i = 0; i < kBlueCount; ++i) {
+		bluePx[i] = std::round(state.blues[i] * scale);
+	}
+	HintEdge edges[kMaxHintEdges];
+	int edgeCount = findHintEdges(vertices, n, 1, state.capHeightUnits, edges);
+	hintStems(state, edges, edgeCount, 1, scale, 0.0f, bluePx, ys);
+	for (int i = 0; i < kBlueCount; ++i) {
+		ys.add(state.blues[i], bluePx[i], 0.0f);
+	}
+	edgeCount = findHintEdges(vertices, n, 0, state.capHeightUnits, edges);
+	hintStems(state, edges, edgeCount, 0, scale, originX, bluePx, xs);
+	xs.settle();
+	ys.settle();
+
+	// Rasterize the moved outline in fixed point (stb keeps vertices as
+	// shorts) into a buffer that holds all of it, as stb requires, then copy
+	// out the part inside the cell. Accents and descenders can reach past it.
+	const float fixed = std::min(64.0f, 16000.0f / static_cast<float>(width + height));
+	float minX = 0.0f, minY = 0.0f, maxX = static_cast<float>(width), maxY = static_cast<float>(height);
+	const auto grow = [&](float x, float yFromTop) {
+		minX = std::min(minX, x);
+		maxX = std::max(maxX, x);
+		minY = std::min(minY, yFromTop);
+		maxY = std::max(maxY, yFromTop);
+	};
+	for (int i = 0; i < n; ++i) {
+		stbtt_vertex &v = vertices[i];
+		const float x = xs.map(v.x, scale, originX);
+		const float y = ys.map(v.y, scale, 0.0f) - baseline;
+		grow(x, -y);
+		v.x = static_cast<stbtt_vertex_type>(std::lround(x * fixed));
+		v.y = static_cast<stbtt_vertex_type>(std::lround(y * fixed));
+		if (v.type == STBTT_vcurve || v.type == STBTT_vcubic) {
+			const float cx = xs.map(v.cx, scale, originX);
+			const float cy = ys.map(v.cy, scale, 0.0f) - baseline;
+			grow(cx, -cy);
+			v.cx = static_cast<stbtt_vertex_type>(std::lround(cx * fixed));
+			v.cy = static_cast<stbtt_vertex_type>(std::lround(cy * fixed));
+		}
+		if (v.type == STBTT_vcubic) {
+			const float cx1 = xs.map(v.cx1, scale, originX);
+			const float cy1 = ys.map(v.cy1, scale, 0.0f) - baseline;
+			grow(cx1, -cy1);
+			v.cx1 = static_cast<stbtt_vertex_type>(std::lround(cx1 * fixed));
+			v.cy1 = static_cast<stbtt_vertex_type>(std::lround(cy1 * fixed));
+		}
+	}
+	const int left = static_cast<int>(std::floor(minX)) - 1;
+	const int top = static_cast<int>(std::floor(minY)) - 1;
+	const int bufferWidth = static_cast<int>(std::ceil(maxX)) + 1 - left;
+	const int bufferHeight = static_cast<int>(std::ceil(maxY)) + 1 - top;
+	const std::size_t bufferBytes = static_cast<std::size_t>(bufferWidth) * static_cast<std::size_t>(bufferHeight);
+
+	auto *buffer = static_cast<std::uint8_t *>(defaultFontStbttMalloc(bufferBytes, nullptr));
+	if (buffer) {
+		std::memset(buffer, 0, bufferBytes);
+		stbtt__bitmap bitmap{bufferWidth, bufferHeight, bufferWidth, buffer};
+		stbtt_Rasterize(&bitmap, 0.35f, vertices, n, 1.0f / fixed, 1.0f / fixed, 0.0f, 0.0f, left, top, 1, nullptr);
+		for (int y = 0; y < height; ++y) {
+			std::memcpy(out + y * width, buffer + (y - top) * bufferWidth - left, static_cast<std::size_t>(width));
+		}
+		defaultFontStbttFree(buffer, nullptr);
+	}
+	stbtt_FreeShape(&state.info, vertices);
+}
+
+}  // namespace
+
+DefaultFont::Cell::Cell(int codepoint, int cellWidth, int cellHeight)
+{
+	if (cellWidth < 1 || cellHeight < 1) return;
+	DefaultFontLock lock;
+	DefaultFontState &state = defaultFontState();
+	if (!ensureDefaultFont(state)) return;
+	state.clock++;
+
+	int freeSlot = -1;
+	for (int i = 0; i < kCacheSlots; ++i) {
+		CachedCell &cell = state.cells[i];
+		if (!cell.rows) {
+			if (freeSlot < 0) freeSlot = i;
+			continue;
+		}
+		if (cell.codepoint == codepoint && cell.width == cellWidth && cell.height == cellHeight) {
+			cell.lastUse = state.clock;
+			cell.pins++;
+			slot_ = i;
+			rows_ = cell.rows;
+			return;
+		}
+	}
+
+	const std::size_t need = static_cast<std::size_t>(cellWidth) * static_cast<std::size_t>(cellHeight);
+	// Evict least recently used, unpinned cells until the new one fits the
+	// budget and a slot is free. One cell larger than the whole budget still
+	// gets drawn: the budget bounds the cache, not the size of text.
+	while (freeSlot < 0 || (state.bytes + need > GEA_DEFAULT_FONT_CACHE_BYTES && state.bytes > 0)) {
+		int victim = -1;
+		for (int i = 0; i < kCacheSlots; ++i) {
+			const CachedCell &cell = state.cells[i];
+			if (!cell.rows || cell.pins > 0) continue;
+			if (victim < 0 || cell.lastUse < state.cells[victim].lastUse) victim = i;
+		}
+		if (victim < 0) break;
+		CachedCell &cell = state.cells[victim];
+		gea::framework::memory::Allocator::free(cell.rows);
+		state.bytes -= static_cast<std::size_t>(cell.width) * static_cast<std::size_t>(cell.height);
+		cell = CachedCell{};
+		if (freeSlot < 0 || victim < freeSlot) freeSlot = victim;
+	}
+	if (freeSlot < 0) return;
+
+	auto *rows = static_cast<std::uint8_t *>(
+		gea::framework::memory::Allocator::allocatePreferSpiram(need, alignof(std::uint8_t)));
+	if (!rows) return;
+	std::memset(rows, 0, need);
+	rasterizeCell(state, codepoint, cellWidth, cellHeight, rows);
+
+	CachedCell &cell = state.cells[freeSlot];
+	cell.codepoint = codepoint;
+	cell.width = cellWidth;
+	cell.height = cellHeight;
+	cell.lastUse = state.clock;
+	cell.pins = 1;
+	cell.rows = rows;
+	state.bytes += need;
+	slot_ = freeSlot;
+	rows_ = rows;
+}
+
+DefaultFont::Cell::~Cell()
+{
+	if (slot_ < 0) return;
+	DefaultFontLock lock;
+	CachedCell &cell = defaultFontState().cells[slot_];
+	if (cell.pins > 0) cell.pins--;
 }
 
 }  // namespace gea::framework::graphics
