@@ -111,6 +111,13 @@ extern "C" __attribute__((weak)) void gea_epaper_set_full_on_cover(int enabled)
   (void)enabled;
 }
 
+// Per-pixel drive: drive masks instead of images, short one-frame scans that
+// only touch pixels whose target changed, the analog supply off when idle.
+extern "C" __attribute__((weak)) void gea_epaper_set_pixel_drive(int enabled)
+{
+  (void)enabled;
+}
+
 void DisplayBackend::setEpaperRefreshConfig(double fullRefreshEveryPartials,
                                             double fullRefreshHardCapPartials,
                                             double fastStreakWindowMs,
@@ -135,6 +142,10 @@ void DisplayBackend::setEpaperGrayscale(bool enabled) {
 
 void DisplayBackend::setEpaperFullOnCover(bool enabled) {
   gea_epaper_set_full_on_cover(enabled ? 1 : 0);
+}
+
+void DisplayBackend::setEpaperPixelDrive(bool enabled) {
+  gea_epaper_set_pixel_drive(enabled ? 1 : 0);
 }
 
 double DisplayBackend::nativeWidth() {

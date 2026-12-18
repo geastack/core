@@ -357,6 +357,9 @@ declare const __gea_Display: {
     // Whether a full-screen-covering partial (an e-reader page turn) is
     // promoted to a flashing full refresh. Omit to leave unchanged.
     fullOnCover?: boolean
+    // Per-pixel drive (SSD1681): only changed pixels are driven, in ~20 ms
+    // scans; analog supply off when idle. Omit to leave unchanged.
+    pixelDrive?: boolean
   }): void
   // Force a full (flashing, anti-ghost) refresh of the current frame now.
   epaperFullRefresh(): void
