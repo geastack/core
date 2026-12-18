@@ -418,6 +418,8 @@ public:
   // for a slower full-refresh that drives 4 reflectance levels.
   static void setEpaperGrayscale(bool enabled);
   static void setEpaperFullOnCover(bool enabled);
+  // Per-pixel drive on e-paper boards that support it (weak-hooked no-op elsewhere).
+  static void setEpaperPixelDrive(bool enabled);
   static double nativeWidth();
   static double nativeHeight();
   static std::string orientation();

@@ -289,6 +289,14 @@ struct DisplayFacade {
       fullOnCover = detail::epaperConfigNumber(config.record_get_literal("fullOnCover"));
     if (fullOnCover >= 0.0)
       gea::framework::display::DisplayBackend::setEpaperFullOnCover(fullOnCover != 0.0);
+    // Optional per-pixel drive toggle: -1 = absent (leave unchanged), 0/1 = off/on.
+    double pixelDrive = -1.0;
+    if constexpr (requires { config.pixelDrive; })
+      pixelDrive = detail::epaperConfigNumber(config.pixelDrive);
+    else if constexpr (requires { config.record_get_literal("pixelDrive"); })
+      pixelDrive = detail::epaperConfigNumber(config.record_get_literal("pixelDrive"));
+    if (pixelDrive >= 0.0)
+      gea::framework::display::DisplayBackend::setEpaperPixelDrive(pixelDrive != 0.0);
   }
   void epaperFullRefresh() const { gea::framework::display::DisplayBackend::epaperFullRefresh(); }
 };
