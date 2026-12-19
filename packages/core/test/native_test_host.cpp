@@ -778,6 +778,7 @@ void DisplayBackend::setEpaperGrayscale(bool enabled) { (void)enabled; }
 // than at an assertion (`reactive-counter-fonts`, `voice-notes`). Inert, like
 // `setEpaperGrayscale` above: there is no e-paper panel behind a native test.
 void DisplayBackend::setEpaperFullOnCover(bool enabled) { (void)enabled; }
+void DisplayBackend::setEpaperPixelDrive(bool enabled) { (void)enabled; }
 double DisplayBackend::nativeWidth() { return static_cast<double>(detail::DisplayOrientationState::nativeWidth()); }
 double DisplayBackend::nativeHeight() { return static_cast<double>(detail::DisplayOrientationState::nativeHeight()); }
 std::string DisplayBackend::orientation() { return detail::DisplayOrientationState::orientationString(); }
