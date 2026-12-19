@@ -106,6 +106,8 @@ public:
 	// event types not tracked by the listener tables.
 	bool hasListenersForType(const char *type) const;
 	bool dispatchEvent(gea::framework::events::PointerEvent &event);
+	void setPointerCapture(int node, int pointerId);
+	void releasePointerCapture(int node, int pointerId);
 	bool dispatchEventAlongPath(gea::framework::events::PointerEvent &event,
 	    const std::vector<gea::framework::events::EventTarget> &path);
 	bool containsNode(int ancestor, int node) const;

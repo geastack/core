@@ -92,6 +92,20 @@ export interface GeaIntrinsicElements {
   h4: NativeViewProps
   h5: NativeViewProps
   h6: NativeViewProps
+  aside: NativeViewProps
+  header: NativeViewProps
+  footer: NativeViewProps
+  main: NativeViewProps
+  nav: NativeViewProps
+  section: NativeViewProps
+  article: NativeViewProps
+  table: NativeViewProps
+  thead: NativeViewProps
+  tbody: NativeViewProps
+  tfoot: NativeViewProps
+  tr: NativeViewProps
+  th: TableCellProps
+  td: TableCellProps
   audio: AudioProps
   video: VideoProps
   button: NativeButtonProps
@@ -179,6 +193,18 @@ export interface GeaHTMLIFrameElementInterface {
   [Symbol.hasInstance](value: unknown): boolean
 }
 
+export interface GeaHTMLInputElementInterface {
+  [Symbol.hasInstance](value: unknown): boolean
+}
+
+export interface GeaHTMLTextAreaElementInterface {
+  [Symbol.hasInstance](value: unknown): boolean
+}
+
+export interface GeaHTMLCanvasElementInterface {
+  [Symbol.hasInstance](value: unknown): boolean
+}
+
 export interface GeaWindow {
   /** @gea-host-call-ordinary-or-null */
   getSelection(this: GeaWindow): GeaDocumentSelection
@@ -187,6 +213,9 @@ export interface GeaWindow {
   readonly AnimationEvent?: undefined
   readonly TransitionEvent?: undefined
   readonly HTMLIFrameElement: GeaHTMLIFrameElementInterface
+  readonly HTMLInputElement: GeaHTMLInputElementInterface
+  readonly HTMLTextAreaElement: GeaHTMLTextAreaElementInterface
+  readonly HTMLCanvasElement: GeaHTMLCanvasElementInterface
   readonly attachEvent?: undefined
   readonly detachEvent?: undefined
   readonly window: GeaWindow
@@ -199,7 +228,14 @@ export interface GeaWindow {
   readonly innerHeight: number
   readonly scrollX: number
   readonly scrollY: number
+  readonly devicePixelRatio: number
   scrollTo(this: GeaWindow, x: number, y: number): void
+  setTimeout(callback: () => void, delayMs?: number): number
+  setTimeout(callback: (value: undefined) => void, delayMs?: number): number
+  clearTimeout(id?: number): void
+  setInterval(callback: () => void, delayMs?: number): number
+  clearInterval(id?: number): void
+  requestAnimationFrame(callback: (timestampMs: int) => void): number
   addEventListener<K extends keyof GeaWindowEventMap>(type: K, listener: (event: GeaWindowEventMap[K]) => void, options?: boolean | WindowEventListenerOptions): void
   removeEventListener<K extends keyof GeaWindowEventMap>(type: K, listener: (event: GeaWindowEventMap[K]) => void, options?: boolean | WindowEventListenerOptions): void
   /** Listener objects are rejected by the native host with TypeError. */
@@ -521,6 +557,11 @@ export interface Style {
   fillRule?: 'nonzero' | 'evenodd'
   pointerEvents?: 'auto' | 'none' | 'visiblePainted' | 'painted' | 'fill' | 'stroke' | 'all'
   blinkInterval?: number
+  border?: string
+  borderTop?: string
+  borderRight?: string
+  borderBottom?: string
+  borderLeft?: string
   borderWidth?: StyleLength
   /** CSS initial value is `none`: a borderWidth without a drawing style takes no space and paints nothing. */
   borderStyle?: 'none' | 'hidden' | 'solid' | 'dashed' | 'dotted' | 'double' | 'groove' | 'ridge' | 'inset' | 'outset'
@@ -544,6 +585,7 @@ export interface Style {
   translateY?: StyleLength
   transformOrigin?: string
   filter?: string
+  boxShadow?: string
 }
 
 export interface DataAttributes {
@@ -756,6 +798,8 @@ export interface Element extends Node {
   // `Tree::setActiveInput` (engine/ui/node.cpp).
   focus(options?: FocusOptions): void
   blur(): void
+  setPointerCapture(pointerId: number): void
+  releasePointerCapture(pointerId: number): void
 }
 
 /** Minimal native text input backed by a live NodeHandle allocation.
@@ -765,6 +809,7 @@ export interface InputElement extends Element {
   /** Reflects the HTML input type keyword, defaulting to text. */
   readonly type: string
   disabled: boolean
+  select(): void
 }
 
 /** Native button attributes backed by the live node allocation. */
@@ -915,6 +960,10 @@ export interface PointerEvent extends Event {
   readonly pageY: number
   readonly screenX: number
   readonly screenY: number
+  readonly altKey: boolean
+  readonly ctrlKey: boolean
+  readonly metaKey: boolean
+  readonly shiftKey: boolean
 }
 
 export interface PressEvent extends PointerEvent {
@@ -1017,6 +1066,7 @@ export interface WheelEvent extends PointerEvent {
  */
 export interface GeaEventMap {
   click: PressEvent
+  dblclick: PressEvent
   touchstart: TouchEvent
   touchmove: TouchEvent
   touchend: TouchEvent
@@ -1071,6 +1121,7 @@ export interface NativeTouchEventAttributes {
 
 export interface NativeEventAttributes extends NativeTouchEventAttributes {
   click?: PressHandler
+  dblclick?: PressHandler
   input?: (event: InputEvent) => void
   /** Committed user value change; distinct from intermediate input. */
   change?: (event: InputEvent) => void
@@ -1081,6 +1132,7 @@ export interface NativeEventAttributes extends NativeTouchEventAttributes {
   /** Text services and app-owned editors may dispatch input on ordinary views. */
   onInput?: (event: InputEvent) => void
   onClick?: PressHandler
+  onDblClick?: PressHandler
   onPress?: PressHandler
   onKeyDown?: (event: KeyEvent) => void
   onKeyUp?: (event: KeyEvent) => void
@@ -1094,9 +1146,9 @@ export interface InputEventTarget extends Element {
   value: string
 }
 
-export interface InputEvent {
-  target: InputEventTarget
-  currentTarget: InputEventTarget
+export interface InputEvent extends Event {
+  readonly target: InputEventTarget
+  readonly currentTarget: InputEventTarget
 }
 
 export interface KeyEvent extends Event {
@@ -1129,6 +1181,7 @@ export interface NativeViewProps extends DataAttributes, NativeEventAttributes {
   key?: string | number
   /** Accepted on both targets so a shared component can carry it; the native tree has no accessibility layer and ignores it. */
   role?: string
+  title?: string
   id?: string
   class?: ClassValue
   style?: Style
@@ -1224,6 +1277,7 @@ export interface GeaCanvasElement extends GeaElement {
 
 export interface CanvasProps extends DataAttributes, NativeEventAttributes {
   id?: string
+  title?: string
   class?: ClassValue
   style?: Style
   width?: number | string
@@ -3294,6 +3348,8 @@ export interface ButtonProps {
 
 export interface NativeButtonProps extends DataAttributes, NativeEventAttributes {
   id?: string
+  title?: string
+  type?: 'button' | 'submit' | 'reset'
   disabled?: boolean
   key?: string | number
   class?: ClassValue
@@ -4115,6 +4171,14 @@ export interface PcmAudioStream {
 export interface PcmAudioStreamConstructor {
   new (sampleRate: number): PcmAudioStream
 }
+
+export type MouseEvent = PointerEvent
+export type KeyboardEvent = KeyEvent
+export type HTMLElement = Element
+export type HTMLInputElement = InputElement
+export type HTMLTextAreaElement = InputElement
+export type HTMLCanvasElement = GeaCanvasElement
+export type HTMLButtonElement = ButtonElement
 
 declare global {
   const PcmAudioStream: PcmAudioStreamConstructor

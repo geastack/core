@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -335,9 +336,12 @@ bool dispatchDocumentEvent(gea::framework::events::PointerEvent &event, bool cap
  return dispatched;
 }
 
+std::unordered_map<int, gea::framework::events::EventTarget> g_pointerCaptures;
+
 void resetRootEventListeners() noexcept {
  if (g_resettingDocumentListeners || g_resettingWindowListeners) return;
  g_resettingDocumentListeners = g_resettingWindowListeners = true;
+ g_pointerCaptures.clear();
  if (++g_rootEventRealm == 0) std::abort();
  {
   std::vector<WindowListenerEntry> document, window;
@@ -851,9 +855,44 @@ void toCssPixels(gea::framework::events::PointerEvent &event)
 	}
 }
 
+void Tree::setPointerCapture(int node, int pointerId)
+{
+	if (g_nativeEventRealmRetired) return;
+	const auto &state = treeState();
+	if (node < 0 || node >= state.nodeCount || !state.nodeActive[node]) return;
+	g_pointerCaptures[pointerId] = gea::framework::events::EventTarget(node);
+}
+
+void Tree::releasePointerCapture(int node, int pointerId)
+{
+	auto it = g_pointerCaptures.find(pointerId);
+	if (it == g_pointerCaptures.end()) return;
+	if (!it->second.valid() || it->second.id() == node) {
+		g_pointerCaptures.erase(it);
+	}
+}
+
 bool Tree::dispatchEvent(gea::framework::events::PointerEvent &event)
 {
  if (g_nativeEventRealmRetired) return false;
+ using gea::framework::events::PointerEventType;
+ if (event.type == PointerEventType::TouchMove ||
+     event.type == PointerEventType::TouchEnd ||
+     event.type == PointerEventType::PointerCancel) {
+  auto it = g_pointerCaptures.find(event.pointerId);
+  if (it != g_pointerCaptures.end()) {
+   const auto &state = treeState();
+   const int capturedId = it->second.valid() ? it->second.id() : -1;
+   const bool alive = capturedId >= 0 && capturedId < state.nodeCount && state.nodeActive[capturedId] &&
+                      (capturedId == state.mountedRoot || state.nodes[capturedId].parent >= 0);
+   if (alive) {
+    event.targetId = capturedId;
+   }
+   if (!alive || event.type == PointerEventType::TouchEnd || event.type == PointerEventType::PointerCancel) {
+    g_pointerCaptures.erase(it);
+   }
+  }
+ }
  return dispatchEventAlongPath(event, captureEventPath(*this, event.targetId));
 }
 

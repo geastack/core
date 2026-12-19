@@ -35,6 +35,11 @@ const NODE_HANDLE_RECEIVER_TYPES = [
   "VirtualListElement",
   "ButtonElement",
   "InputElement",
+  "HTMLInputElement",
+  "HTMLTextAreaElement",
+  "HTMLCanvasElement",
+  "HTMLButtonElement",
+  "HTMLDivElement",
 ];
 const DOM_ELEMENT_METHOD_PRESENT = "(static_cast<int>(({receiver}).nodeType) == 1)";
 
@@ -52,11 +57,13 @@ const EVENT_RECEIVER_TYPES = [
   // `EventTarget.addEventListener(type, listener)` declare.
   "Event",
   "PointerEvent",
+  "MouseEvent",
   "PressEvent",
   "PressEventArgument",
   "TouchEvent",
   "RotaryEvent",
   "WheelEvent",
+  "KeyboardEvent",
   // `InputEvent` and `KeyEvent` (index.d.ts) are the same one runtime struct:
   // the engine dispatches `PointerEvent&` for `input`/`keydown` exactly as it
   // does for the pointer types, with `target`/`currentTarget`/`keyCode` already
@@ -402,15 +409,14 @@ export function createGeaHostShims(): HostShimDefinitions {
           // the app died on the first keystroke in any `<input>` / `<textarea>`.
           InputEvent: "gea::framework::events::PointerEvent",
           KeyEvent: "gea::framework::events::PointerEvent",
-          // `InputEvent.target` / `.currentTarget`. Declared as `InputEventTarget`
-          // (an `Element` with a `value: string`); at runtime it is the engine's own
-          // `EventTarget` -- a node id plus attribute accessors -- which is where
-          // `value` actually lives (the text bridge stores it as the `value`
-          // attribute). v1 emitted exactly this:
-          // `event.currentTarget.getAttribute("value")`.
+          MouseEvent: "gea::framework::events::PointerEvent",
+          KeyboardEvent: "gea::framework::events::PointerEvent",
           InputEventTarget: "gea::framework::events::EventTarget",
           GeaWindow: "gea::host::WindowFacade",
           GeaHTMLIFrameElementInterface: "gea::host::HTMLIFrameElementInterface",
+          GeaHTMLInputElementInterface: "gea::host::HTMLInputElementInterface",
+          GeaHTMLTextAreaElementInterface: "gea::host::HTMLTextAreaElementInterface",
+          GeaHTMLCanvasElementInterface: "gea::host::HTMLCanvasElementInterface",
           GeaDocumentSelection: "gea::host::SelectionFacade",
           PressEventTarget: "gea::framework::events::EventTarget",
           // gea-embedded's own element interfaces (index.d.ts) — without these a
@@ -429,6 +435,11 @@ export function createGeaHostShims(): HostShimDefinitions {
           VirtualListElement: "gea::embedded::ui::NodeHandle",
           ButtonElement: "gea::embedded::ui::NodeHandle",
           InputElement: "gea::embedded::ui::NodeHandle",
+          HTMLInputElement: "gea::embedded::ui::NodeHandle",
+          HTMLTextAreaElement: "gea::embedded::ui::NodeHandle",
+          HTMLCanvasElement: "gea::embedded::ui::NodeHandle",
+          HTMLButtonElement: "gea::embedded::ui::NodeHandle",
+          HTMLDivElement: "gea::embedded::ui::NodeHandle",
           // The result of `fetch(...)` flows as the concrete C++ struct (which carries
           // `ok`/`status`/`body` data members plus `text()`/`bytes()`/`arrayBuffer()`
           // methods), not a `gea_cpp_value` record — so `await fetch(url).arrayBuffer()`
@@ -582,9 +593,15 @@ export function createGeaHostShims(): HostShimDefinitions {
           // NVS-backed facade rather than the standalone in-memory runtime store. This
           // also makes the `localStorage.length` property read lower to the facade.
           localStorage: "gea::host::Storage",
+          HTMLInputElement: "gea::host::htmlInputElementInterface",
+          HTMLTextAreaElement: "gea::host::htmlTextAreaElementInterface",
+          HTMLCanvasElement: "gea::host::htmlCanvasElementInterface",
         },
         hostInstanceTests: {
           "gea::host::HTMLIFrameElementInterface": "gea::host::isHtmlIFrame",
+          "gea::host::HTMLInputElementInterface": "gea::host::isHtmlInput",
+          "gea::host::HTMLTextAreaElementInterface": "gea::host::isHtmlTextArea",
+          "gea::host::HTMLCanvasElementInterface": "gea::host::isHtmlCanvas",
         },
         // The C++ type of each object named above, read off the host's own headers
         // (`packages/host/include/host/{navigator,window,storage}.h`). See
@@ -602,6 +619,9 @@ export function createGeaHostShims(): HostShimDefinitions {
           // two names differ here where they coincide for the other two rows,
           // which is precisely why this table cannot be derived from its sibling.
           localStorage: "gea::host::StorageFacade",
+          HTMLInputElement: "gea::host::HTMLInputElementInterface",
+          HTMLTextAreaElement: "gea::host::HTMLTextAreaElementInterface",
+          HTMLCanvasElement: "gea::host::HTMLCanvasElementInterface",
         },
         hostNamespaces: {
           CSS: "gea::host::css",
@@ -712,6 +732,11 @@ export function createGeaHostShims(): HostShimDefinitions {
             addEventListener: "gea::host::window.addEventListener",
             getSelection: "gea::host::window.getSelection",
             removeEventListener: "gea::host::window.removeEventListener",
+            setTimeout: "gea::host::setTimeout",
+            clearTimeout: "gea::host::clearTimeout",
+            setInterval: "gea::host::setInterval",
+            clearInterval: "gea::host::clearInterval",
+            requestAnimationFrame: "gea::host::requestAnimationFrame",
           },
           // Free functions in `gea::host::console` (geatsc's `gea_runtime.h`
           // declares them unconditionally, outside any `GEA_HOST_DECLARED` guard,
@@ -2009,6 +2034,9 @@ export function createGeaHostShims(): HostShimDefinitions {
           window: {
             document: "gea::host::documentValue",
             HTMLIFrameElement: "gea::host::htmlIFrameElementInterface",
+            HTMLInputElement: "gea::host::htmlInputElementInterface",
+            HTMLTextAreaElement: "gea::host::htmlTextAreaElementInterface",
+            HTMLCanvasElement: "gea::host::htmlCanvasElementInterface",
             ErrorEvent: "gea::Undefined{}",
             attachEvent: "gea::Undefined{}",
             detachEvent: "gea::Undefined{}",
@@ -2018,6 +2046,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             innerHeight: "gea::host::window.innerHeight",
             scrollX: "gea::host::window.scrollX",
             scrollY: "gea::host::window.scrollY",
+            devicePixelRatio: "gea::host::window.devicePixelRatio",
           },
           navigator: {
             // The C++ fields are `const char *`; JS strings compare by value,
@@ -2120,7 +2149,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           },
         },
         hostNamespacePropertyAccessors: {
-          window: ["innerWidth", "innerHeight", "scrollX", "scrollY"],
+          window: ["innerWidth", "innerHeight", "scrollX", "scrollY", "devicePixelRatio"],
           Display: [
             "ctx",
             "width",
@@ -2411,6 +2440,21 @@ export function createGeaHostShims(): HostShimDefinitions {
             returnType: "gea::host::HTMLIFrameElementInterface",
             receiverTypes: ["gea::host::WindowFacade", "GeaWindow"],
           }],
+          HTMLInputElement: [{
+            emit: "gea::host::htmlInputElementInterface",
+            returnType: "gea::host::HTMLInputElementInterface",
+            receiverTypes: ["gea::host::WindowFacade", "GeaWindow"],
+          }],
+          HTMLTextAreaElement: [{
+            emit: "gea::host::htmlTextAreaElementInterface",
+            returnType: "gea::host::HTMLTextAreaElementInterface",
+            receiverTypes: ["gea::host::WindowFacade", "GeaWindow"],
+          }],
+          HTMLCanvasElement: [{
+            emit: "gea::host::htmlCanvasElementInterface",
+            returnType: "gea::host::HTMLCanvasElementInterface",
+            receiverTypes: ["gea::host::WindowFacade", "GeaWindow"],
+          }],
           defaultView: [{
             emit: "gea::host::window",
             returnType: "gea::host::WindowFacade",
@@ -2463,6 +2507,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           }],
           scrollX: [{ emit: "({receiver}).scrollX()", returnType: "double", receiverTypes: ["gea::host::WindowFacade", "GeaWindow"] }],
           scrollY: [{ emit: "({receiver}).scrollY()", returnType: "double", receiverTypes: ["gea::host::WindowFacade", "GeaWindow"] }],
+          devicePixelRatio: [{ emit: "({receiver}).devicePixelRatio()", returnType: "double", receiverTypes: ["gea::host::WindowFacade", "GeaWindow"] }],
           documentElement: [{
             emit: "gea::embedded::ui::Document::instance().documentElement()",
             returnType: "gea::embedded::ui::NodeHandle",
@@ -4791,7 +4836,15 @@ export function createGeaHostShims(): HostShimDefinitions {
         // emit; receiverTypes bound the match to FetchResponse.
         nativeMemberMethods: {
           scrollTo: [{ receiverTypes: ["gea::host::WindowFacade", "GeaWindow"], emit: "({receiver}).scrollTo({arg0}, {arg1})", returnType: "void" }],
+          setTimeout: [{ receiverTypes: ["gea::host::WindowFacade", "GeaWindow"], emit: "gea::host::setTimeout({args})", returnType: "double" }],
+          clearTimeout: [{ receiverTypes: ["gea::host::WindowFacade", "GeaWindow"], emit: "gea::host::clearTimeout({args})", returnType: "void" }],
+          setInterval: [{ receiverTypes: ["gea::host::WindowFacade", "GeaWindow"], emit: "gea::host::setInterval({args})", returnType: "double" }],
+          clearInterval: [{ receiverTypes: ["gea::host::WindowFacade", "GeaWindow"], emit: "gea::host::clearInterval({args})", returnType: "void" }],
+          requestAnimationFrame: [{ receiverTypes: ["gea::host::WindowFacade", "GeaWindow"], emit: "gea::host::requestAnimationFrame({args})", returnType: "double" }],
           getSelection: [{ receiverTypes: ["gea::host::WindowFacade", "GeaWindow"], emit: "gea::host::window.getSelection()", returnType: "gea::host::SelectionFacade" }],
+          setPointerCapture: [{ receiverTypes: NODE_HANDLE_RECEIVER_TYPES, emit: "({receiver}).setPointerCapture(static_cast<int>({arg0}))", returnType: "void" }],
+          releasePointerCapture: [{ receiverTypes: NODE_HANDLE_RECEIVER_TYPES, emit: "({receiver}).releasePointerCapture(static_cast<int>({arg0}))", returnType: "void" }],
+          select: [{ receiverTypes: NODE_HANDLE_RECEIVER_TYPES, emit: "({receiver}).select()", returnType: "void" }],
           selectAllChildren: [{ receiverTypes: ["gea::host::SelectionFacade"], emit: "({receiver}).selectAllChildren({arg0})", returnType: "void" }],
           removeAllRanges: [{ receiverTypes: ["gea::host::SelectionFacade"], emit: "({receiver}).removeAllRanges()", returnType: "void" }],
           now: [{

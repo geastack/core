@@ -294,6 +294,9 @@ public:
  template<class Options> requires requires(const Options& options){options->preventScroll;}
  void focus(const Options& options) const {(void)options;focus();}
 	void blur() const;
+	void select() const;
+	void setPointerCapture(int pointerId) const;
+	void releasePointerCapture(int pointerId) const;
 	double canvasWidth() const;
 	double canvasHeight() const;
 	void setCanvasWidth(double w) const;

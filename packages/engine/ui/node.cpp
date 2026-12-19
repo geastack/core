@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "node.h"
 #include "child_node_list.h"
+#include "document.h"
 #include "tree_state.h"
 #include "internal.h"
 
@@ -319,6 +320,24 @@ void NodeHandle::pause() const
 {
 	if (!valid() || std::strcmp(tagName(), "audio") != 0) return;
 	gea::host::HTMLAudioElement(*this).pause();
+}
+
+void NodeHandle::select() const
+{
+	if (!valid()) return;
+	Document::instance().selectAllChildren(*this);
+}
+
+void NodeHandle::setPointerCapture(int pointerId) const
+{
+	if (!valid()) return;
+	Tree::instance().setPointerCapture(id(), pointerId);
+}
+
+void NodeHandle::releasePointerCapture(int pointerId) const
+{
+	if (!valid()) return;
+	Tree::instance().releasePointerCapture(id(), pointerId);
 }
 
 double NodeHandle::canvasWidth() const

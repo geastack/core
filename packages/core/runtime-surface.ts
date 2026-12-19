@@ -34,6 +34,13 @@ export type {
   CanvasRenderingContext2D,
   TextMetrics,
   Element,
+  HTMLElement,
+  HTMLInputElement,
+  HTMLTextAreaElement,
+  HTMLCanvasElement,
+  HTMLButtonElement,
+  MouseEvent,
+  KeyboardEvent,
 } from './index'
 
 /**
