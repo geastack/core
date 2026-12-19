@@ -779,6 +779,11 @@ void DisplayBackend::setEpaperGrayscale(bool enabled) { (void)enabled; }
 // `setEpaperGrayscale` above: there is no e-paper panel behind a native test.
 void DisplayBackend::setEpaperFullOnCover(bool enabled) { (void)enabled; }
 void DisplayBackend::setEpaperPixelDrive(bool enabled) { (void)enabled; }
+void DisplayBackend::setEpaperPixelDriveCleaning(double cleanScans, double hardCapScans)
+{
+	(void)cleanScans;
+	(void)hardCapScans;
+}
 double DisplayBackend::nativeWidth() { return static_cast<double>(detail::DisplayOrientationState::nativeWidth()); }
 double DisplayBackend::nativeHeight() { return static_cast<double>(detail::DisplayOrientationState::nativeHeight()); }
 std::string DisplayBackend::orientation() { return detail::DisplayOrientationState::orientationString(); }

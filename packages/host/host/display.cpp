@@ -118,6 +118,13 @@ extern "C" __attribute__((weak)) void gea_epaper_set_pixel_drive(int enabled)
   (void)enabled;
 }
 
+// Pixel drive's cleaning flash thresholds, in scans. -1 = unchanged, 0 = off.
+extern "C" __attribute__((weak)) void gea_epaper_set_pixel_drive_cleaning(int cleanScans, int hardCapScans)
+{
+  (void)cleanScans;
+  (void)hardCapScans;
+}
+
 void DisplayBackend::setEpaperRefreshConfig(double fullRefreshEveryPartials,
                                             double fullRefreshHardCapPartials,
                                             double fastStreakWindowMs,
@@ -146,6 +153,10 @@ void DisplayBackend::setEpaperFullOnCover(bool enabled) {
 
 void DisplayBackend::setEpaperPixelDrive(bool enabled) {
   gea_epaper_set_pixel_drive(enabled ? 1 : 0);
+}
+
+void DisplayBackend::setEpaperPixelDriveCleaning(double cleanScans, double hardCapScans) {
+  gea_epaper_set_pixel_drive_cleaning(static_cast<int>(cleanScans), static_cast<int>(hardCapScans));
 }
 
 double DisplayBackend::nativeWidth() {

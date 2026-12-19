@@ -360,6 +360,11 @@ declare const __gea_Display: {
     // Per-pixel drive (SSD1681): only changed pixels are driven, in ~20 ms
     // scans; analog supply off when idle. Omit to leave unchanged.
     pixelDrive?: boolean
+    // Pixel drive's cleaning flash: after pixelDriveCleanScans scans once the
+    // screen is idle, and after pixelDriveHardCapScans even mid-animation.
+    // 0 turns either trigger off. Omit to leave unchanged.
+    pixelDriveCleanScans?: number
+    pixelDriveHardCapScans?: number
   }): void
   // Force a full (flashing, anti-ghost) refresh of the current frame now.
   epaperFullRefresh(): void

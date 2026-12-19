@@ -2293,11 +2293,28 @@ export interface DisplayEpaperRefreshConfig {
    * the pulses in flight and returns to the waveform without a flash. While
    * it is on, epaperFullRefresh() re-drives every pixel for its full pulse
    * budget, which clears leftover gray without flashing; the driver still
-   * runs a flashing full refresh by itself after a long run of scans.
-   * Ignored while grayscale is on.
+   * runs a flashing full refresh by itself (see pixelDriveCleanScans and
+   * pixelDriveHardCapScans). Ignored while grayscale is on.
    * Omit to leave unchanged.
    */
   pixelDrive?: boolean
+  /**
+   * Pixel drive's cleaning flash, counted in scans: once this many scans have
+   * run since the last full refresh, the next moment nothing is left to drive
+   * gets a flashing full refresh, which clears the ghosting short drives build
+   * up. Continuous animation postpones it; pixelDriveHardCapScans bounds that.
+   * 0 turns it off. The board sets the default (2400 on the Waveshare
+   * ESP32-S3-ePaper-1.54). Omit to leave unchanged.
+   */
+  pixelDriveCleanScans?: number
+  /**
+   * The bound on pixelDriveCleanScans: once this many scans have run since the
+   * last full refresh, the flash runs even while pixels are still being
+   * driven, so a non-stop animation is still cleaned. 0 turns the bound off,
+   * so only an idle screen is cleaned. The board sets the default (7200 on the
+   * Waveshare ESP32-S3-ePaper-1.54). Omit to leave unchanged.
+   */
+  pixelDriveHardCapScans?: number
 }
 
 export type DisplayOrientation =
