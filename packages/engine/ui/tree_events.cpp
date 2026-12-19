@@ -1045,6 +1045,25 @@ bool attributeAffectsRendering(const Node &node, const char *attrName)
 	return false;
 }
 
+// A cell's colspan or rowspan decides where its table's grid layout places it
+// and every cell after it (placeTableCells in layout.cpp), so a change lays out
+// the cell, the contents boxes it sits in and the table again.
+void noteTableSpanAttribute(int node, const char *attrName)
+{
+	if (!sameName(attrName, "colspan") && !sameName(attrName, "rowspan")) return;
+	auto &state = treeState();
+	for (int n = node; n >= 0; n = state.nodes[n].parent) {
+		Node &target = state.nodes[n];
+		target.render.dirty = 1;
+		target.render.layout_dirty = 1;
+#if GEA_CSS_SCROLLING
+		target.render.non_scroll_dirty = 1;
+#endif
+		if (n != node && target.computedStyle().display != kDisplayContents) break;
+	}
+	state.displayListDirty = true;
+}
+
 int imageFitAttributeValue(const char *value)
 {
 	if (!value) return 0;
@@ -1117,6 +1136,7 @@ void Tree::setAttribute(int node, const char *name, const char *value)
 		StyleSheet::instance().recomputeSubtree(node);
 	}
 	applyAudioAttribute(*this, node, name, value ? value : "");
+	noteTableSpanAttribute(node, name);
 	if (state.nodes[node].type == NodeType::VirtualList) VirtualListRenderer::configureAttribute(node, name, value);
 	if (state.nodes[node].type == NodeType::Lottie) LottieRenderer::configureAttribute(node, name, value);
 	// Tree::setText marks render.dirty + non_scroll_dirty so the
@@ -1153,6 +1173,7 @@ void Tree::removeAttribute(int node, const char *name)
 	const bool hadAttribute = rd->attributes.remove(name);
 	if (!hadAttribute) return;
 	if (state.nodes[node].type == NodeType::Lottie) LottieRenderer::configureAttribute(node, name, nullptr);
+	noteTableSpanAttribute(node, name);
 	if (isImageDimensionAttribute(state.nodes[node], name)) {
 		StyleSheet::instance().recomputeSubtree(node);
 	}

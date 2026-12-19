@@ -422,6 +422,7 @@ std::string NativeComputedStyle::display() const
 	case kDisplayNone: return "none";
 	case kDisplayFlex: return "flex";
 	case kDisplayGrid: return "grid";
+	case kDisplayContents: return "contents";
 	default: return LayoutEngine::isCssInlineLevelBox(node) ? "inline" : "block";
 	}
 }

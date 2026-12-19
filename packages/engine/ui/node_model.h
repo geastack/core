@@ -134,6 +134,9 @@ inline constexpr int8_t kDisplayBlock = 0;
 inline constexpr int8_t kDisplayNone = 1;
 inline constexpr int8_t kDisplayGrid = 2;
 inline constexpr int8_t kDisplayFlex = 3;
+// `display: contents`: the element makes no box of its own and its children
+// take part in its parent's formatting (a flex row's items, a grid's cells).
+inline constexpr int8_t kDisplayContents = 4;
 inline constexpr int kPositionFixed = 3;
 inline bool isOutOfFlowPosition(int position) { return position == 1 || position == kPositionFixed; }
 // Existing alignment values occupy the low nibble. Overflow-position is
@@ -571,7 +574,7 @@ static_assert(GEA_CSS_RARE_STYLE || std::is_empty<RareStyle>::value, "An unguard
 
 struct ComputedStyle {
 	bool operator==(const ComputedStyle &) const = default;
-	uint8_t display : 2;
+	uint8_t display : 3;
 	// True iff the `display` property was explicitly authored (a CSS rule or
 	// inline style set it), as opposed to the kDisplayBlock default. Lets the
 	// inline-formatting heuristic distinguish an explicit `display:block` on an

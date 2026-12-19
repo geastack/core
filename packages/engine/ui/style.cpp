@@ -5049,6 +5049,13 @@ int displayValue(const std::string &value)
 	if (value == "none") return kDisplayNone;
 	if (value == "grid" || value == "inline-grid") return kDisplayGrid;
 	if (value == "flex" || value == "inline-flex") return kDisplayFlex;
+	if (value == "contents") return kDisplayContents;
+	// Tables are laid out as grids (placeTableCells in layout.cpp): the table is the grid,
+	// its rows and row groups make no box, and its cells are the grid's items.
+	if (value == "table" || value == "inline-table") return kDisplayGrid;
+	if (value == "table-row" || value == "table-row-group" || value == "table-header-group" ||
+	    value == "table-footer-group")
+		return kDisplayContents;
 	return kDisplayBlock;
 }
 

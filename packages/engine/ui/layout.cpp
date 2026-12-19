@@ -113,10 +113,17 @@ bool isLineBreak(const Node &node)
 }
 
 
+bool isContentsBox(const Node &node)
+{
+	return node.type == NodeType::View && node.computedStyle().display == kDisplayContents;
+}
+
 bool suppressAnonymousWhitespace(const Node *nodes, int parent, int child)
 {
 	const Node &text = nodes[child];
 	if (!isAnonymousTextNode(text)) return false;
+	// Inside `display: contents` the text is a child of the box above it.
+	while (isContentsBox(nodes[parent]) && nodes[parent].parent >= 0) parent = nodes[parent].parent;
 	if (text.text.empty()) return true;
 	if ((text.computedStyle().white_space != 0 && text.computedStyle().white_space != 1) || text.text.find_first_not_of(" \t\r\n\f") != std::string::npos) return false;
 	if (nodes[parent].computedStyle().display == kDisplayFlex || isDisplayGrid(nodes[parent].computedStyle())) return true;
@@ -482,6 +489,79 @@ GridAxisPlacement gridAxisPlacement(int start, int end, int explicitTracks, bool
 	if (p.start != kUnset && p.end != kUnset) p.span = std::min(kMaxGridLayoutTracks, p.end - p.start);
 	return p;
 }
+
+#if GEA_CSS_GRID
+// HTML table placement. A table is a grid whose rows and row groups make no
+// box (`display: contents`, set when the elements are created), so its cells
+// are the grid's items; this gives each cell its row and column, honouring
+// colspan, rowspan and the rows a rowspan covers, and puts a caption above
+// the rows across every column. It runs inside the table's own grid layout,
+// reading the cells' attributes there, so a row added later or a changed span
+// needs no bookkeeping of its own, and no other grid pays for it beyond one
+// tag compare.
+struct TableCellPlacement {
+	int node, row, column, rows, columns;
+};
+
+int tableSpanAttribute(int node, const char *name, int limit)
+{
+	const char *text = Tree::instance().getAttribute(node, name);
+	if (!text || !*text) return 1;
+	const long value = std::strtol(text, nullptr, 10);
+	// rowspan="0" spans to the end of its row group in HTML; one row here.
+	if (value < 1) return 1;
+	return static_cast<int>(std::min<long>(value, std::max(1, limit)));
+}
+
+bool placeTableCells(const Node *nodes, int table, std::vector<TableCellPlacement> &cells)
+{
+	static const int16_t tableTag = internTag("table");
+	if (nodes[table].tag_id != tableTag) return false;
+	static const int16_t trTag = internTag("tr"), tdTag = internTag("td"), thTag = internTag("th"),
+	                     theadTag = internTag("thead"), tbodyTag = internTag("tbody"), tfootTag = internTag("tfoot"),
+	                     captionTag = internTag("caption");
+	constexpr int kWords = (kMaxGridLayoutTracks + 63) / 64;
+	struct Taken { uint64_t bits[kWords] = {}; };
+	std::vector<Taken> taken;
+	auto isTaken = [&](int row, int column) {
+		return row < static_cast<int>(taken.size()) && (taken[row].bits[column / 64] >> (column % 64)) & 1;
+	};
+	int row = 0, columns = 0, caption = -1;
+	auto placeRow = [&](int tr) {
+		if (!isContentsBox(nodes[tr]) || isLayoutExcluded(nodes[tr]) || row >= kMaxGridLayoutTracks) return;
+		int column = 0;
+		for (int c = nodes[tr].first_child; c >= 0; c = nodes[c].next_sibling) {
+			const Node &cell = nodes[c];
+			if ((cell.tag_id != tdTag && cell.tag_id != thTag) || isLayoutExcluded(cell)) continue;
+			while (column < kMaxGridLayoutTracks && isTaken(row, column)) ++column;
+			if (column >= kMaxGridLayoutTracks) break;
+			const int span = tableSpanAttribute(c, "colspan", kMaxGridLayoutTracks - column);
+			const int rows = tableSpanAttribute(c, "rowspan", kMaxGridLayoutTracks - row);
+			if (static_cast<int>(taken.size()) < row + rows) taken.resize(row + rows);
+			for (int y = row; y < row + rows; ++y)
+				for (int x = column; x < column + span; ++x) taken[y].bits[x / 64] |= uint64_t{1} << (x % 64);
+			cells.push_back({c, row, column, rows, span});
+			column += span;
+			columns = std::max(columns, column);
+		}
+		++row;
+	};
+	for (int c = nodes[table].first_child; c >= 0; c = nodes[c].next_sibling) {
+		const int16_t tag = nodes[c].tag_id;
+		if (tag == trTag) placeRow(c);
+		else if (tag == captionTag && caption < 0 && !isLayoutExcluded(nodes[c])) caption = c;
+		else if ((tag == theadTag || tag == tbodyTag || tag == tfootTag) && isContentsBox(nodes[c]) && !isLayoutExcluded(nodes[c]))
+			for (int r = nodes[c].first_child; r >= 0; r = nodes[r].next_sibling)
+				if (nodes[r].tag_id == trTag) placeRow(r);
+	}
+	if (caption >= 0) {
+		for (auto &cell : cells) cell.row = std::min(cell.row + 1, kMaxGridLayoutTracks - cell.rows);
+		cells.push_back({caption, 0, 0, 1, std::max(columns, 1)});
+	}
+	std::sort(cells.begin(), cells.end(), [](const TableCellPlacement &a, const TableCellPlacement &b) { return a.node < b.node; });
+	return true;
+}
+#endif
 
 bool gridAxisReversed(const Node &parent, bool horizontal)
 {
@@ -1680,9 +1760,9 @@ private:
 		// Intrinsic measurements and automatic block sizes remain indefinite.
 		if (isRow_ && !intrinsicWidthConstraint(node_) && !node_.computedStyle().float_side &&
 		    !isIntrinsicSizeExpression(node_.computedStyle().width_expression) &&
-		    (node_.parent < 0 || Tree::instance().nodes()[node_.parent].computedStyle().display != kDisplayFlex)) return mainAvail_;
-		if (node_.parent >= 0) {
-			const Node &parent = Tree::instance().nodes()[node_.parent];
+		    (boxParent() < 0 || Tree::instance().nodes()[boxParent()].computedStyle().display != kDisplayFlex)) return mainAvail_;
+		if (boxParent() >= 0) {
+			const Node &parent = Tree::instance().nodes()[boxParent()];
 			if (parent.computedStyle().display == kDisplayFlex) {
 				const bool parentRow = flexRowDirection(parent.computedStyle()) != (writingMode(parent) != 0);
 				// A definite stretched cross size is known before the parent places
@@ -1694,6 +1774,15 @@ private:
 			}
 		}
 		return -1;
+	}
+
+	// The nearest ancestor that makes a box: display: contents ones make none.
+	int boxParent() const
+	{
+		const Node *nodes = Tree::instance().nodes();
+		int parent = node_.parent;
+		while (parent >= 0 && isContentsBox(nodes[parent])) parent = nodes[parent].parent;
+		return parent;
 	}
 
 	bool hasZeroBasisGrowItem() const
@@ -2368,6 +2457,7 @@ static bool isInlineLevelTagId(int16_t id)
 bool splitInlineWrapper(const Node *nodes, int id)
 {
 	const Node &n = nodes[id];
+	if (isContentsBox(n)) return true;
 	if (n.type != NodeType::View || n.computedStyle().display_explicit || n.computedStyle().display != kDisplayBlock ||
 	    !isInlineLevelTagId(n.tag_id) || n.computedStyle().float_side || isOutOfFlowPosition(n.computedStyle().position) ||
 	    !FlexLayoutPass::paintsNoBox(n) || boxInsets(n.computedStyle(), true) || boxInsets(n.computedStyle(), false) ||
@@ -2402,7 +2492,7 @@ void visitFormattingChildren(const Node *nodes, int parent, const Visit &visit, 
 {
 	const bool project = nodes[parent].computedStyle().display == kDisplayBlock && !nodes[parent].computedStyle().flex_direction_explicit;
 	for (int c = reverse ? nodes[parent].last_child : nodes[parent].first_child; c >= 0; c = reverse ? nodes[c].prev_sibling : nodes[c].next_sibling) {
-		if (project && splitInlineWrapper(nodes, c)) visitFormattingChildren(nodes, c, visit, reverse);
+		if (isContentsBox(nodes[c]) || (project && splitInlineWrapper(nodes, c))) visitFormattingChildren(nodes, c, visit, reverse);
 		else visit(c);
 	}
 }
@@ -2599,14 +2689,21 @@ private:
 	bool splitInlineChildren_ = false;
 	int collectFormattingChildren(int *children, int capacity)
 	{
-		if (node_.computedStyle().display != kDisplayBlock || node_.computedStyle().flex_direction_explicit)
-			return engine_.collectChildren(id_, children, capacity, true);
+		// A flex or grid container projects only `display: contents` children;
+		// a block also projects inline wrappers split by blocks.
+		const bool blockFlow = node_.computedStyle().display == kDisplayBlock && !node_.computedStyle().flex_direction_explicit;
+		if (!blockFlow) {
+			bool contents = false;
+			for (int c = node_.first_child; c >= 0 && !contents; c = nodes_[c].next_sibling) contents = isContentsBox(nodes_[c]) && !isLayoutExcluded(nodes_[c]);
+			if (!contents) return engine_.collectChildren(id_, children, capacity, true);
+		}
 		int count = 0;
 		auto collect = [&](auto &&self, int parent) -> void {
 			for (int c = nodes_[parent].first_child; c >= 0; c = nodes_[c].next_sibling) {
 				Node &child = nodes_[c];
-				if (isLayoutExcluded(child) || isOutOfFlowPosition(child.computedStyle().position) || suppressAnonymousWhitespace(nodes_, parent, c)) continue;
-				if (splitInlineWrapper(nodes_, c)) {
+				if (isStructuralNodeType(child.type)) continue;
+				if (isLayoutExcluded(child) || (isOutOfFlowPosition(child.computedStyle().position) && !isContentsBox(child)) || suppressAnonymousWhitespace(nodes_, parent, c)) continue;
+				if (isContentsBox(child) || (blockFlow && splitInlineWrapper(nodes_, c))) {
 					splitInlineChildren_ = true;
 					child.layout.x = child.layout.y = child.layout.width = child.layout.height = 0;
 #if GEA_CSS_SCROLLING
@@ -2618,6 +2715,18 @@ private:
 			}
 		};
 		collect(collect, id_);
+		if (!blockFlow) {
+			// The order collectChildren gives flex and grid items.
+			for (int i = 1; i < count; ++i) {
+				const int child = children[i];
+				int j = i;
+				while (j > 0 && nodes_[children[j - 1]].computedStyle().order > nodes_[child].computedStyle().order) {
+					children[j] = children[j - 1];
+					--j;
+				}
+				children[j] = child;
+			}
+		}
 		return count;
 	}
 
@@ -3323,12 +3432,24 @@ private:
 		int rowCount = std::max(childCount ? 1 : 0, int(rstyle(node_.computedStyle()).grid_row_count));
 		struct Placement { GridAxisPlacement column, row; };
 		std::vector<Placement> placements(childCount);
+		std::vector<TableCellPlacement> tableCells;
+		const bool table = placeTableCells(nodes_, id_, tableCells);
 		int columnOrigin = 0, rowOrigin = 0;
 		for (int i = 0; i < childCount; ++i) {
 			const auto &rs = rstyle(nodes_[children[i]].computedStyle());
 			auto &p = placements[i];
 			p.column = gridAxisPlacement(rs.grid_line[1], rs.grid_line[3], rstyle(node_.computedStyle()).grid_column_count, false);
 			p.row = gridAxisPlacement(rs.grid_line[0], rs.grid_line[2], rstyle(node_.computedStyle()).grid_row_count, false);
+			// A table cell takes the place its row and spans give it, unless its
+			// own CSS places it.
+			if (table && !rs.grid_line[0] && !rs.grid_line[1] && !rs.grid_line[2] && !rs.grid_line[3]) {
+				const auto cell = std::lower_bound(tableCells.begin(), tableCells.end(), children[i],
+				    [](const TableCellPlacement &entry, int node) { return entry.node < node; });
+				if (cell != tableCells.end() && cell->node == children[i]) {
+					p.column = {cell->column, cell->column + cell->columns, cell->columns};
+					p.row = {cell->row, cell->row + cell->rows, cell->rows};
+				}
+			}
 			if (p.column.start != kUnset) columnOrigin = std::max(columnOrigin, -p.column.start);
 			if (p.row.start != kUnset) rowOrigin = std::max(rowOrigin, -p.row.start);
 			columnCount = std::max(columnCount, p.column.end == kUnset ? p.column.span : p.column.end);

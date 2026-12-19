@@ -223,6 +223,15 @@ NodeHandle Document::createElement(const char *tag) const
 	else if (lowered == "virtual-list") node = createVirtualList();
 	else node = createView();
 	if (!lowered.empty()) node.setTagName(lowered.c_str());
+	// Tables are laid out as grids: the table is the grid, its rows and row
+	// groups make no box, and the grid layout places the cells
+	// (placeTableCells in layout.cpp). Defaults, so an app's CSS still wins.
+	if (node.valid()) {
+		if (lowered == "table")
+			Tree::instance().setDefaultStyle(node.id(), Property::Display, kDisplayGrid);
+		else if (lowered == "tr" || lowered == "thead" || lowered == "tbody" || lowered == "tfoot")
+			Tree::instance().setDefaultStyle(node.id(), Property::Display, kDisplayContents);
+	}
 	return node;
 }
 

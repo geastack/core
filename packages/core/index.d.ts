@@ -1177,6 +1177,12 @@ export interface ViewProps extends DataAttributes {
   children?: any
 }
 
+/** A table cell: the columns and rows it covers in its table's grid. */
+export interface TableCellProps extends NativeViewProps {
+  colspan?: number | string
+  rowspan?: number | string
+}
+
 export interface NativeViewProps extends DataAttributes, NativeEventAttributes {
   key?: string | number
   /** Accepted on both targets so a shared component can carry it; the native tree has no accessibility layer and ignores it. */
