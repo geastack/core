@@ -13980,6 +13980,10 @@ struct RuleIndex {
 	// Some ancestor compound has attribute tests or :not(): any class change may
 	// alter descendant matches (see SelectorPlan::ancestorConditional).
 	bool ancestorConditional = false;
+	// SelectorPlan::ancestorClassBits per rule index, for the candidate loop.
+	// Empty while no rule names an ancestor class; otherwise one word per rule,
+	// shared by every candidate cache entry.
+	std::vector<std::uint64_t> ancestorBits;
 	// CSS specificity per rule (indexed by rule index), packed as
 	// ids*10000 + (classes+pseudo-classes)*100 + (elements+pseudo-elements). Used to
 	// order the cascade: a more-specific rule wins over a less-specific one
@@ -14073,6 +14077,8 @@ void rebuildRuleIndexIfNeeded()
 	g_ruleIndex.ancestorClasses.clear();
 	g_ruleIndex.ancestorTags.clear();
 	g_ruleIndex.ancestorConditional = false;
+	g_ruleIndex.ancestorBits.clear();
+	g_ruleIndex.ancestorBits.shrink_to_fit();
 	const auto &list = rules();
 	g_ruleIndex.specificity.assign(list.size(), 0);
 	g_ruleIndex.writeMasks.assign(list.size(), {});
@@ -14129,6 +14135,10 @@ void rebuildRuleIndexIfNeeded()
 					if (tag >= 0) g_ruleIndex.ancestorTags.insert(tag);
 				}
 				if (plan->ancestorConditional) g_ruleIndex.ancestorConditional = true;
+				if (plan->ancestorClassBits) {
+					if (g_ruleIndex.ancestorBits.empty()) g_ruleIndex.ancestorBits.assign(list.size(), 0);
+					g_ruleIndex.ancestorBits[i] = plan->ancestorClassBits;
+				}
 			}
 			break;
 		}
@@ -16388,9 +16398,22 @@ void buildActiveRulePlanForNode(int selectorNode, ActiveRulePlan &plan)
 			return;
 		}
 		if (const RuleCandidateCacheEntry *candidateEntry = cachedRuleCandidateEntryForSignature(signature)) {
-			for (std::size_t i = 0, n = candidateEntry->rules.size(); i < n; ++i) {
-				const int ri = candidateEntry->rules[i];
-				addCachedActiveCandidateRule(plan, selectorNode, ri, ruleList, mediaMatches, &signature);
+			const auto &ancestorBits = g_ruleIndex.ancestorBits;
+			if (!ancestorBits.empty()) {
+				// A rule needing an ancestor class this node's ancestors lack is
+				// skipped on one mask test, before any lookup or match.
+				const std::uint64_t nodeBits = ancestorClassBitsOf(selectorNode);
+				for (std::size_t i = 0, n = candidateEntry->rules.size(); i < n; ++i) {
+					const int ri = candidateEntry->rules[i];
+					if (static_cast<std::size_t>(ri) < ancestorBits.size() && (ancestorBits[static_cast<std::size_t>(ri)] & ~nodeBits))
+						continue;
+					addCachedActiveCandidateRule(plan, selectorNode, ri, ruleList, mediaMatches, &signature);
+				}
+			} else {
+				for (std::size_t i = 0, n = candidateEntry->rules.size(); i < n; ++i) {
+					const int ri = candidateEntry->rules[i];
+					addCachedActiveCandidateRule(plan, selectorNode, ri, ruleList, mediaMatches, &signature);
+				}
 			}
 			collapseShadowedActiveRules(plan);
 			if (candidateEntry->signatureLocal)
