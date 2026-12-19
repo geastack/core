@@ -420,6 +420,8 @@ public:
   static void setEpaperFullOnCover(bool enabled);
   // Per-pixel drive on e-paper boards that support it (weak-hooked no-op elsewhere).
   static void setEpaperPixelDrive(bool enabled);
+  // Pixel drive's cleaning flash thresholds in scans: -1 = unchanged, 0 = off.
+  static void setEpaperPixelDriveCleaning(double cleanScans, double hardCapScans);
   static double nativeWidth();
   static double nativeHeight();
   static std::string orientation();

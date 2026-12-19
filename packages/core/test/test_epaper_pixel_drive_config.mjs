@@ -1,6 +1,7 @@
-// Display.setEpaperRefreshConfig({ pixelDrive }) through the production facade:
-// true and false reach the backend, an omitted field makes no call, so the
-// board keeps its previous setting. Also guards the native test host, which
+// Display.setEpaperRefreshConfig({ pixelDrive, pixelDriveCleanScans,
+// pixelDriveHardCapScans }) through the production facade: set values reach the
+// backend, omitted fields make no call or pass -1, so the board keeps its
+// previous setting. Also guards the native test host, which
 // replaces host/display.cpp and must define every e-paper backend method.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -23,7 +24,7 @@ function slice(source, begin, end) {
 }
 
 const epaperMethods = [...backends.matchAll(/static void (setEpaper\w+|epaper\w+)\(/g)].map((m) => m[1])
-assert.ok(epaperMethods.includes('setEpaperPixelDrive'))
+assert.ok(epaperMethods.includes('setEpaperPixelDrive') && epaperMethods.includes('setEpaperPixelDriveCleaning'))
 for (const method of epaperMethods) {
   assert.match(testHost, new RegExp(`DisplayBackend::${method}\\(`), `native_test_host.cpp must define DisplayBackend::${method}`)
 }
@@ -44,6 +45,14 @@ struct DisplayBackend {
   static void setEpaperGrayscale(bool) {}
   static void setEpaperFullOnCover(bool) {}
   static void setEpaperPixelDrive(bool enabled) { ++pixelDriveCalls; pixelDrive = enabled; }
+  static inline int cleaningCalls = 0;
+  static inline double cleanScans = -2;
+  static inline double hardCapScans = -2;
+  static void setEpaperPixelDriveCleaning(double clean, double hardCap) {
+    ++cleaningCalls;
+    cleanScans = clean;
+    hardCapScans = hardCap;
+  }
 };
 }  // namespace gea::framework::display
 namespace gea::host {
@@ -58,49 +67,64 @@ ${slice(facade, '  template <typename ConfigArg>\n  void setEpaperRefreshConfig'
 }  // namespace gea::host
 
 using gea::framework::display::DisplayBackend;
+using Flag = std::optional<bool>;
+using Count = std::optional<double>;
 
 struct Empty {};
-struct Typed { std::optional<bool> pixelDrive; };
+struct Typed { Flag pixelDrive; Count pixelDriveCleanScans; Count pixelDriveHardCapScans; };
 struct TypedRef {
   const Typed *record;
   const Typed *operator->() const { return record; }
   const Typed &operator*() const { return *record; }
 };
 struct Literal {
-  std::optional<bool> value;
+  Count value;
   bool is_nullish() const { return !value.has_value(); }
-  explicit operator double() const { return *value ? 1.0 : 0.0; }
+  explicit operator double() const { return *value; }
 };
 struct Record {
-  std::optional<bool> pixelDrive;
+  Typed fields;
   Literal record_get_literal(const char *key) const {
-    return std::strcmp(key, "pixelDrive") == 0 ? Literal{pixelDrive} : Literal{};
+    if (std::strcmp(key, "pixelDrive") == 0 && fields.pixelDrive) return Literal{*fields.pixelDrive ? 1.0 : 0.0};
+    if (std::strcmp(key, "pixelDriveCleanScans") == 0) return Literal{fields.pixelDriveCleanScans};
+    if (std::strcmp(key, "pixelDriveHardCapScans") == 0) return Literal{fields.pixelDriveHardCapScans};
+    return Literal{};
   }
 };
+
+void expect(int driveCalls, bool drive, int cleaningCalls, double clean, double hardCap) {
+  assert(DisplayBackend::pixelDriveCalls == driveCalls && DisplayBackend::pixelDrive == drive);
+  assert(DisplayBackend::cleaningCalls == cleaningCalls);
+  assert(DisplayBackend::cleanScans == clean && DisplayBackend::hardCapScans == hardCap);
+}
 
 template <typename Make>
 void exercise(Make make) {
   const gea::host::DisplayFacade display;
-  DisplayBackend::pixelDriveCalls = 0;
+  DisplayBackend::pixelDriveCalls = DisplayBackend::cleaningCalls = 0;
   DisplayBackend::pixelDrive = false;
-  display.setEpaperRefreshConfig(make(true));
-  assert(DisplayBackend::pixelDriveCalls == 1 && DisplayBackend::pixelDrive);
-  display.setEpaperRefreshConfig(make(std::nullopt));
-  assert(DisplayBackend::pixelDriveCalls == 1 && DisplayBackend::pixelDrive);
-  display.setEpaperRefreshConfig(make(false));
-  assert(DisplayBackend::pixelDriveCalls == 2 && !DisplayBackend::pixelDrive);
-  display.setEpaperRefreshConfig(make(std::nullopt));
-  assert(DisplayBackend::pixelDriveCalls == 2 && !DisplayBackend::pixelDrive);
+  DisplayBackend::cleanScans = DisplayBackend::hardCapScans = -2;
+  display.setEpaperRefreshConfig(make({true, {}, {}}));
+  expect(1, true, 0, -2, -2);
+  display.setEpaperRefreshConfig(make({{}, {}, {}}));
+  expect(1, true, 0, -2, -2);
+  display.setEpaperRefreshConfig(make({{}, 1200, {}}));
+  expect(1, true, 1, 1200, -1);
+  display.setEpaperRefreshConfig(make({{}, {}, 0}));
+  expect(1, true, 2, -1, 0);
+  display.setEpaperRefreshConfig(make({false, 600, 3600}));
+  expect(2, false, 3, 600, 3600);
+  display.setEpaperRefreshConfig(make({{}, {}, {}}));
+  expect(2, false, 3, 600, 3600);
 }
 
 int main() {
-  DisplayBackend::pixelDriveCalls = 0;
   gea::host::DisplayFacade{}.setEpaperRefreshConfig(Empty{});
-  assert(DisplayBackend::pixelDriveCalls == 0);
-  exercise([](std::optional<bool> v) { return Typed{v}; });
+  assert(DisplayBackend::pixelDriveCalls == 0 && DisplayBackend::cleaningCalls == 0);
+  exercise([](Typed fields) { return fields; });
   static Typed shared;
-  exercise([](std::optional<bool> v) { shared = Typed{v}; return TypedRef{&shared}; });
-  exercise([](std::optional<bool> v) { return Record{v}; });
+  exercise([](Typed fields) { shared = fields; return TypedRef{&shared}; });
+  exercise([](Typed fields) { return Record{fields}; });
 }
 `
 
