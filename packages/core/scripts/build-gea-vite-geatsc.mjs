@@ -3141,7 +3141,8 @@ function parseStaticGridTemplateTrack(rawToken) {
   if (lower.endsWith('fr')) {
     const number = Number(lower.slice(0, -2).trim())
     if (!Number.isFinite(number)) return null
-    return { type: 2, value: Math.max(1, roundCssNumber(number)), length: zeroStaticLengthSpec() }
+    // Hundredths of an fr, as the engine stores them (style.cpp compileGridTrackSpec).
+    return { type: 2, value: Math.min(32000, Math.max(1, roundCssNumber(number * 100))), length: zeroStaticLengthSpec() }
   }
   const length = parseStaticCssLengthSpec(token)
   if (!length) return null

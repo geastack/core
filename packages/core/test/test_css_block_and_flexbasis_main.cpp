@@ -485,12 +485,13 @@ void testCachedGridTemplateRulesApply()
 	expectEqual(rs.grid_column_type[3], 0, "grid-template-cache: column 3 auto");
 	expectEqual(rs.grid_column_value[0], 20, "grid-template-cache: column 0 px");
 	expectEqual(rs.grid_column_value[1], 20, "grid-template-cache: column 1 px");
-	expectEqual(rs.grid_column_value[2], 1, "grid-template-cache: column 2 fr value");
+	// Flexible tracks are stored in hundredths of an fr.
+	expectEqual(rs.grid_column_value[2], 100, "grid-template-cache: column 2 fr value");
 	expectEqual(rs.grid_row_count, 2, "grid-template-cache: row count");
 	expectEqual(rs.grid_row_type[0], 1, "grid-template-cache: row 0 fixed");
 	expectEqual(rs.grid_row_type[1], 2, "grid-template-cache: row 1 fr");
 	expectEqual(rs.grid_row_value[0], 12, "grid-template-cache: row 0 px");
-	expectEqual(rs.grid_row_value[1], 2, "grid-template-cache: row 1 fr value");
+	expectEqual(rs.grid_row_value[1], 200, "grid-template-cache: row 1 fr value");
 }
 
 void testStaticCustomLengthExpressionPreResolves()

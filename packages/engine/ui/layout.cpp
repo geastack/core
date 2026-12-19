@@ -3319,13 +3319,17 @@ private:
 		}
 	}
 
+	// Flexible track values are hundredths of an fr (style.cpp), so 0.5fr is 50.
+	static constexpr int kFrUnit = 100;
+
 	void computeTrackSizes(int count,
 	                       const int8_t *types,
 	                       const int16_t *values,
 	                       const int *autoSizes,
 	                       int available,
 	                       int gap,
-	                       int *outSizes)
+	                       int *outSizes,
+	                       bool indefinite = false)
 	{
 		int fixedTotal = 0;
 		int totalFr = 0;
@@ -3342,26 +3346,66 @@ private:
 			}
 		}
 
+		if (indefinite && totalFr > 0) {
+			// CSS Grid "Find the Size of an fr" with indefinite free space: the
+			// flex fraction is the largest base size per fr (a factor below one
+			// counts as one), and each flexible track then takes the larger of
+			// its base size and its share of that fraction. The base sizes are
+			// the content contributions gathered in autoSizes.
+			int fraction = 0;
+			for (int i = 0; i < count; ++i) {
+				if (types[i] != 2) continue;
+				const int fr = values[i] > 0 ? values[i] : 1;
+				const int base = autoSizes ? autoSizes[i] : 0;
+				fraction = std::max(fraction, fr > kFrUnit ? (base * kFrUnit + fr - 1) / fr : base);
+			}
+			for (int i = 0; i < count; ++i) {
+				if (types[i] != 2) continue;
+				const int fr = values[i] > 0 ? values[i] : 1;
+				const int base = autoSizes ? autoSizes[i] : 0;
+				outSizes[i] = std::max(base, (fraction * fr + kFrUnit - 1) / kFrUnit);
+			}
+			return;
+		}
+
 		const int gapTotal = count > 1 ? (count - 1) * gap : 0;
 		int remaining = available - fixedTotal - gapTotal;
 		if (remaining < 0) remaining = 0;
-
-		int assignedFr = 0;
-		for (int i = 0; i < count; ++i) {
-			if (types[i] != 2) continue;
-			const int fr = values[i] > 0 ? values[i] : 1;
-			int size = totalFr > 0 ? remaining * fr / totalFr : 0;
-			outSizes[i] = size;
-			assignedFr += size;
-		}
-		if (totalFr > 0 && assignedFr < remaining) {
-			for (int i = count - 1; i >= 0; --i) {
-				if (types[i] == 2) {
-					outSizes[i] += remaining - assignedFr;
-					break;
-				}
+		if (totalFr <= 0) return;
+		// CSS Grid "Find the Size of an fr": the free space is shared by flex
+		// factor, divided by max(sum, 1) so factors summing to less than one
+		// take only that part of it. A track whose share would fall below its
+		// base size keeps the base size and leaves the sharing, which repeats.
+		uint64_t inflexible[(kMaxGridLayoutTracks + 63) / 64] = {};
+		int leftover = remaining, flexSum = totalFr;
+		for (bool restart = true; restart;) {
+			restart = false;
+			const int divisor = std::max(flexSum, kFrUnit);
+			const int64_t space = leftover;
+			for (int i = 0; i < count; ++i) {
+				if (types[i] != 2 || (inflexible[i / 64] >> (i % 64) & 1)) continue;
+				const int fr = values[i] > 0 ? values[i] : 1;
+				const int base = autoSizes ? autoSizes[i] : 0;
+				if (space * fr / divisor >= base) continue;
+				inflexible[i / 64] |= uint64_t{1} << (i % 64);
+				outSizes[i] = base;
+				leftover = std::max(0, leftover - base);
+				flexSum -= fr;
+				restart = true;
 			}
 		}
+		if (flexSum <= 0) return;
+		const int divisor = std::max(flexSum, kFrUnit);
+		const int flexTotal = static_cast<int>(static_cast<int64_t>(leftover) * flexSum / divisor);
+		int assignedFr = 0, last = -1;
+		for (int i = 0; i < count; ++i) {
+			if (types[i] != 2 || (inflexible[i / 64] >> (i % 64) & 1)) continue;
+			const int fr = values[i] > 0 ? values[i] : 1;
+			outSizes[i] = static_cast<int>(static_cast<int64_t>(leftover) * fr / divisor);
+			assignedFr += outSizes[i];
+			last = i;
+		}
+		if (last >= 0 && assignedFr < flexTotal) outSizes[last] += flexTotal - assignedFr;
 	}
 
 	int gridTrackTotalSize(int count, const int *sizes, int gap) const
@@ -3536,7 +3580,9 @@ private:
 		// Resolve increasing span lengths. Contributions with the same span
 		// share one set of base sizes and commit their maximum planned growth
 		// together, so source order cannot bias overlapping spans.
+		const bool indefiniteRows = allowAutosizeParent && !vertical && !hasExplicitHeight(node_);
 		for (bool columns : {true, false}) {
+			const bool frIsIntrinsic = !columns && indefiniteRows;
 			int *sizes = columns ? autoColumns : autoRows;
 			const int8_t *types = columns ? columnTypes : rowTypes;
 			const int16_t *values = columns ? columnValues : rowValues;
@@ -3554,13 +3600,24 @@ private:
 					const bool horizontal = columns != vertical;
 					const int size = horizontal ? child.layout.width + child.computedStyle().margin[1] + child.computedStyle().margin[3]
 					                            : child.layout.height + child.computedStyle().margin[0] + child.computedStyle().margin[2];
-					int occupied = (span - 1) * gap, autos = 0;
+					int occupied = (span - 1) * gap, autos = 0, frWeight = 0;
 					for (int t = p.start; t < p.end; ++t) {
 						occupied += types[t] == 1 ? values[t] : sizes[t];
 						if (types[t] == 0) ++autos;
+						else if (frIsIntrinsic && types[t] == 2) frWeight += values[t] > 0 ? values[t] : 1;
 					}
 					int extra = size - occupied;
-					for (int t = p.start; t < p.end && extra > 0 && autos; ++t) {
+					if (frWeight) {
+						// An item crossing flexible tracks grows only those, in
+						// proportion to their flex factors (CSS Grid 12.5, step 4).
+						for (int t = p.start; t < p.end && extra > 0 && frWeight; ++t) {
+							if (types[t] != 2) continue;
+							const int fr = values[t] > 0 ? values[t] : 1;
+							const int amount = static_cast<int>(static_cast<int64_t>(extra) * fr / frWeight);
+							planned[t] = std::max(planned[t], sizes[t] + amount);
+							extra -= amount; frWeight -= fr;
+						}
+					} else for (int t = p.start; t < p.end && extra > 0 && autos; ++t) {
 						if (types[t] != 0) continue;
 						const int amount = extra / autos;
 						planned[t] = std::max(planned[t], sizes[t] + amount);
@@ -3574,7 +3631,7 @@ private:
 		int columnSizes[kMaxGridLayoutTracks] = {0};
 		int rowSizes[kMaxGridLayoutTracks] = {0};
 		computeTrackSizes(columnCount, columnTypes, columnValues, autoColumns, vertical ? padHeight : padWidth, columnGap, columnSizes);
-		computeTrackSizes(rowCount, rowTypes, rowValues, autoRows, vertical ? padWidth : padHeight, rowGap, rowSizes);
+		computeTrackSizes(rowCount, rowTypes, rowValues, autoRows, vertical ? padWidth : padHeight, rowGap, rowSizes, indefiniteRows);
 		if (allowAutosizeParent && !hasExplicitWidth(node_) &&
 		    rstyle(node_.computedStyle()).grid_column_count == 0 && columnCount == 1 &&
 		    writingMode(node_) == 0 && node_.computedStyle().justify_content == 0) columnSizes[0] = padWidth;
@@ -3585,9 +3642,14 @@ private:
 			node_.layout.width = clampLayoutSize(node_, width, true);
 		}
 		if (allowAutosizeParent && !hasExplicitHeight(node_)) {
-			int height = boxInset(node_.computedStyle(), 0) + boxInset(node_.computedStyle(), 2);
-			height += vertical ? gridTrackTotalSize(columnCount, columnSizes, columnGap) : gridTrackTotalSize(rowCount, rowSizes, rowGap);
+			const int inset = boxInset(node_.computedStyle(), 0) + boxInset(node_.computedStyle(), 2);
+			const int height = inset + (vertical ? gridTrackTotalSize(columnCount, columnSizes, columnGap) : gridTrackTotalSize(rowCount, rowSizes, rowGap));
 			node_.layout.height = clampLayoutSize(node_, height, false);
+			// When min-height or max-height overrides the content height, the
+			// flexible rows are found again against that height as definite
+			// free space (CSS Grid "Expand Flexible Tracks").
+			if (indefiniteRows && node_.layout.height != height)
+				computeTrackSizes(rowCount, rowTypes, rowValues, autoRows, std::max(0, node_.layout.height - inset), rowGap, rowSizes);
 		}
 		// Auto-height grids first derive their size from intrinsic tracks.
 		// A definite size (including one assigned by the parent) can then

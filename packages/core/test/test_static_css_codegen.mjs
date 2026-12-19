@@ -162,7 +162,7 @@ assert.match(generated, /registerStaticColorVarRule\([^;]*"zoom",\s*gea::embedde
 assert.match(generated, /registerStaticFilterBlurRule\([^;]*"zoom",\s*\{gea::embedded::ui::StaticStyleLengthUnit::Px,\s*2\}/)
 assert.match(generated, /registerStaticBackgroundFullRule\([^;]*"scene"[^;]*"--base-1"[^;]*"--base-2"[^;]*"--base-3"/s)
 assert.match(generated, /registerStaticBoxShadowNoneRule\([^;]*"scene"/)
-assert.match(generated, /registerStaticGridTemplateRule\([^;]*"scene",\s*gea::embedded::ui::StaticStyleGridTemplateProperty::Columns[^;]*\{2,\s*1[^;]*\{0,\s*0[^;]*\{1,\s*0,\s*\{gea::embedded::ui::StaticStyleLengthUnit::Px,\s*19\}/s)
+assert.match(generated, /registerStaticGridTemplateRule\([^;]*"scene",\s*gea::embedded::ui::StaticStyleGridTemplateProperty::Columns[^;]*\{2,\s*100,[^;]*\{0,\s*0[^;]*\{1,\s*0,\s*\{gea::embedded::ui::StaticStyleLengthUnit::Px,\s*19\}/s)
 assert.match(generated, /registerStaticLengthSpecRule\([^;]*"scene",\s*gea::embedded::ui::StaticStyleLengthProperty::MaskImage,\s*\{gea::embedded::ui::StaticStyleLengthUnit::Px,\s*15\}/)
 assert.match(generated, /registerStaticLengthRule\([^;]*"auto-box",\s*gea::embedded::ui::StaticStyleLengthProperty::Width,\s*gea::embedded::ui::StaticStyleLengthUnit::Auto,\s*0/)
 assert.match(generated, /registerStaticLengthRule\([^;]*"auto-box",\s*gea::embedded::ui::StaticStyleLengthProperty::Height,\s*gea::embedded::ui::StaticStyleLengthUnit::Auto,\s*0/)

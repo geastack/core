@@ -10,7 +10,6 @@
 #include "tree_state.h"
 #include "tree_internal.h"
 #include "internal.h"
-#include <numeric>
 #include <image.h>
 #include "css/engine.h"
 #include "refresh_perf.h"
@@ -6898,8 +6897,9 @@ bool compileGridTrackSpec(const std::string &rawToken, CssCompiledGridTrack &tra
 		while (*end == ' ') ++end;
 		if (end[0] != 'f' || end[1] != 'r') return false;
 		track.type = 2;
-		// Hundredths, so 1.5fr and 0.5fr keep their share; a whole track list
-		// is reduced again once it is complete (parseGridTemplateSpec).
+		// Hundredths of an fr, so 1.5fr and 0.5fr keep their share. The values
+		// stay absolute: factors summing to less than one take only that part
+		// of the free space, which a reduced ratio could not express.
 		track.value = static_cast<std::int16_t>(std::clamp<long>(std::lround(fr * 100.0), 1, 32000));
 		track.length = {};
 		return true;
@@ -6946,14 +6946,6 @@ bool parseGridTemplateSpec(const std::string &value, CssCompiledGridTemplate &gr
 					if (!appendCompiledGridTrackToken(track, grid)) return false;
 		} else if (!appendCompiledGridTrackToken(token, grid)) return false;
 	}
-	// Flexible tracks share the free space by ratio only, so the hundredths
-	// are divided down to the smallest whole numbers with the same ratio.
-	int divisor = 0;
-	for (int i = 0; i < grid.count; ++i)
-		if (grid.tracks[i].type == 2) divisor = std::gcd(divisor, static_cast<int>(grid.tracks[i].value));
-	if (divisor > 1)
-		for (int i = 0; i < grid.count; ++i)
-			if (grid.tracks[i].type == 2) grid.tracks[i].value = static_cast<std::int16_t>(grid.tracks[i].value / divisor);
 	return true;
 }
 
