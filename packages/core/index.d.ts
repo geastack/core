@@ -2288,12 +2288,13 @@ export interface DisplayEpaperRefreshConfig {
    * running the partial waveform over the whole image, only pixels whose
    * value changed are driven, in short ~20 ms scans that repeat until each
    * has had its pulses; the panel's analog supply is off whenever nothing is
-   * left to drive. Motion runs at about 30 scans per second, at the cost of
-   * slightly lighter blacks. Turning it off finishes the pulses in flight and
-   * returns to the waveform without a flash. While it is on,
-   * epaperFullRefresh() re-drives every pixel for its full pulse budget, which
-   * clears leftover gray without flashing; the driver still runs a flashing full
-   * refresh by itself after a long run of scans. Ignored while grayscale is on.
+   * left to drive. Motion is faster, at the cost of slightly lighter blacks;
+   * the board's docs give its measured scan rate. Turning it off finishes
+   * the pulses in flight and returns to the waveform without a flash. While
+   * it is on, epaperFullRefresh() re-drives every pixel for its full pulse
+   * budget, which clears leftover gray without flashing; the driver still
+   * runs a flashing full refresh by itself after a long run of scans.
+   * Ignored while grayscale is on.
    * Omit to leave unchanged.
    */
   pixelDrive?: boolean
