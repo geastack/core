@@ -12866,6 +12866,9 @@ struct SelectorPlan {
 	// An ancestor compound with attribute tests or :not() can match or stop
 	// matching on a class change that names none of ancestorClasses.
 	bool ancestorConditional = false;
+	// One bit per class the ancestor parts require (atom id mod 64). A node
+	// whose ancestors lack any of these bits cannot match, whatever the walk.
+	std::uint64_t ancestorClassBits = 0;
 	[[no_unique_address]] SmallSelectorList<CssAtomId, 4> ancestorClasses;
 	CssAtomId rightmostId = kInvalidCssAtom;
 	[[no_unique_address]] SmallSelectorList<int16_t, 4> ancestorTags;
@@ -12927,6 +12930,8 @@ void finishSelectorPlan(SelectorPlan &plan)
 			appendUnique(plan.ancestorTags, ancestor.tagId);
 		if (ancestor.conditions) plan.ancestorConditional = true;
 	}
+	for (std::size_t c = 0, n = plan.ancestorClasses.size(); c < n; ++c)
+		plan.ancestorClassBits |= std::uint64_t{1} << (plan.ancestorClasses.at(c) & 63u);
 }
 
 SelectorPlan parseNormalizedSelectorPlan(const char *selectorText, std::size_t selectorLength)
@@ -13104,6 +13109,44 @@ void clearSelectorPartsCache()
 	selectorPlanCache().clear();
 }
 
+// The class bits of every ancestor of a node, for the ancestor filter in
+// selectorPlanMatchesNode. Inside recomputeNodeClassStyles, where one node is
+// tested against many rules and no class or parent changes, it is computed
+// once per node; anywhere else it is computed per call.
+bool g_ancestorBitsScope = false;
+int g_ancestorBitsNode = -1;
+std::uint64_t g_ancestorBits = 0;
+
+std::uint64_t ancestorClassBitsOf(int node)
+{
+	if (g_ancestorBitsScope && g_ancestorBitsNode == node) return g_ancestorBits;
+	const auto &state = treeState();
+	std::uint64_t bits = 0;
+	for (int ancestor = state.nodes[node].parent; ancestor >= 0 && ancestor < state.nodeCount; ancestor = state.nodes[ancestor].parent) {
+		const NodeClassList &classes = state.classLists[ancestor];
+		for (std::size_t i = 0, n = classes.size(); i < n; ++i) bits |= std::uint64_t{1} << (classes.at(i) & 63u);
+	}
+	if (g_ancestorBitsScope) {
+		g_ancestorBitsNode = node;
+		g_ancestorBits = bits;
+	}
+	return bits;
+}
+
+struct AncestorBitsScope {
+	bool outer;
+	AncestorBitsScope() : outer(g_ancestorBitsScope)
+	{
+		g_ancestorBitsScope = true;
+		g_ancestorBitsNode = -1;
+	}
+	~AncestorBitsScope()
+	{
+		g_ancestorBitsScope = outer;
+		g_ancestorBitsNode = -1;
+	}
+};
+
 bool selectorPlanMatchesNode(const SelectorPlan &plan, int node)
 {
 	const auto &parts = plan.parts;
@@ -13112,6 +13155,9 @@ bool selectorPlanMatchesNode(const SelectorPlan &plan, int node)
 	const auto &state = treeState();
 	if (node < 0 || node >= state.nodeCount) return false;
 
+	// The ancestor filter is a mask test, cheaper than matching the rightmost
+	// compound, and rejects most descendant rules on its own.
+	if (plan.ancestorClassBits && (plan.ancestorClassBits & ~ancestorClassBitsOf(node)) != 0) return false;
 	int current = node;
 	const int last = static_cast<int>(parts.size()) - 1;
 	if (!matchSimpleSelector(current, parts.at(static_cast<std::size_t>(last)).simple)) return false;
@@ -16877,6 +16923,7 @@ void recomputeNodeClassStyles(int node)
 {
 	auto &state = treeState();
 	if (node < 0 || node >= state.nodeCount) return;
+	const AncestorBitsScope ancestorBitsScope;
 
 	const ComputedStyle beforeStyle = state.nodes[node].computedStyle();
 #if GEA_CSS_FIRST_LINE
