@@ -12863,6 +12863,9 @@ struct SelectorPlan {
 	[[no_unique_address]] SmallSelectorList<SelectorPart, 4> parts;
 	bool rightmostRoot = false;
 	bool valid = true;
+	// An ancestor compound with attribute tests or :not() can match or stop
+	// matching on a class change that names none of ancestorClasses.
+	bool ancestorConditional = false;
 	[[no_unique_address]] SmallSelectorList<CssAtomId, 4> ancestorClasses;
 	CssAtomId rightmostId = kInvalidCssAtom;
 	[[no_unique_address]] SmallSelectorList<int16_t, 4> ancestorTags;
@@ -12922,6 +12925,7 @@ void finishSelectorPlan(SelectorPlan &plan)
 		}
 		if (ancestor.hasTag && !ancestor.rootTag && ancestor.tagId >= 0)
 			appendUnique(plan.ancestorTags, ancestor.tagId);
+		if (ancestor.conditions) plan.ancestorConditional = true;
 	}
 }
 
@@ -13927,6 +13931,9 @@ struct RuleIndex {
 	// recomputed in full — a custom-prop/inheritance diff alone wouldn't catch it.
 	DenseIdSet ancestorClasses;
 	DenseIdSet ancestorTags;
+	// Some ancestor compound has attribute tests or :not(): any class change may
+	// alter descendant matches (see SelectorPlan::ancestorConditional).
+	bool ancestorConditional = false;
 	// CSS specificity per rule (indexed by rule index), packed as
 	// ids*10000 + (classes+pseudo-classes)*100 + (elements+pseudo-elements). Used to
 	// order the cascade: a more-specific rule wins over a less-specific one
@@ -14019,6 +14026,7 @@ void rebuildRuleIndexIfNeeded()
 	clearCachedStyleApplyOps();
 	g_ruleIndex.ancestorClasses.clear();
 	g_ruleIndex.ancestorTags.clear();
+	g_ruleIndex.ancestorConditional = false;
 	const auto &list = rules();
 	g_ruleIndex.specificity.assign(list.size(), 0);
 	g_ruleIndex.writeMasks.assign(list.size(), {});
@@ -14074,6 +14082,7 @@ void rebuildRuleIndexIfNeeded()
 					const int16_t tag = plan->ancestorTags.at(ancestor);
 					if (tag >= 0) g_ruleIndex.ancestorTags.insert(tag);
 				}
+				if (plan->ancestorConditional) g_ruleIndex.ancestorConditional = true;
 			}
 			break;
 		}
@@ -17152,18 +17161,6 @@ inline void listErase(CssAtomSmallList &v, CssAtomId s)
 // True if any of the node's current classes (or its tag) is used as an ancestor
 // matcher in some complex selector — so a change to this node's class set could
 // flip which rules its DESCENDANTS match.
-bool classChangeAffectsDescendants(int node)
-{
-	if (g_ruleIndex.ancestorClasses.empty() && g_ruleIndex.ancestorTags.empty()) return false;
-	const auto &state = treeState();
-	const NodeClassList &classes = state.classLists[node];
-	for (std::size_t classIndex = 0, classCount = classes.size(); classIndex < classCount; ++classIndex) {
-		const CssAtomId cls = classes.at(classIndex);
-		if (g_ruleIndex.ancestorClasses.contains(cls)) return true;
-	}
-	return g_ruleIndex.ancestorTags.contains(state.nodes[node].tag_id);
-}
-
 struct NodeClassSnapshot {
 	// Use the existing whole-source class bound. Unproven/native builds keep
 	// the historical eight-token scratch; overflow still works in every build.
@@ -17200,16 +17197,22 @@ struct NodeClassSnapshot {
 	}
 };
 
+// Only a token that was added or removed can change what a descendant
+// selector sees in this node; tokens present before and after cannot.
 bool classTokensTouchAncestorSelectors(const NodeClassSnapshot &oldTokens, const NodeClassList &current)
 {
+	if (g_ruleIndex.ancestorConditional) return true;
 	if (g_ruleIndex.ancestorClasses.empty()) return false;
 	for (std::size_t i = 0; i < oldTokens.count; ++i) {
 		const CssAtomId token = oldTokens.at(i);
-		if (g_ruleIndex.ancestorClasses.contains(token)) return true;
+		if (g_ruleIndex.ancestorClasses.contains(token) && !current.containsAtom(token)) return true;
 	}
 	for (std::size_t classIndex = 0, classCount = current.size(); classIndex < classCount; ++classIndex) {
 		const CssAtomId token = current.at(classIndex);
-		if (g_ruleIndex.ancestorClasses.contains(token)) return true;
+		if (!g_ruleIndex.ancestorClasses.contains(token)) continue;
+		bool before = false;
+		for (std::size_t i = 0; i < oldTokens.count && !before; ++i) before = oldTokens.at(i) == token;
+		if (!before) return true;
 	}
 	return false;
 }
@@ -17385,12 +17388,11 @@ void recomputeNodeIncremental(int node, const CssAtomSmallList &changedAbove, bo
 	    refreshPaintBindings(node, refs)) return;
 #endif
 	const bool mustRecompute = forceByParent || forceSubtree || forceFull || directlyChanged || referencesChanged || !tracked;
-	// A node whose class change could flip a descendant-combinator match forces its
-	// whole subtree (descendant selector matches may have changed). g_forceFullSubtreeMark
-	// is the precise signal (captured at setClassName with both old+new classes);
-	// classChangeAffectsDescendants is a current-class fallback for other paths.
-	const bool childForceSubtree =
-	    forceSubtree || forceFull || (directlyChanged && classChangeAffectsDescendants(node));
+	// A node whose class or tag change could flip a descendant-combinator match
+	// forces its whole subtree. Every class mutation and tag change records that in
+	// g_forceFullSubtreeMark from the tokens it added or removed; a node pending for
+	// any other reason kept its classes and tag, so descendant matches stand.
+	const bool childForceSubtree = forceSubtree || forceFull;
 
 	CssAtomSmallList changedForChildren = changedAbove;
 	bool inheritablesChanged = false;
@@ -19620,6 +19622,23 @@ void Tree::setClassName(int node, const std::string &className)
 	setClassName(node, className.c_str());
 }
 
+namespace {
+// Restyles after a class mutation through the incremental recompute, opening a
+// batch when none is open: the node itself is recomputed, its descendants only
+// if an added or removed token appears in an ancestor selector, or if a value
+// they inherit changed. Toggling a class on a container no longer restyles
+// every node under it.
+void restyleAfterClassMutation(int node, const NodeClassSnapshot &oldTokens)
+{
+	const bool ownBatch = !g_styleMountBatchActive;
+	if (ownBatch) beginStyleMountBatch();
+	noteClassMutationForIncremental(node, oldTokens);
+	syncNodeClassAttribute(node);
+	recomputeSubtreeClassStyles(node);
+	if (ownBatch) endStyleMountBatch();
+}
+}  // namespace
+
 void Tree::setClassName(int node, const char *className)
 {
 	auto &state = treeState();
@@ -19629,9 +19648,7 @@ void Tree::setClassName(int node, const char *className)
 	const NodeClassSnapshot oldTokens(state.classLists[node]);
 	const bool changed = state.classLists[node].set(className);
 	if (!changed) return;
-	noteClassMutationForIncremental(node, oldTokens);
-	syncNodeClassAttribute(node);
-	recomputeSubtreeClassStyles(node);
+	restyleAfterClassMutation(node, oldTokens);
 }
 
 // Global tag-string table. A std::deque keeps element addresses stable across
@@ -19761,8 +19778,14 @@ void Tree::setTagName(int node, const char *tagName)
 	const int16_t id = internTag(tagName ? tagName : "");
 	if (state.nodes[node].tag_id == id) return;
 	const bool wasDetached = gea::embedded::ui::isDetachedRoot(state.nodes[node]);
+	const int16_t previous = state.nodes[node].tag_id;
 	state.nodes[node].tag_id = id;
 	if (wasDetached != gea::embedded::ui::isDetachedRoot(state.nodes[node])) noteDetachedRootTagChanged(node, wasDetached);
+	if (g_styleMountBatchActive) {
+		rebuildRuleIndexIfNeeded();
+		if (g_ruleIndex.ancestorConditional || g_ruleIndex.ancestorTags.contains(previous) || g_ruleIndex.ancestorTags.contains(id))
+			g_forceFullSubtreeMark.insert(node);
+	}
 #if GEA_UI_SVG
 	svg::noteTagChanged(node);
 #endif
@@ -19793,9 +19816,7 @@ bool Tree::addClass(int node, const std::string &token)
 	if (node < 0 || node >= state.nodeCount) return false;
 	const NodeClassSnapshot oldTokens(state.classLists[node]);
 	if (!state.classLists[node].add(token)) return false;
-	noteClassMutationForIncremental(node, oldTokens);
-	syncNodeClassAttribute(node);
-	recomputeSubtreeClassStyles(node);
+	restyleAfterClassMutation(node, oldTokens);
 	return true;
 }
 
@@ -19805,9 +19826,7 @@ bool Tree::removeClass(int node, const std::string &token)
 	if (node < 0 || node >= state.nodeCount) return false;
 	const NodeClassSnapshot oldTokens(state.classLists[node]);
 	if (!state.classLists[node].remove(token)) return false;
-	noteClassMutationForIncremental(node, oldTokens);
-	syncNodeClassAttribute(node);
-	recomputeSubtreeClassStyles(node);
+	restyleAfterClassMutation(node, oldTokens);
 	return true;
 }
 
@@ -19822,9 +19841,7 @@ bool Tree::toggleClass(int node, const std::string &token)
 	} else {
 		if (!state.classLists[node].remove(token)) return false;
 	}
-	noteClassMutationForIncremental(node, oldTokens);
-	syncNodeClassAttribute(node);
-	recomputeSubtreeClassStyles(node);
+	restyleAfterClassMutation(node, oldTokens);
 	return willContain;
 }
 
@@ -19835,9 +19852,7 @@ bool Tree::toggleClass(int node, const std::string &token, bool force)
 	const NodeClassSnapshot oldTokens(state.classLists[node]);
 	const bool changed = force ? state.classLists[node].add(token) : state.classLists[node].remove(token);
 	if (changed) {
-		noteClassMutationForIncremental(node, oldTokens);
-		syncNodeClassAttribute(node);
-		recomputeSubtreeClassStyles(node);
+		restyleAfterClassMutation(node, oldTokens);
 	}
 	return force ? state.classLists[node].contains(token) : false;
 }
@@ -19852,9 +19867,7 @@ void Tree::clearClasses(int node)
 	}
 	const NodeClassSnapshot oldTokens(state.classLists[node]);
 	state.classLists[node].clear();
-	noteClassMutationForIncremental(node, oldTokens);
-	syncNodeClassAttribute(node);
-	recomputeSubtreeClassStyles(node);
+	restyleAfterClassMutation(node, oldTokens);
 }
 
 bool Tree::hasClass(int node, const std::string &token) const
