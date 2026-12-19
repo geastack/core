@@ -32,6 +32,7 @@ export type {
   // which declares the whole embedded surface (`fillCirclesRgb565`, `flush`,
   // `beginBatch`) that the DOM interface has never heard of.
   CanvasRenderingContext2D,
+  TextMetrics,
   Element,
 } from './index'
 

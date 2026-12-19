@@ -452,6 +452,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           // see `imageData565InteropSource` in cpp-ir.ts.
           ImageData: "gea_ir::CanvasImageData",
           ImageData565: "gea_ir::ImageData565",
+          TextMetrics: "gea::embedded::ui::CanvasTextMetrics",
           // `touch.read()` yields this concrete {touching,x,y} struct. Without the
           // native mapping the binding boxes it to a gea_cpp_value whose fields the
           // host struct can't expose, so `sample.touching` reads nullish — the device
@@ -2894,6 +2895,12 @@ export function createGeaHostShims(): HostShimDefinitions {
           width: [
             { emit: "({receiver}).width()", returnType: "std::string", receiverTypes: ["gea::embedded::ui::NativeComputedStyle"] },
             { emit: "({receiver}).width()", returnType: "double", receiverTypes: DOM_RECT_RECEIVER_TYPES },
+            { emit: "({receiver}).canvasWidth()", returnType: "double", receiverTypes: ["gea::embedded::ui::NodeHandle", "GeaCanvasElement", "HTMLCanvasElement"] },
+            {
+              emit: "({receiver}).width",
+              returnType: "double",
+              receiverTypes: ["gea::embedded::ui::CanvasTextMetrics", "TextMetrics"],
+            },
             {
               emit: "({receiver}).width",
               returnType: "double",
@@ -2908,6 +2915,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           height: [
             { emit: "({receiver}).height()", returnType: "std::string", receiverTypes: ["gea::embedded::ui::NativeComputedStyle"] },
             { emit: "({receiver}).height()", returnType: "double", receiverTypes: DOM_RECT_RECEIVER_TYPES },
+            { emit: "({receiver}).canvasHeight()", returnType: "double", receiverTypes: ["gea::embedded::ui::NodeHandle", "GeaCanvasElement", "HTMLCanvasElement"] },
             {
               emit: "({receiver}).height",
               returnType: "double",
@@ -3308,8 +3316,14 @@ export function createGeaHostShims(): HostShimDefinitions {
           }],
           x: [{ emit: "(({receiver}).x() = ({value}))", returnType: "double", receiverTypes: DOM_RECT_RECEIVER_TYPES }],
           y: [{ emit: "(({receiver}).y() = ({value}))", returnType: "double", receiverTypes: DOM_RECT_RECEIVER_TYPES }],
-          width: [{ emit: "(({receiver}).width() = ({value}))", returnType: "double", receiverTypes: DOM_RECT_RECEIVER_TYPES }],
-          height: [{ emit: "(({receiver}).height() = ({value}))", returnType: "double", receiverTypes: DOM_RECT_RECEIVER_TYPES }],
+          width: [
+            { emit: "(({receiver}).width() = ({value}))", returnType: "double", receiverTypes: DOM_RECT_RECEIVER_TYPES },
+            { emit: "(({receiver}).setCanvasWidth({value}), static_cast<double>({value}))", returnType: "double", receiverTypes: ["gea::embedded::ui::NodeHandle", "GeaCanvasElement", "HTMLCanvasElement"] },
+          ],
+          height: [
+            { emit: "(({receiver}).height() = ({value}))", returnType: "double", receiverTypes: DOM_RECT_RECEIVER_TYPES },
+            { emit: "(({receiver}).setCanvasHeight({value}), static_cast<double>({value}))", returnType: "double", receiverTypes: ["gea::embedded::ui::NodeHandle", "GeaCanvasElement", "HTMLCanvasElement"] },
+          ],
           // Installing an event handler on a WebSocket / RTCPeerConnection.
           //
           // `packages/host/include/host/websocket.h` and `.../rtc.h` already ship
@@ -3510,9 +3524,20 @@ export function createGeaHostShims(): HostShimDefinitions {
           arc: "gea_ir::canvasArc($receiver, $args)",
           moveTo: "gea_ir::canvasMoveTo($receiver, $args)",
           lineTo: "gea_ir::canvasLineTo($receiver, $args)",
+          rect: "($receiver).rect($args)",
           closePath: "gea_ir::canvasClosePath($receiver /*$args*/)",
           fill: "gea_ir::canvasFill($receiver /*$args*/)",
           stroke: "gea_ir::canvasStroke($receiver /*$args*/)",
+          clip: "($receiver).clip()",
+          save: "($receiver).save()",
+          restore: "($receiver).restore()",
+          setTransform: "($receiver).setTransform($args)",
+          resetTransform: "($receiver).resetTransform()",
+          transform: "($receiver).transform($args)",
+          scale: "($receiver).scale($args)",
+          translate: "($receiver).translate($args)",
+          rotate: "($receiver).rotate($args)",
+          setLineDash: "($receiver).setLineDash($args)",
           fillText: "gea_ir::canvasFillText($receiver, $args)",
           drawImage: "gea_ir::canvasDrawImage($receiver, $args)",
           measureText: "gea_ir::canvasMeasureText($receiver, $args)",
@@ -3559,7 +3584,18 @@ export function createGeaHostShims(): HostShimDefinitions {
           "arc",
           "moveTo",
           "lineTo",
+          "rect",
           "closePath",
+          "clip",
+          "save",
+          "restore",
+          "setTransform",
+          "resetTransform",
+          "transform",
+          "scale",
+          "translate",
+          "rotate",
+          "setLineDash",
           "fill",
           "stroke",
           "pushClip",

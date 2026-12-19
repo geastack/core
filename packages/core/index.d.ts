@@ -359,15 +359,24 @@ declare global {
   interface CanvasRenderingContext2D {
     drawImage(image: GeaEmbeddedImage, dx: number, dy: number): void
     drawImage(image: GeaEmbeddedImage, dx: number, dy: number, width: number, height: number): void
+    drawImage(image: GeaCanvasElement, dx: number, dy: number): void
+    drawImage(image: GeaCanvasElement, dx: number, dy: number, width: number, height: number): void
+    drawImage(
+      image: GeaCanvasElement,
+      sx: number,
+      sy: number,
+      sw: number,
+      sh: number,
+      dx: number,
+      dy: number,
+      dw: number,
+      dh: number,
+    ): void
     // Draw an image masked to a circle inscribed in the destination box. Lets an
     // OPAQUE image (a JPEG, which has no alpha channel) render as a round tile
     // with no alpha plane: the blit skips the pixels outside the shape rather
     // than blending them. A square opaque tile would otherwise paint its
     // corners over whatever it overlaps.
-    // Width in px of `text` in the context's CURRENT font. textAlign is a no-op
-    // on this canvas and fillText anchors the TOP-LEFT at (x, y), so centring
-    // means subtracting half of this.
-    measureText(text: string): number
     // Offset from fillText's y anchor to the vertical CENTRE of the text's ink.
     // fillText anchors the top of the line box, which carries ascender and
     // descender the glyphs do not fill, so subtracting half the font size sags.
@@ -834,6 +843,13 @@ export interface Document {
    * @gea-host-fresh-result-default-primitive-coercion
    * @gea-host-fresh-result-absent-property push
    */
+  createElement(tag: 'canvas'): GeaCanvasElement
+  /**
+   * @gea-host-fresh-ordinary-result
+   * @gea-host-fresh-result-no-enumerable-own-properties
+   * @gea-host-fresh-result-default-primitive-coercion
+   * @gea-host-fresh-result-absent-property push
+   */
   createElement(tag: 'audio'): HTMLAudioElement
   /**
    * @gea-host-fresh-ordinary-result
@@ -1201,6 +1217,8 @@ export interface GeaNode extends Node {}
 export interface GeaElement extends Element {}
 
 export interface GeaCanvasElement extends GeaElement {
+  width: number
+  height: number
   getContext(kind: '2d'): CanvasRenderingContext2D
 }
 
@@ -1874,6 +1892,10 @@ export interface AudioController {
 
 export declare const Audio: AudioController
 
+export interface TextMetrics {
+  readonly width: number
+}
+
 export interface CanvasRenderingContext2D {
   createImageData(width: number, height: number): ImageData
   putImageData(image: ImageData, dx: number, dy: number): void
@@ -1942,14 +1964,23 @@ export interface CanvasRenderingContext2D {
   arc(x: number, y: number, radius: number, startAngle: number, endAngle: number): void
   moveTo(x: number, y: number): void
   lineTo(x: number, y: number): void
+  rect(x: number, y: number, width: number, height: number): void
   closePath(): void
   fill(): void
   stroke(): void
+  clip(): void
+  save(): void
+  restore(): void
+  setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void
+  resetTransform(): void
+  transform(a: number, b: number, c: number, d: number, e: number, f: number): void
+  scale(x: number, y: number): void
+  translate(x: number, y: number): void
+  rotate(radians: number): void
+  setLineDash(segments: readonly number[]): void
   fillText(text: string, x: number, y: number): void
-  // Width in px of `text` in the context's CURRENT font. textAlign is a no-op
-  // on this canvas and fillText anchors the TOP-LEFT at (x, y), so centring
-  // means subtracting half of this.
-  measureText(text: string): number
+  // Width in px of `text` in the context's CURRENT font.
+  measureText(text: string): TextMetrics
   // Offset from fillText's y anchor to the vertical CENTRE of the text's ink.
   // fillText anchors the top of the line box, which carries ascender and
   // descender the glyphs do not fill, so subtracting half the font size sags.
@@ -1968,6 +1999,19 @@ export interface CanvasRenderingContext2D {
   restoreBackground(x: number, y: number, width: number, height: number): void
   drawImage(image: GeaEmbeddedImage, dx: number, dy: number): void
   drawImage(image: GeaEmbeddedImage, dx: number, dy: number, width: number, height: number): void
+  drawImage(image: GeaCanvasElement, dx: number, dy: number): void
+  drawImage(image: GeaCanvasElement, dx: number, dy: number, width: number, height: number): void
+  drawImage(
+    image: GeaCanvasElement,
+    sx: number,
+    sy: number,
+    sw: number,
+    sh: number,
+    dx: number,
+    dy: number,
+    dw: number,
+    dh: number,
+  ): void
   // Draw an image masked to a circle inscribed in the destination box. Lets an
   // OPAQUE image (a JPEG, which has no alpha channel) render as a round tile
   // with no alpha plane: the blit skips the pixels outside the shape rather

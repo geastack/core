@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -293,6 +294,10 @@ public:
  template<class Options> requires requires(const Options& options){options->preventScroll;}
  void focus(const Options& options) const {(void)options;focus();}
 	void blur() const;
+	double canvasWidth() const;
+	double canvasHeight() const;
+	void setCanvasWidth(double w) const;
+	void setCanvasHeight(double h) const;
 	bool play() const;
 	void pause() const;
 	void setTagName(const char *tagName) const;

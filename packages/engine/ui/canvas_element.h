@@ -151,6 +151,32 @@ void canvasTotalsRead(int *begin, int *end, int *fillRect, int *drawImage, int *
 // CanvasRenderingContext2D for it -- `getContext('2d')` hands back the same
 // object each time, so a context passed to a helper (a by-value copy in
 // generated code) must draw into, and style, the same batch as the original.
+struct CanvasTextMetrics {
+	double width = 0.0;
+};
+
+struct CanvasSavedState {
+	gea::framework::graphics::pixel::native_t fillStyle_ = gea::framework::graphics::pixel::nativeColor(255, 255, 255);
+	gea::framework::graphics::pixel::native_t strokeStyle_ = gea::framework::graphics::pixel::nativeColor(255, 255, 255);
+	std::string fillStyleSource_;
+	std::string strokeStyleSource_;
+	bool fillStyleCached_ = false;
+	bool strokeStyleCached_ = false;
+	double lineWidth_ = 1.0;
+	std::vector<double> lineDash_;
+	double lineDashOffset_ = 0.0;
+	float fontScale_ = 1.0f;
+	int fontFamilyId_ = -1;
+	int fontSizePx_ = 16;
+	std::string lastFontStr_;
+	std::uint8_t globalAlpha_ = 255;
+	std::uint8_t fillAlpha_ = 255;
+	std::uint8_t strokeAlpha_ = 255;
+	double transform_[6] = {1.0, 0.0, 0.0, 1.0, 0.0, 0.0};
+	bool hasTransform_ = false;
+	int clipDepth_ = 0;
+};
+
 struct CanvasContextState {
 	std::uint32_t identity_ = 0;
 	std::shared_ptr<gea::framework::display_present::Frame> retainedFrame_;
@@ -177,6 +203,11 @@ struct CanvasContextState {
 	// holes (even-odd fill) and multi-part strokes.
 	std::vector<int> pathStarts_;
 	double lineWidth_ = 1.0;
+	std::vector<double> lineDash_;
+	double lineDashOffset_ = 0.0;
+	double transform_[6] = {1.0, 0.0, 0.0, 1.0, 0.0, 0.0};
+	bool hasTransform_ = false;
+	std::vector<CanvasSavedState> stateStack_;
 	float fontScale_ = 1.0f;
 	int fontFamilyId_ = -1;
 	int fontSizePx_ = 16;
@@ -184,6 +215,8 @@ struct CanvasContextState {
 	// lookups when an app re-sets the same font every frame (e.g. an FPS readout).
 	std::string lastFontStr_;
 	std::uint8_t globalAlpha_ = 255;
+	std::uint8_t fillAlpha_ = 255;
+	std::uint8_t strokeAlpha_ = 255;
 	// drawImageData under way at a globalAlpha below 1: the image mixed with
 	// imageTintColor_ (the fillStyle) at imageTint_/255 (0: none).
 	std::uint8_t imageTint_ = 0;
@@ -313,12 +346,40 @@ public:
 	void arc(double x, double y, double radius, double startAngle, double endAngle);
 	void moveTo(double x, double y);
 	void lineTo(double x, double y);
+	void rect(double x, double y, double w, double h);
 	void closePath();
 	void fill();
 	void stroke();
+	void clip();
+	void save();
+	void restore();
+	void setTransform(double a, double b, double c, double d, double e, double f);
+	void resetTransform();
+	void transform(double a, double b, double c, double d, double e, double f);
+	void scale(double sx, double sy);
+	void translate(double tx, double ty);
+	void rotate(double radians);
+	void setLineDash(const std::vector<double> &segments);
+	template <typename ArrayRef>
+	  requires requires(const ArrayRef &a) { a->size(); (*a)[0]; }
+	void setLineDash(const ArrayRef &segments)
+	{
+		std::vector<double> vals;
+		if (segments) {
+			vals.reserve(segments->size());
+			for (std::size_t i = 0; i < segments->size(); ++i) vals.push_back(static_cast<double>((*segments)[i]));
+		}
+		setLineDash(vals);
+	}
+	void setLineDashOffset(double offset);
 	void fillText(const std::string &text, int x, int y);
 	void fillText(const std::string &text, double x, double y);
 	void drawImage(int imageId, int dx, int dy);
+	void drawImage(NodeHandle sourceCanvas, int dx, int dy);
+	void drawImage(NodeHandle sourceCanvas, double dx, double dy);
+	void drawImage(NodeHandle sourceCanvas, int dx, int dy, int dw, int dh);
+	void drawImage(NodeHandle sourceCanvas, double dx, double dy, double dw, double dh);
+	void drawImage(NodeHandle sourceCanvas, double sx, double sy, double sw, double sh, double dx, double dy, double dw, double dh);
 	// drawImage at full opacity whatever globalAlpha is: putImageData.
 	void putImage(int imageId, int dx, int dy);
 	// putImage scaled into (dx, dy, dw, dh): drawImageData.
@@ -342,7 +403,7 @@ public:
 	// Width in pixels of `text` in the context's CURRENT font, so callers can
 	// centre or right-align. textAlign is a no-op on this canvas and there was
 	// no measureText, which left callers hand-tuning a width factor per string.
-	double measureText(const std::string &text);
+	CanvasTextMetrics measureText(const std::string &text);
 	// Offset from fillText's y anchor to the vertical centre of the text's ink.
 	double measureTextInkCenter(const std::string &text);
 	void drawImageCircle(int imageId, int dx, int dy, int dw, int dh);
@@ -460,6 +521,16 @@ private:
 		void replayPresentBatchToCanvas(gea::framework::graphics::Canvas &surface);
 		bool presentBatch();
 		void applyDrawState(gea::framework::graphics::Canvas &surface) const;
+	// Element-tree canvases: fillRect/clearRect and drawImage under a rotation,
+	// skew or mirroring (the axis-aligned fast paths take the rest).
+	void fillTransformedRect(double x, double y, double w, double h, gea::framework::graphics::pixel::native_t color);
+	void drawImageTransformed(int imageId, double dx, double dy, double dw, double dh);
+	void drawCanvasTransformed(NodeHandle sourceCanvas, double sx, double sy, double sw, double sh,
+	                           double dx, double dy, double dw, double dh);
+	// Direct canvas context: draws under a clip, as the runs of pixels it keeps.
+	void fillDirectSpan(int x, int y, int count, gea::framework::graphics::pixel::native_t color);
+	void drawImageClipped(const gea::framework::graphics::pixel::native_t *pixels, const std::uint8_t *alphaPixels,
+	                      int srcWidth, int srcHeight, int dx, int dy, int dw, int dh, int radius);
 	void markDirty();
 	void markDrawDirty();
 

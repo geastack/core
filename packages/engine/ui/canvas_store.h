@@ -20,6 +20,8 @@ struct CanvasSurfaceState {
 	gea::framework::graphics::pixel::native_t *pixels = nullptr;
 	int width = 0;
 	int height = 0;
+	int explicitWidth = 0;
+	int explicitHeight = 0;
 	std::uint32_t redraws = 0;
 	CanvasSurfaceState *next = nullptr;
 

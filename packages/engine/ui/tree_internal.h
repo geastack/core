@@ -111,6 +111,7 @@ public:
 	bool containsNode(int ancestor, int node) const;
 	void removeNode(int node);
 	gea::framework::graphics::Canvas *ensureCanvas(int node, int width = 0, int height = 0);
+	void resizeCanvas(int node, int width, int height);
 	const gea::framework::graphics::Canvas *canvas(int node) const;
 	bool canUseDisplayBackedCanvas(int node, int width = 0, int height = 0);
 	bool markDisplayBackedCanvas(int node, int width = 0, int height = 0);

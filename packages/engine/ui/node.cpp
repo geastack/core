@@ -321,6 +321,44 @@ void NodeHandle::pause() const
 	gea::host::HTMLAudioElement(*this).pause();
 }
 
+double NodeHandle::canvasWidth() const
+{
+	if (!valid()) return 300.0;
+	const char *attr = getAttribute("width");
+	if (attr && *attr) {
+		const int v = std::atoi(attr);
+		return static_cast<double>(v >= 0 ? v : 0);
+	}
+	return 300.0;
+}
+
+double NodeHandle::canvasHeight() const
+{
+	if (!valid()) return 150.0;
+	const char *attr = getAttribute("height");
+	if (attr && *attr) {
+		const int v = std::atoi(attr);
+		return static_cast<double>(v >= 0 ? v : 0);
+	}
+	return 150.0;
+}
+
+void NodeHandle::setCanvasWidth(double w) const
+{
+	if (!valid()) return;
+	const int iw = w > 0.0 ? static_cast<int>(w + 0.5) : 0;
+	setAttribute("width", std::to_string(iw).c_str());
+	Tree::instance().resizeCanvas(id(), iw, static_cast<int>(canvasHeight()));
+}
+
+void NodeHandle::setCanvasHeight(double h) const
+{
+	if (!valid()) return;
+	const int ih = h > 0.0 ? static_cast<int>(h + 0.5) : 0;
+	setAttribute("height", std::to_string(ih).c_str());
+	Tree::instance().resizeCanvas(id(), static_cast<int>(canvasWidth()), ih);
+}
+
 void NodeHandle::setTagName(const char *tagName) const
 {
 	if (!valid()) return;

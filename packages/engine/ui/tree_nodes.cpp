@@ -431,29 +431,34 @@ gea::framework::graphics::Canvas *Tree::ensureCanvas(int id, int width, int heig
 	if (node.type != NodeType::Canvas) return nullptr;
 
 	if (width <= 0 && height <= 0) {
-		// <canvas width="240" height="240"> laid out at 480x480: the bitmap is
-		// the attributes' size and the display scales it up, as a browser does
-		// (CanvasRenderer::record emits a scaled blit, which a board may hand to
-		// a scaling engine). Only for whole factors, so a canvas whose
-		// attributes merely disagree with its box keeps drawing at box size --
-		// except where scaling by any factor up to 2 is cheap: a board whose
-		// PPA resamples the canvas (and only its changed part, see
-		// canvas_hw::scaleRegion), and the browser.
-		const int attributeWidth = std::atoi(getAttribute(id, "width"));
-		const int attributeHeight = std::atoi(getAttribute(id, "height"));
-		const bool whole = node.layout.width >= 2 * attributeWidth && node.layout.height >= 2 * attributeHeight &&
-		                   attributeWidth > 0 && attributeHeight > 0 && node.layout.width % attributeWidth == 0 &&
-		                   node.layout.height % attributeHeight == 0;
+		if (auto *existing = state.canvases.find(id); existing && existing->explicitWidth > 0 && existing->explicitHeight > 0) {
+			width = existing->explicitWidth;
+			height = existing->explicitHeight;
+		} else {
+			// <canvas width="240" height="240"> laid out at 480x480: the bitmap is
+			// the attributes' size and the display scales it up, as a browser does
+			// (CanvasRenderer::record emits a scaled blit, which a board may hand to
+			// a scaling engine). Only for whole factors, so a canvas whose
+			// attributes merely disagree with its box keeps drawing at box size --
+			// except where scaling by any factor up to 2 is cheap: a board whose
+			// PPA resamples the canvas (and only its changed part, see
+			// canvas_hw::scaleRegion), and the browser.
+			const int attributeWidth = std::atoi(getAttribute(id, "width"));
+			const int attributeHeight = std::atoi(getAttribute(id, "height"));
+			const bool whole = node.layout.width >= 2 * attributeWidth && node.layout.height >= 2 * attributeHeight &&
+			                   attributeWidth > 0 && attributeHeight > 0 && node.layout.width % attributeWidth == 0 &&
+			                   node.layout.height % attributeHeight == 0;
 #if GEA_CANVAS_HW || defined(__EMSCRIPTEN__)
-		const bool anyFactor = attributeWidth > 0 && attributeHeight > 0 && node.layout.width > attributeWidth &&
-		                       node.layout.height > attributeHeight && node.layout.width <= 2 * attributeWidth &&
-		                       node.layout.height <= 2 * attributeHeight;
+			const bool anyFactor = attributeWidth > 0 && attributeHeight > 0 && node.layout.width > attributeWidth &&
+			                       node.layout.height > attributeHeight && node.layout.width <= 2 * attributeWidth &&
+			                       node.layout.height <= 2 * attributeHeight;
 #else
-		const bool anyFactor = false;
+			const bool anyFactor = false;
 #endif
-		if (attributeWidth > 0 && attributeHeight > 0 && (whole || anyFactor)) {
-			width = attributeWidth;
-			height = attributeHeight;
+			if (attributeWidth > 0 && attributeHeight > 0 && (whole || anyFactor)) {
+				width = attributeWidth;
+				height = attributeHeight;
+			}
 		}
 	}
 	if (width <= 0) width = node.layout.width;
@@ -493,6 +498,27 @@ gea::framework::graphics::Canvas *Tree::ensureCanvas(int id, int width, int heig
 
 	cache = EnsureCanvasCache{id, width, height, state.nodeCount, gTreeRefreshSerial, canvas};
 	return canvas;
+}
+
+void Tree::resizeCanvas(int id, int width, int height)
+{
+	auto &state = treeState();
+	if (id < 0 || id >= state.nodeCount) return;
+	Node &node = state.nodes[id];
+	if (node.type != NodeType::Canvas) return;
+	CanvasRenderingContext2D::materializeRetainedCanvas(id);
+	auto *slot = state.canvases.ensure(id);
+	if (!slot) return;
+	slot->explicitWidth = width > 0 ? width : 0;
+	slot->explicitHeight = height > 0 ? height : 0;
+	gEnsureCanvasCache = {};
+	if (width > 0 && height > 0) {
+		if (auto *canvas = state.canvases.bindOwned(*slot, width, height)) {
+			canvas->clear(0);
+		}
+		markNodeDisplayCommandsDirty(id);
+		markCanvasDirty(id);
+	}
 }
 
 bool Tree::canUseDisplayBackedCanvas(int id, int width, int height)
