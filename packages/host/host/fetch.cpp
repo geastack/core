@@ -23,6 +23,7 @@
 
 #include "gea/embedded-host.h"
 #include "memory.h"
+#include "ethernet.h"
 #include "wifi.h"
 
 #include "esp_http_client.h"
@@ -145,8 +146,8 @@ class FetchResponseBuilder {
     // the TCP/IP stack is up triggers an lwip "Invalid mbox" assert that panics
     // and reboots the whole device. Bail with a normal failed response instead,
     // matching browser semantics where fetch rejects on network failure.
-    if (!gea::framework::network::wifi().connected()) {
-      ESP_LOGW(logTag(), "fetch(%s) skipped: WiFi not connected", url_.c_str());
+    if (!gea::framework::network::online()) {
+      ESP_LOGW(logTag(), "fetch(%s) skipped: no network connection", url_.c_str());
       return result;
     }
 
@@ -449,8 +450,8 @@ class UploadStreamer {
     gea::host::FetchResponse result{};
     result.ok = false;
     result.status = 0;
-    if (!gea::framework::network::wifi().connected()) {
-      ESP_LOGW("gea::host::fetch", "uploadFile(%s) skipped: WiFi not connected", url.c_str());
+    if (!gea::framework::network::online()) {
+      ESP_LOGW("gea::host::fetch", "uploadFile(%s) skipped: no network connection", url.c_str());
       result.status = -10;  // WiFi link down (e.g. dropped during a prior upload)
       return result;
     }
@@ -644,8 +645,8 @@ gea::host::FetchResponse gea::host::downloadFile(const std::string &url, const s
   gea::host::FetchResponse result{};
   result.ok = false;
   result.status = 0;
-  if (!gea::framework::network::wifi().connected()) {
-    ESP_LOGW("gea::host::fetch", "downloadFile(%s) skipped: WiFi not connected", url.c_str());
+  if (!gea::framework::network::online()) {
+    ESP_LOGW("gea::host::fetch", "downloadFile(%s) skipped: no network connection", url.c_str());
     return result;
   }
 

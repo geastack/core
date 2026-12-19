@@ -434,6 +434,9 @@ export function createGeaHostShims(): HostShimDefinitions {
           // methods), not a `gea_cpp_value` record — so `await fetch(url).arrayBuffer()`
           // hands the raw body bytes straight to `loadImage` with no boxing.
           FetchResponse: "gea::host::FetchResponse",
+          // `response.headers` is its own concrete struct, so `headers.get(name)` and
+          // `headers.has(name)` are direct native calls and nothing is boxed.
+          FetchHeaders: "gea::host::FetchHeaders",
           // Device-hosted HTTP server handle (Node-style `http.createServer`). Keeps
           // `const server = http.createServer(...)` a concrete `gea::host::HttpServer`
           // (a thin handle) so `server.listen(...)` / `server.close()` lower to direct
@@ -2868,6 +2871,13 @@ export function createGeaHostShims(): HostShimDefinitions {
             {
               emit: "({receiver}).status_text",
               returnType: "std::string",
+              receiverTypes: ["gea::host::FetchResponse"],
+            },
+          ],
+          headers: [
+            {
+              emit: "gea::host::FetchHeaders(({receiver}).headers)",
+              returnType: "gea::host::FetchHeaders",
               receiverTypes: ["gea::host::FetchResponse"],
             },
           ],
@@ -5374,6 +5384,24 @@ export function createGeaHostShims(): HostShimDefinitions {
             {
               receiverTypes: ["gea::host::GeaAudioBlob", "GeaAudioBlob"],
               returnType: "std::string",
+            },
+          ],
+          get: [
+            {
+              receiverTypes: ["gea::host::FetchHeaders"],
+              // A header that was not sent is null, so the answer is the
+              // compiler's own optional string and never a boxed value.
+              emit: "([&]() { const std::string *found = ({receiver}).find({arg0}); return found ? gea::Optional<std::string>(*found) : gea::Optional<std::string>(); }())",
+              returnType: "gea::Optional<std::string>",
+              stringArguments: [0],
+            },
+          ],
+          has: [
+            {
+              receiverTypes: ["gea::host::FetchHeaders"],
+              emit: "({receiver}).has({arg0})",
+              returnType: "bool",
+              stringArguments: [0],
             },
           ],
           json: [

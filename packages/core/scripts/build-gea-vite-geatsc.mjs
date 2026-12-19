@@ -1772,6 +1772,7 @@ function staticMediaFeatureForName(name) {
   const max = (kind) => ({ kind, compare: 'Max' })
   switch (feature) {
     case 'orientation': return exact('Orientation')
+    case 'prefers-color-scheme': return exact('PrefersColorScheme')
     case 'monochrome': return exact('Monochrome')
     case 'min-monochrome': return min('Monochrome')
     case 'max-monochrome': return max('Monochrome')
@@ -1805,6 +1806,13 @@ function alwaysFalseStaticMediaTerm() {
 function compileStaticMediaFeatureTerm(name, rawValue) {
   const feature = staticMediaFeatureForName(name)
   if (!feature) return alwaysFalseStaticMediaTerm()
+  if (feature.kind === 'PrefersColorScheme') {
+    // The term's `orientation` slot carries the scheme: 1 = light, 2 = dark.
+    const scheme = rawValue.trim().toLowerCase()
+    if (scheme === 'light') return { ...feature, value: 0, orientation: 1 }
+    if (scheme === 'dark') return { ...feature, value: 0, orientation: 2 }
+    return alwaysFalseStaticMediaTerm()
+  }
   if (feature.kind === 'Orientation') {
     const orientation = rawValue.trim().toLowerCase()
     if (orientation === 'portrait') return { ...feature, value: 0, orientation: 1 }

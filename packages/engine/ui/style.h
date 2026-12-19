@@ -461,7 +461,8 @@ enum class StaticStyleMediaFeatureKind : std::uint8_t {
 	Width,
 	Height,
 	AspectRatio,
-	Resolution
+	Resolution,
+	PrefersColorScheme
 };
 
 enum class StaticStyleMediaCompare : std::uint8_t {
@@ -913,6 +914,11 @@ private:
 };
 
 void setViewportMetrics(int width, int height, double devicePixelRatio);
+// The user's light or dark preference, as `@media (prefers-color-scheme)`
+// sees it. A target sets it from the system and again whenever it changes;
+// styles that depend on it are recomputed. Light until set.
+void setPreferredColorScheme(bool dark);
+bool prefersDarkColorScheme();
 double devicePixelRatio();
 void setDevicePixelRatio(double devicePixelRatio);
 void applyAnimatedStyleValue(int nodeId, Property property, int value);

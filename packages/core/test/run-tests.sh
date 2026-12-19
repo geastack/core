@@ -103,4 +103,10 @@ for path in "$TEST_DIR"/run-*.sh; do
   bash "$path"
 done
 
+for path in "$TEST_DIR"/run-*.mts; do
+  [ -e "$path" ] || continue
+  echo "==> ${path##*/}"
+  node "$path"
+done
+
 echo "All standalone GEA tests and native example pipelines passed."

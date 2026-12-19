@@ -113,8 +113,21 @@ export interface GeaIntrinsicElements {
   'toolbar-item': NativeShellProps
   'toolbar-space': NativeShellProps
   'toolbar-search': NativeShellProps
+  // A text field in the middle of a window's toolbar: it sets its own `value`,
+  // fires `onInput` as the user types and `onKeyDown` (keyCode 13) on Return.
+  'toolbar-field': NativeShellProps & { value?: string; placeholder?: string }
+  // A window toolbar's tab strip and text field in one: each `<toolbar-tab>` is a
+  // pill and the selected one (`data-active="true"`) holds the field.
+  'toolbar-tabs': NativeShellProps & { value?: string; placeholder?: string }
+  'toolbar-tab': NativeShellProps
+  'toolbar-tab-close': NativeShellProps
+  // A fixed space in a window toolbar: the buttons either side sit on separate glass.
+  'toolbar-gap': NativeShellProps
   // An SF Symbol (`data-symbol="play.fill"`) tinted by the CSS color; on macOS an NSImageView.
   symbol: NativeShellProps
+  // The system's glass material behind its children; on macOS 26 an
+  // NSGlassEffectView (Liquid Glass) whose corner radius is the CSS border-radius.
+  glass: NativeShellProps
   // Inline SVG (engine/ui/svg_element.h): every element is a real node, styled
   // by class and inline style and hit-tested by its geometry.
   svg: SvgRootProps
@@ -3278,6 +3291,10 @@ export interface NativeButtonProps extends DataAttributes, NativeEventAttributes
  * - `data-window-action="close" | "minimize" | "zoom"` on an element: a click
  *   on it does that to its window. Close is the close button's path, so
  *   `onClose` fires.
+ *
+ * `data-window-cascade="true"` opens the window the size of the window that has
+ * the keyboard, 44 points right of and below it, instead of at its own saved
+ * frame: what a further document or browser window does.
  *
  * Events inside the window bubble through the element's JSX ancestors as they
  * would anywhere else in the tree (like a React portal): an ancestor's

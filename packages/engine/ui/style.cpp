@@ -10,6 +10,7 @@
 #include "tree_state.h"
 #include "tree_internal.h"
 #include "internal.h"
+#include <numeric>
 #include <image.h>
 #include "css/engine.h"
 #include "refresh_perf.h"
@@ -3542,6 +3543,7 @@ bool isCustomRuleProperty(const CssRule &rule)
 // remain physical pixels for compatibility with older embedded examples.
 int g_viewport_width = 0;
 int g_viewport_height = 0;
+bool g_prefers_dark_color_scheme = false;
 double g_device_pixel_ratio = 1.0;
 // Physical-pixel height reserved at the bottom of the panel for a
 // platform overlay drawn outside the document tree (e.g. the geaos
@@ -6889,7 +6891,9 @@ bool compileGridTrackSpec(const std::string &rawToken, CssCompiledGridTrack &tra
 		while (*end == ' ') ++end;
 		if (end[0] != 'f' || end[1] != 'r') return false;
 		track.type = 2;
-		track.value = static_cast<std::int16_t>(std::max(1, rawNumber(fr)));
+		// Hundredths, so 1.5fr and 0.5fr keep their share; a whole track list
+		// is reduced again once it is complete (parseGridTemplateSpec).
+		track.value = static_cast<std::int16_t>(std::clamp<long>(std::lround(fr * 100.0), 1, 32000));
 		track.length = {};
 		return true;
 	}
@@ -6935,6 +6939,14 @@ bool parseGridTemplateSpec(const std::string &value, CssCompiledGridTemplate &gr
 					if (!appendCompiledGridTrackToken(track, grid)) return false;
 		} else if (!appendCompiledGridTrackToken(token, grid)) return false;
 	}
+	// Flexible tracks share the free space by ratio only, so the hundredths
+	// are divided down to the smallest whole numbers with the same ratio.
+	int divisor = 0;
+	for (int i = 0; i < grid.count; ++i)
+		if (grid.tracks[i].type == 2) divisor = std::gcd(divisor, static_cast<int>(grid.tracks[i].value));
+	if (divisor > 1)
+		for (int i = 0; i < grid.count; ++i)
+			if (grid.tracks[i].type == 2) grid.tracks[i].value = static_cast<std::int16_t>(grid.tracks[i].value / divisor);
 	return true;
 }
 
@@ -12642,6 +12654,15 @@ bool equalsLiteral(const char *text, std::size_t length, const char *literal)
 // marker). The match against a specific node stays per-call; only the parse is
 // cached, since parsing the compound string each call dominated selector matching
 // during recompute.
+// An attribute condition of a compound selector: [name], [name=value] and the
+// ~= ^= $= *= |= forms. `op` is 0 for presence, else the character before `=`
+// ('=' itself for an exact match).
+struct SelectorAttributeTest {
+	std::string name;
+	std::string value;
+	char op = 0;
+};
+
 struct ParsedSimpleSelector {
 	int16_t tagId = -1;
 	CssAtomId idAtom = kInvalidCssAtom;
@@ -12654,11 +12675,37 @@ struct ParsedSimpleSelector {
 	bool rootTag = false;
 	bool hasMatcher = false;
 	bool valid = true;
+	// 0, or one more than the index of this compound's SelectorConditions.
+	// Few selectors have any, so the conditions are kept apart and a selector
+	// without them carries nothing: these two bytes are the struct's own
+	// trailing padding.
+	std::uint16_t conditions = 0;
 };
+
+// What only the node itself can answer, so no class/tag signature can:
+// attribute conditions, and the compounds of :not(), none of which may match.
+struct SelectorConditions {
+	std::vector<SelectorAttributeTest> attributes;
+	std::vector<ParsedSimpleSelector> negations;
+};
+
+std::vector<SelectorConditions> &selectorConditionsTable()
+{
+	static std::vector<SelectorConditions> table;
+	return table;
+}
+
+inline const SelectorConditions *selectorConditionsOf(const ParsedSimpleSelector &simple)
+{
+	return simple.conditions ? &selectorConditionsTable()[simple.conditions - 1] : nullptr;
+}
 
 ParsedSimpleSelector parseSimpleSelector(const char *rawSimple, std::size_t rawLength)
 {
 	ParsedSimpleSelector p;
+	// Gathered here and stored once the compound is whole: parsing a :not()
+	// compound adds to the table, so no reference into it is held meanwhile.
+	SelectorConditions conditions;
 	const char *simple = rawSimple ? rawSimple : "";
 	std::size_t startOffset = 0;
 	std::size_t endOffset = rawLength;
@@ -12669,15 +12716,19 @@ ParsedSimpleSelector parseSimpleSelector(const char *rawSimple, std::size_t rawL
 		return p;
 	}
 	for (std::size_t j = startOffset; j + 1 < endOffset; ++j) {
+		if (simple[j] == '[') {
+			while (j < endOffset && simple[j] != ']') ++j;
+			continue;
+		}
 		if (simple[j] == ':' && simple[j + 1] == ':') {
 			p.valid = false;
 			return p;
 		}
 	}
 	std::size_t i = startOffset;
-	if (simple[i] != '.' && simple[i] != '#' && simple[i] != ':') {
+	if (simple[i] != '.' && simple[i] != '#' && simple[i] != ':' && simple[i] != '[') {
 		const std::size_t start = i;
-		while (i < endOffset && simple[i] != '.' && simple[i] != '#' && simple[i] != ':') ++i;
+		while (i < endOffset && simple[i] != '.' && simple[i] != '#' && simple[i] != ':' && simple[i] != '[') ++i;
 		const std::string tag = toLowerAscii(std::string(simple + start, i - start));
 		p.hasTag = tag != "*";
 		p.hasMatcher = tag == "*";
@@ -12690,14 +12741,58 @@ ParsedSimpleSelector parseSimpleSelector(const char *rawSimple, std::size_t rawL
 		const char marker = simple[i++];
 		const std::size_t start = i;
 		if (marker == '.') {
-			while (i < endOffset && simple[i] != '.' && simple[i] != '#' && simple[i] != ':') ++i;
+			while (i < endOffset && simple[i] != '.' && simple[i] != '#' && simple[i] != ':' && simple[i] != '[') ++i;
 			p.classIds.push_back(internCssAtom(simple + start, i - start));
 		} else if (marker == '#') {
-			while (i < endOffset && simple[i] != '.' && simple[i] != '#' && simple[i] != ':') ++i;
+			while (i < endOffset && simple[i] != '.' && simple[i] != '#' && simple[i] != ':' && simple[i] != '[') ++i;
 			p.idAtom = internCssAtom(simple + start, i - start);
+		} else if (marker == '[') {
+			std::size_t close = i;
+			char quote = 0;
+			for (; close < endOffset; ++close) {
+				const char ch = simple[close];
+				if (quote) { if (ch == quote) quote = 0; }
+				else if (ch == '"' || ch == '\'') quote = ch;
+				else if (ch == ']') break;
+			}
+			if (close >= endOffset) { p.valid = false; return p; }
+			SelectorAttributeTest test;
+			std::size_t equals = start;
+			while (equals < close && simple[equals] != '=') ++equals;
+			std::size_t nameEnd = equals;
+			if (equals < close && nameEnd > start && std::strchr("~^$*|", simple[nameEnd - 1])) test.op = simple[--nameEnd];
+			else if (equals < close) test.op = '=';
+			test.name = trimCssValue(std::string(simple + start, nameEnd - start));
+			if (equals < close) {
+				std::string value = trimCssValue(std::string(simple + equals + 1, close - equals - 1));
+				// A trailing ` i` or ` s` flag is not part of the value.
+				if (value.size() >= 2 && (value.back() == 'i' || value.back() == 's') && value[value.size() - 2] == ' ')
+					value = trimCssValue(value.substr(0, value.size() - 2));
+				if (value.size() >= 2 && (value.front() == '"' || value.front() == '\'') && value.back() == value.front())
+					value = value.substr(1, value.size() - 2);
+				test.value = value;
+			}
+			if (test.name.empty()) { p.valid = false; return p; }
+			conditions.attributes.push_back(std::move(test));
+			i = close + 1;
 		} else if (marker == ':') {
-			while (i < endOffset && simple[i] != '.' && simple[i] != '#' && simple[i] != ':') ++i;
+			while (i < endOffset && simple[i] != '.' && simple[i] != '#' && simple[i] != ':' && simple[i] != '[' && simple[i] != '(') ++i;
 			const std::size_t pseudoLength = i - start;
+			if (i < endOffset && simple[i] == '(') {
+				// :not(compound), the one functional pseudo-class matched here.
+				int depth = 0;
+				std::size_t close = i;
+				for (; close < endOffset; ++close) {
+					if (simple[close] == '(') ++depth;
+					else if (simple[close] == ')' && --depth == 0) break;
+				}
+				if (close >= endOffset || !equalsLiteral(simple + start, pseudoLength, "not")) { p.valid = false; return p; }
+				ParsedSimpleSelector inner = parseSimpleSelector(simple + i + 1, close - i - 1);
+				if (!inner.valid || !inner.hasMatcher) { p.valid = false; return p; }
+				conditions.negations.push_back(std::move(inner));
+				i = close + 1;
+				continue;
+			}
 			if (equalsLiteral(simple + start, pseudoLength, "root")) p.wantsRoot = true;
 			else if (equalsLiteral(simple + start, pseudoLength, "first-child")) p.wantsFirstChild = true;
 			else if (equalsLiteral(simple + start, pseudoLength, "last-child")) p.wantsLastChild = true;
@@ -12709,8 +12804,45 @@ ParsedSimpleSelector parseSimpleSelector(const char *rawSimple, std::size_t rawL
 		}
 	}
 	p.hasMatcher = p.hasMatcher || p.wantsRoot || p.wantsFirstChild || p.wantsLastChild || p.wantsHover ||
-	               p.hasTag || p.idAtom != kInvalidCssAtom || !p.classIds.empty();
+	               p.hasTag || p.idAtom != kInvalidCssAtom || !p.classIds.empty() || !conditions.attributes.empty() ||
+	               !conditions.negations.empty();
+	if (!conditions.attributes.empty() || !conditions.negations.empty()) {
+		auto &table = selectorConditionsTable();
+		if (table.size() >= 0xffff) { p.valid = false; return p; }
+		table.push_back(std::move(conditions));
+		p.conditions = static_cast<std::uint16_t>(table.size());
+	}
 	return p;
+}
+
+bool selectorAttributeMatches(int node, const SelectorAttributeTest &test)
+{
+	auto &tree = Tree::instance();
+	if (!tree.hasAttribute(node, test.name.c_str())) return false;
+	if (test.op == 0) return true;
+	const char *raw = tree.getAttribute(node, test.name.c_str());
+	const std::string actual = raw ? raw : "";
+	const std::string &want = test.value;
+	switch (test.op) {
+	case '=': return actual == want;
+	case '^': return !want.empty() && actual.compare(0, want.size(), want) == 0;
+	case '$': return !want.empty() && actual.size() >= want.size() && actual.compare(actual.size() - want.size(), want.size(), want) == 0;
+	case '*': return !want.empty() && actual.find(want) != std::string::npos;
+	case '|': return actual == want || actual.compare(0, want.size() + 1, want + "-") == 0;
+	case '~': {
+		if (want.empty()) return false;
+		std::size_t at = 0;
+		while (at < actual.size()) {
+			while (at < actual.size() && static_cast<unsigned char>(actual[at]) <= ' ') ++at;
+			std::size_t end = at;
+			while (end < actual.size() && static_cast<unsigned char>(actual[end]) > ' ') ++end;
+			if (end > at && actual.compare(at, end - at, want) == 0) return true;
+			at = end;
+		}
+		return false;
+	}
+	}
+	return false;
 }
 
 struct SelectorPart {
@@ -12748,8 +12880,13 @@ int simpleSelectorSpecificity(const ParsedSimpleSelector &simple)
 	if (simple.wantsFirstChild) classes += 1;
 	if (simple.wantsLastChild) classes += 1;
 	if (simple.wantsHover) classes += 1;
+	int negated = 0;
+	if (const SelectorConditions *conditions = selectorConditionsOf(simple)) {
+		classes += static_cast<int>(conditions->attributes.size());
+		for (const ParsedSimpleSelector &inner : conditions->negations) negated += simpleSelectorSpecificity(inner);
+	}
 	const int elements = simple.hasTag ? 1 : 0;
-	return ids * 10000 + classes * 100 + elements;
+	return ids * 10000 + classes * 100 + elements + negated;
 }
 
 void finishSelectorPlan(SelectorPlan &plan)
@@ -12796,7 +12933,13 @@ SelectorPlan parseNormalizedSelectorPlan(const char *selectorText, std::size_t s
 			continue;
 		}
 		const std::size_t start = i;
-		while (i < selectorLength && static_cast<unsigned char>(selector[i]) > ' ' && selector[i] != '>') ++i;
+		// A space or `>` inside [...] or (...) belongs to the compound.
+		for (int depth = 0; i < selectorLength; ++i) {
+			const char ch = selector[i];
+			if (ch == '[' || ch == '(') ++depth;
+			else if (ch == ']' || ch == ')') depth = depth > 0 ? depth - 1 : 0;
+			else if (depth == 0 && (static_cast<unsigned char>(ch) <= ' ' || ch == '>')) break;
+		}
 		if (i <= start) continue;
 		SelectorPart part;
 		part.simple = parseSimpleSelector(selector + start, i - start);
@@ -12935,6 +13078,12 @@ bool matchSimpleSelector(int node, const ParsedSimpleSelector &parsed)
 		const CssAtomId classId = parsed.classIds.at(i);
 		if (classId == kInvalidCssAtom || !state.classLists[node].containsAtom(classId)) return false;
 	}
+	if (const SelectorConditions *conditions = selectorConditionsOf(parsed)) {
+		for (const SelectorAttributeTest &test : conditions->attributes)
+			if (!selectorAttributeMatches(node, test)) return false;
+		for (const ParsedSimpleSelector &inner : conditions->negations)
+			if (matchSimpleSelector(node, inner)) return false;
+	}
 	return parsed.hasMatcher;
 }
 
@@ -13057,7 +13206,8 @@ enum class CssMediaFeatureKind : std::uint8_t {
 	Width,
 	Height,
 	AspectRatio,
-	Resolution
+	Resolution,
+	PrefersColorScheme
 };
 
 enum class CssMediaCompare : std::uint8_t {
@@ -13071,7 +13221,7 @@ struct CssMediaTerm {
 	CssMediaFeatureKind kind = CssMediaFeatureKind::AlwaysFalse;
 	CssMediaCompare compare = CssMediaCompare::Equal;
 	double value = 0.0;
-	std::uint8_t orientation = 0;  // 1 = portrait, 2 = landscape
+	std::uint8_t orientation = 0;  // 1 = portrait, 2 = landscape; for prefers-color-scheme 1 = light, 2 = dark
 };
 
 struct CssMediaQueryPlan {
@@ -13104,6 +13254,7 @@ CssMediaFeatureKind mediaFeatureKindForStatic(StaticStyleMediaFeatureKind kind)
 	case StaticStyleMediaFeatureKind::Height: return CssMediaFeatureKind::Height;
 	case StaticStyleMediaFeatureKind::AspectRatio: return CssMediaFeatureKind::AspectRatio;
 	case StaticStyleMediaFeatureKind::Resolution: return CssMediaFeatureKind::Resolution;
+	case StaticStyleMediaFeatureKind::PrefersColorScheme: return CssMediaFeatureKind::PrefersColorScheme;
 	case StaticStyleMediaFeatureKind::AlwaysFalse: return CssMediaFeatureKind::AlwaysFalse;
 	}
 	return CssMediaFeatureKind::AlwaysFalse;
@@ -13168,6 +13319,10 @@ bool mediaFeatureKindForName(const std::string &name, CssMediaFeatureKind &kind,
 	compare = CssMediaCompare::Equal;
 	if (name == "orientation") {
 		kind = CssMediaFeatureKind::Orientation;
+		return true;
+	}
+	if (name == "prefers-color-scheme") {
+		kind = CssMediaFeatureKind::PrefersColorScheme;
 		return true;
 	}
 	if (name == "monochrome") {
@@ -13259,6 +13414,13 @@ CssMediaTerm compileMediaFeatureTerm(const std::string &name, const std::string 
 		else return alwaysFalseMediaTerm();
 		return term;
 	}
+	if (kind == CssMediaFeatureKind::PrefersColorScheme) {
+		const std::string scheme = trimCssValue(value);
+		if (scheme == "light") term.orientation = 1;
+		else if (scheme == "dark") term.orientation = 2;
+		else return alwaysFalseMediaTerm();
+		return term;
+	}
 	double parsed = 0.0;
 	if (!parseMediaNumber(value, parsed)) return alwaysFalseMediaTerm();
 	term.value = parsed;
@@ -13338,6 +13500,12 @@ bool mediaFeatureMatches(const std::string &name, const std::string &value)
 		const std::string v = trimCssValue(value);
 		if (v == "portrait") return h >= w;
 		if (v == "landscape") return w > h;
+		return false;
+	}
+	if (name == "prefers-color-scheme") {
+		const std::string v = trimCssValue(value);
+		if (v == "dark") return g_prefers_dark_color_scheme;
+		if (v == "light") return !g_prefers_dark_color_scheme;
 		return false;
 	}
 	double n = 0.0;
@@ -13473,6 +13641,8 @@ bool compiledMediaTermMatches(const CssMediaTerm &term)
 		return compareMediaNumber(h != 0.0 ? w / h : 0.0, term.compare, term.value);
 	case CssMediaFeatureKind::Resolution:
 		return compareMediaNumber(dpr, term.compare, term.value);
+	case CssMediaFeatureKind::PrefersColorScheme:
+		return term.orientation == (g_prefers_dark_color_scheme ? 2 : 1);
 	}
 	return false;
 }
@@ -15279,7 +15449,7 @@ bool selectorRuleIsSignatureLocal(const CssRule &rule)
 	const SelectorPlan *plan = selectorPlanForHandle(rule.selectorPlan);
 	if (!plan || !plan->valid || plan->parts.size() != 1) return false;
 	const ParsedSimpleSelector &simple = plan->parts.at(0).simple;
-	return !simple.wantsFirstChild && !simple.wantsLastChild && !simple.wantsHover;
+	return !simple.wantsFirstChild && !simple.wantsLastChild && !simple.wantsHover && simple.conditions == 0;
 }
 
 bool signatureContainsClass(const RuleCandidateSignature &signature, CssAtomId classId)
@@ -15293,7 +15463,9 @@ bool signatureContainsClass(const RuleCandidateSignature &signature, CssAtomId c
 bool simpleSelectorMatchesSignature(const ParsedSimpleSelector &simple,
                                     const RuleCandidateSignature &signature)
 {
-	if (!simple.valid || simple.wantsFirstChild || simple.wantsLastChild || simple.wantsHover) return false;
+	if (!simple.valid || simple.wantsFirstChild || simple.wantsLastChild || simple.wantsHover ||
+	    simple.conditions != 0)
+		return false;
 	if (simple.wantsRoot && !signature.root) return false;
 	if (simple.hasTag) {
 		if (simple.rootTag) {
@@ -18729,6 +18901,7 @@ void forgetNodeCssAnimations(int node)
 void StyleSheet::clear()
 {
 	rules().clear();
+	selectorConditionsTable().clear();
 #if GEA_CSS_ANIMATIONS
 	keyframeRules().clear();
 	nodeCssAnimations().clear();
@@ -19722,6 +19895,19 @@ void setViewportMetrics(int width, int height, double devicePixelRatio)
 	rescaleInlineCssPixels();
 	invalidateRuleIndex();
 	recomputeAllClassStyles();
+}
+
+void setPreferredColorScheme(bool dark)
+{
+	if (g_prefers_dark_color_scheme == dark) return;
+	g_prefers_dark_color_scheme = dark;
+	invalidateRuleIndex();
+	recomputeAllClassStyles();
+}
+
+bool prefersDarkColorScheme()
+{
+	return g_prefers_dark_color_scheme;
 }
 
 double devicePixelRatio()
