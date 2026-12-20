@@ -186,6 +186,9 @@ void Tree::clear()
 	state.refreshSerial++;
 	if (state.refreshSerial == 0) state.refreshSerial = 1;
 	state.detachedRootChanges = Tree::kDetachedRepaint | Tree::kDetachedLayout;
+	state.mainSyncFull = true;
+	state.mainSyncNodes.clear();
+	state.mainCanvasNodes.clear();
 	state.detachedLayoutNodes.clear();
 	state.detachedLayoutFull = true;
 	state.detachedSyncNodes.clear();

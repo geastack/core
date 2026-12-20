@@ -337,6 +337,16 @@ struct TreeState {
 	std::vector<int> detachedSyncNodes;
 	std::vector<int> detachedSyncBoxes;
 	bool detachedSyncFull = true;
+	// What the main window's native renderer has to show since it last asked
+	// (Tree::takeMainSyncChanges): every node outside a `<window>` that changed
+	// beyond its canvas pixels, and the canvases whose pixels alone were
+	// redrawn. A canvas repainting every frame then redraws just its own view
+	// and a changed label restyles just its own, instead of the renderer
+	// re-applying every style of the whole tree each frame. Overflowing -- or a
+	// mount or clear -- asks for a full sync.
+	bool mainSyncFull = true;
+	std::vector<int> mainSyncNodes;
+	std::vector<int> mainCanvasNodes;
 #if GEA_CSS_SCROLLING
 	uint64_t scrollDirtyNodes[kScrollDirtyWordCount]{};
 	bool scrollDirtyAny = false;

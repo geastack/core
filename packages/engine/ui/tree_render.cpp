@@ -1940,6 +1940,9 @@ namespace gea::embedded::ui
 			return;
 		state.refreshSerial++;
 		state.detachedRootChanges = kDetachedRepaint | kDetachedLayout;
+		state.mainSyncFull = true;
+		state.mainSyncNodes.clear();
+		state.mainCanvasNodes.clear();
 		state.detachedLayoutNodes.clear();
 		state.detachedLayoutFull = true;
 		state.detachedSyncNodes.clear();
@@ -2123,6 +2126,28 @@ namespace gea::embedded::ui
 
 		constexpr std::size_t kMaxDetachedLayoutNodes = 8192;
 
+		// Records for Tree::takeMainSyncChanges what changed outside `<window>`
+		// subtrees. Runs before a refresh clears the dirty flags and again when the
+		// renderer asks. Once a full sync is owed nothing more needs recording.
+		void noteMainSyncChanges(TreeState &state)
+		{
+			if (state.mainSyncFull) return;
+			for (int i = 0; i < state.nodeCount; i++) {
+				const Node &node = state.nodes[i];
+				if (!node.render.dirty && !state.nodeCommandDirty[i]) continue;
+				if (Tree::instance().detachedRootOf(i) >= 0) continue;
+				const bool pixelsOnly = node.type == NodeType::Canvas && node.render.canvas_pixels_only_dirty && !node.render.layout_dirty;
+				std::vector<int> &record = pixelsOnly ? state.mainCanvasNodes : state.mainSyncNodes;
+				if (record.size() >= kMaxDetachedLayoutNodes) {
+					state.mainSyncFull = true;
+					state.mainSyncNodes.clear();
+					state.mainCanvasNodes.clear();
+					return;
+				}
+				record.push_back(i);
+			}
+		}
+
 		void noteDetachedRootChanges(TreeState &state)
 		{
 			// Per node, not the display list's structural flag: that one is global,
@@ -2177,6 +2202,23 @@ namespace gea::embedded::ui
 		if (!scoped) {
 			changed.clear();
 			relaid.clear();
+		}
+		return scoped;
+	}
+
+	bool Tree::takeMainSyncChanges(std::vector<int> &changed, std::vector<int> &canvases)
+	{
+		auto &state = treeState();
+		noteMainSyncChanges(state);
+		changed.clear();
+		canvases.clear();
+		changed.swap(state.mainSyncNodes);
+		canvases.swap(state.mainCanvasNodes);
+		const bool scoped = !state.mainSyncFull;
+		state.mainSyncFull = false;
+		if (!scoped) {
+			changed.clear();
+			canvases.clear();
 		}
 		return scoped;
 	}
@@ -2725,6 +2767,7 @@ namespace gea::embedded::ui
 		if (root < 0 || root >= state.nodeCount)
 			return;
 		noteDetachedRootChanges(state);
+		noteMainSyncChanges(state);
 #if GEA_UI_IMAGE_NODES
 		gea::framework::graphics::ImageStore::instance().releaseIdleDecodes();
 #endif

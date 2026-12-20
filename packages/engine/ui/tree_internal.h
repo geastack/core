@@ -164,6 +164,13 @@ public:
 	// False when that is not known (a mount, a clear, too many changes): the
 	// caller syncs its windows in full.
 	bool takeDetachedSyncNodes(std::vector<int> &changed, std::vector<int> &relaid);
+	// What changed outside `<window>` subtrees since the last call, for a native
+	// renderer: in `changed` every node that changed beyond its canvas pixels
+	// (restyle those views), in `canvases` every canvas whose pixels alone were
+	// redrawn (redraw just those views). False when the record is incomplete (a
+	// mount, a clear, an overflow): the caller syncs the main tree in full.
+	// Clears the record.
+	bool takeMainSyncChanges(std::vector<int> &changed, std::vector<int> &canvases);
 	void flushLayoutFor(int node);
 	void frame(int timestampMs);
 	void clear();
