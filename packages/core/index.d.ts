@@ -2304,7 +2304,9 @@ export interface DisplayEpaperRefreshConfig {
    * gets a flashing full refresh, which clears the ghosting short drives build
    * up. Continuous animation postpones it; pixelDriveHardCapScans bounds that.
    * 0 turns it off. The board sets the default (2400 on the Waveshare
-   * ESP32-S3-ePaper-1.54). Omit to leave unchanged.
+   * ESP32-S3-ePaper-1.54). Omit to leave unchanged. Counted in whole scans: a
+   * fraction rounds up, values above 2147483647 clamp to it, and a negative,
+   * NaN or infinite value is ignored.
    */
   pixelDriveCleanScans?: number
   /**
@@ -2312,7 +2314,8 @@ export interface DisplayEpaperRefreshConfig {
    * last full refresh, the flash runs even while pixels are still being
    * driven, so a non-stop animation is still cleaned. 0 turns the bound off,
    * so only an idle screen is cleaned. The board sets the default (7200 on the
-   * Waveshare ESP32-S3-ePaper-1.54). Omit to leave unchanged.
+   * Waveshare ESP32-S3-ePaper-1.54). Omit to leave unchanged. Same whole-scan
+   * rules as pixelDriveCleanScans.
    */
   pixelDriveHardCapScans?: number
 }

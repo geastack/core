@@ -4,6 +4,9 @@
 #include "display.h"
 #include "host/display_orientation.h"
 
+#include <climits>
+#include <cmath>
+
 namespace gea::framework::display {
 
 namespace {
@@ -32,6 +35,16 @@ bool supportsPixelFormat(pixel::Format format)
 #else
   return format == pixel::Format::Rgb565;
 #endif
+}
+
+// A pixel-drive scan threshold from JS. NaN, infinities and negatives leave the
+// board's value unchanged (-1). A fraction rounds up, since the board flashes
+// once its whole-scan count reaches the threshold. Huge values clamp to INT_MAX.
+int scanThreshold(double scans)
+{
+  if (!std::isfinite(scans) || scans < 0.0) return -1;
+  const double whole = std::ceil(scans);
+  return whole >= static_cast<double>(INT_MAX) ? INT_MAX : static_cast<int>(whole);
 }
 
 }  // namespace
@@ -156,7 +169,7 @@ void DisplayBackend::setEpaperPixelDrive(bool enabled) {
 }
 
 void DisplayBackend::setEpaperPixelDriveCleaning(double cleanScans, double hardCapScans) {
-  gea_epaper_set_pixel_drive_cleaning(static_cast<int>(cleanScans), static_cast<int>(hardCapScans));
+  gea_epaper_set_pixel_drive_cleaning(scanThreshold(cleanScans), scanThreshold(hardCapScans));
 }
 
 double DisplayBackend::nativeWidth() {
