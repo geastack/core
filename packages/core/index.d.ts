@@ -1622,12 +1622,11 @@ export class Component<RootElement extends GeaElement = GeaElement, Props = void
   onAfterRender(): void
 }
 
-// Opt-in base for a component that holds its OWN reactive state — its instance
-// fields are reactive and its methods/getters can mutate/derive them, so a
-// component can be self-contained without a separate `Store` singleton. On the
-// embedded target this compiles to a lean component-as-store (typed state +
-// compile-time-wired reactivity), so plain `Component` subclasses keep zero
-// reactive overhead. Extend this only when the component manages its own state.
+// The same class as `Component`, kept so existing code compiles. Every
+// component's fields are reactive, as on the web: on native the compiler makes
+// a field a reactive cell exactly when a template can read it, and leaves every
+// other field a plain member, so a component pays only for the state its screen
+// shows. Extending this instead of `Component` changes nothing.
 export class ReactiveComponent<
   RootElement extends GeaElement = GeaElement,
   Props = void,
