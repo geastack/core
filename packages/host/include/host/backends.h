@@ -418,6 +418,8 @@ public:
   // for a slower full-refresh that drives 4 reflectance levels.
   static void setEpaperGrayscale(bool enabled);
   static void setEpaperFullOnCover(bool enabled);
+  // Standalone display backends also build against older Host headers.
+#define GEA_HOST_HAS_EPAPER_PIXEL_DRIVE 1
   // Per-pixel drive on e-paper boards that support it (weak-hooked no-op elsewhere).
   static void setEpaperPixelDrive(bool enabled);
   // Pixel drive's cleaning flash thresholds in scans: -1 = unchanged, 0 = off.
