@@ -61,7 +61,7 @@ export function analyzeSourceHostBindings(entry: string): HostBindingAnalysisPat
     addBindingsForGeaEmbeddedImports(text, bindings)
     addBindingsForEmbeddedHostNames(text, bindings)
     addBindingsForHostGlobals(text, bindings)
-    addMediaCapabilities(file, text, bindings, features)
+    addRuntimeCapabilities(file, text, bindings, features)
     addFeaturesForUrlSchemes(text, features)
     if (analyzeWorkerModules(file, text).realms) features.add('worker-realms')
     addRendererFeatures(file, text, features, observer, variables)
@@ -200,8 +200,38 @@ function addBindingsForHostGlobals(text: string, bindings: Set<string>): void {
   }
 }
 
-function addMediaCapabilities(file: string, text: string, bindings: Set<string>, features: Set<string>): void {
+function addRuntimeCapabilities(file: string, text: string, bindings: Set<string>, features: Set<string>): void {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
+  // Resolve radio imports before walking value references. An unused import,
+  // a type, or a label containing "LoRa" must not initialize the transceiver.
+  const radios = new Map<string, string>()
+  const namespaces = new Set<string>()
+  const radioBinding = (name: string) => name === 'LoRa' ? 'lora' : name === 'LoRaWAN' ? 'lorawan' : undefined
+  for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue
+    const spec = statement.moduleSpecifier
+    if (!spec || !ts.isStringLiteral(spec) || !['@geastack/core', '@geajs/core', 'gea-embedded'].includes(spec.text)) continue
+    if (ts.isExportDeclaration(statement)) {
+      if (statement.isTypeOnly) continue
+      if (statement.exportClause && ts.isNamedExports(statement.exportClause)) {
+        for (const item of statement.exportClause.elements) {
+          const binding = radioBinding((item.propertyName ?? item.name).text)
+          if (binding && !item.isTypeOnly) bindings.add(binding)
+        }
+      } else {
+        bindings.add('lora')
+        bindings.add('lorawan')
+      }
+      continue
+    }
+    const clause = statement.importClause
+    if (!clause?.namedBindings || clause.isTypeOnly) continue
+    if (ts.isNamespaceImport(clause.namedBindings)) namespaces.add(clause.namedBindings.name.text)
+    else for (const item of clause.namedBindings.elements) {
+      const binding = radioBinding((item.propertyName ?? item.name).text)
+      if (binding && !item.isTypeOnly) radios.set(item.name.text, binding)
+    }
+  }
   // getUserMedia defaults echoCancellation to true, so only a literal
   // `echoCancellation: false` on every microphone request opts the app out
   // of the automatic AEC pipeline (and its 16 kHz device clock).
@@ -213,6 +243,24 @@ function addMediaCapabilities(file: string, text: string, bindings: Set<string>,
     return Boolean(echo && ts.isPropertyAssignment(echo) && echo.initializer.kind === ts.SyntaxKind.FalseKeyword)
   }
   const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isTypeNode(node)) return
+    if (ts.isIdentifier(node) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)) {
+      const binding = radios.get(node.text) ?? (node.text.startsWith('__gea_') ? radioBinding(node.text.slice(6)) : undefined)
+      if (binding) bindings.add(binding)
+      if (namespaces.has(node.text)) {
+        const parent = node.parent
+        const member = ts.isPropertyAccessExpression(parent) ? parent.name.text :
+          ts.isElementAccessExpression(parent) && ts.isStringLiteral(parent.argumentExpression) ? parent.argumentExpression.text : undefined
+        if (member === undefined) {
+          // A namespace escaping to another function may expose either API.
+          bindings.add('lora')
+          bindings.add('lorawan')
+        } else {
+          const selected = radioBinding(member)
+          if (selected) bindings.add(selected)
+        }
+      }
+    }
     if (ts.isCallExpression(node) && node.expression.getText(source) === 'navigator.mediaDevices.getUserMedia') {
       const constraints = node.arguments[0]
       for (const kind of ['audio', 'video']) {

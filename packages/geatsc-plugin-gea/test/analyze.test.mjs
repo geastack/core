@@ -1436,3 +1436,18 @@ test('gea.moduleAliases redirect the scan to the module the build compiles', (t)
   })
   assert.deepEqual(analyzeSourceHostBindings(entry).bindings, ['websocket'])
 })
+
+for (const [label, code, expected] of [
+  ['raw alias', "import { LoRa as link } from '@geastack/core'; link.available()", ['lora']],
+  ['WAN only', "import { LoRaWAN } from '@geastack/core'; LoRaWAN.joined()", ['lorawan']],
+  ['namespace', "import * as host from '@geastack/core'; host.LoRa.open(868500000)", ['lora']],
+  ['unrelated namespace', "import * as host from '@geastack/core'; host.Display.width", []],
+  ['type-only and unused', "import { LoRa, type LoRaWAN } from '@geastack/core'; type Radio = typeof LoRa; const label = 'LoRaWAN'", []],
+  ['host shims', '__gea_LoRa.available(); __gea_LoRaWAN.joined()', ['lora', 'lorawan']],
+  ['unrelated methods', "const other = { LoRa: 1 }; console.log(other.LoRa)", []],
+]) {
+  test('radio bindings follow value use in imported modules: ' + label, t => {
+    const entry = app(t, { 'index.tsx': "import './device'", 'device.ts': code })
+    assert.deepEqual(analyzeAllFeatures(entry).bindings.filter(binding => binding.startsWith('lora')), expected)
+  })
+}
