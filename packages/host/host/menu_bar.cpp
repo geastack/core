@@ -15,6 +15,7 @@ void MenuBarFacade::show() const { menu_bar_platform::show(); }
 void MenuBarFacade::hide() const { menu_bar_platform::hide(); }
 void MenuBarFacade::setMenu(double menu) const { menu_bar_platform::setMenu(menu); }
 void MenuBarFacade::setAppMenu(const std::string &title, double menu) const { menu_bar_platform::setAppMenu(title, menu); }
+void MenuBarFacade::showHelp(const std::string &anchor) const { menu_bar_platform::showHelp(anchor); }
 
 namespace menu_bar_platform {
 
@@ -27,6 +28,7 @@ __attribute__((weak)) void show() {}
 __attribute__((weak)) void hide() {}
 __attribute__((weak)) void setMenu(double) {}
 __attribute__((weak)) void setAppMenu(const std::string &, double) {}
+__attribute__((weak)) void showHelp(const std::string &) {}
 __attribute__((weak)) void *nativeSecondaryMenu() { return nullptr; }
 
 }  // namespace menu_bar_platform

@@ -523,6 +523,7 @@ declare const __gea_MenuBar: {
   hide(): void
   setMenu(menu: number): void
   setAppMenu(title: string, menu: number): void
+  showHelp(anchor: string): void
 }
 declare const __gea_Haptics: {
   vibrate(durationMs: number, strength: number): boolean
@@ -1642,6 +1643,10 @@ export const MenuBar = {
   /** A top-level menu `title` in the app's own menu bar (before Window); null removes it. */
   setAppMenu(title: string, menu: Menu | null): void {
     __gea_MenuBar.setAppMenu(title, menu === null ? -1 : menu.nativeHandle())
+  },
+  /** Opens the app's help book at `anchor` (its start page when omitted). */
+  showHelp(anchor = ''): void {
+    __gea_MenuBar.showHelp(anchor)
   },
 }
 export const Haptics = {

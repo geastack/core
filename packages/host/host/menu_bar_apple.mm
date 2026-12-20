@@ -226,6 +226,7 @@ void applyAppMenu(NSString *title, double handle, int attempts) {
   NSMenuItem *previous = gAppMenus[title];
   if (previous) {
     if ([mainMenu indexOfItem:previous] >= 0) [mainMenu removeItem:previous];
+    if (NSApp.helpMenu == previous.submenu) NSApp.helpMenu = nil;
     previous.submenu = nil;
     [gAppMenus removeObjectForKey:title];
   }
@@ -234,7 +235,15 @@ void applyAppMenu(NSString *title, double handle, int attempts) {
   menu.title = title;
   NSMenuItem *top = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
   top.submenu = menu;
-  // Before the Window menu (and Help after it), where app menus go.
+  // A menu titled Help is the system Help menu: it goes last, after Window,
+  // and AppKit adds its search field to it.
+  if ([title isEqualToString:@"Help"]) {
+    [mainMenu addItem:top];
+    NSApp.helpMenu = menu;
+    gAppMenus[title] = top;
+    return;
+  }
+  // Every other app menu goes before the Window menu.
   NSInteger index = mainMenu.numberOfItems;
   for (NSInteger i = 0; i < mainMenu.numberOfItems; i++) {
     NSMenu *sub = [mainMenu itemAtIndex:i].submenu;
@@ -252,6 +261,17 @@ void setAppMenu(const std::string &title, double menu) {
   NSString *t = nsString(title);
   if ([NSThread isMainThread]) applyAppMenu(t, menu, 50);
   else dispatch_async(dispatch_get_main_queue(), ^{ applyAppMenu(t, menu, 50); });
+}
+
+void showHelp(const std::string &anchor) {
+  NSString *a = nsString(anchor);
+  dispatch_async(dispatch_get_main_queue(), ^{
+    // The book Info.plist's CFBundleHelpBookName names; macOS registers it
+    // from the app bundle on launch.
+    NSString *book = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleHelpBookName"];
+    if (a.length > 0 && book.length > 0) [NSHelpManager.sharedHelpManager openHelpAnchor:a inBook:book];
+    else [NSApp showHelp:nil];
+  });
 }
 
 void *nativeSecondaryMenu() { return (__bridge void *)[installed secondaryMenu]; }

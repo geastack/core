@@ -1823,6 +1823,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             hide: "gea::host::MenuBar.hide",
             setMenu: "gea::host::MenuBar.setMenu",
             setAppMenu: "gea::host::MenuBar.setAppMenu",
+            showHelp: "gea::host::MenuBar.showHelp",
           },
           __gea_MenuBar: {
             supported: "gea::host::MenuBar.supported",
@@ -1833,6 +1834,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             hide: "gea::host::MenuBar.hide",
             setMenu: "gea::host::MenuBar.setMenu",
             setAppMenu: "gea::host::MenuBar.setAppMenu",
+            showHelp: "gea::host::MenuBar.showHelp",
           },
           Haptics: {
             vibrate: "gea::host::Haptics.vibrate",
@@ -4184,6 +4186,10 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "gea::host::MenuBar.setAppMenu({args})",
               returnType: "void",
             },
+            showHelp: {
+              emit: "gea::host::MenuBar.showHelp({args})",
+              returnType: "void",
+            },
           },
           __gea_MenuBar: {
             supported: {
@@ -4216,6 +4222,10 @@ export function createGeaHostShims(): HostShimDefinitions {
             },
             setAppMenu: {
               emit: "gea::host::MenuBar.setAppMenu({args})",
+              returnType: "void",
+            },
+            showHelp: {
+              emit: "gea::host::MenuBar.showHelp({args})",
               returnType: "void",
             },
           },

@@ -72,6 +72,10 @@ fs.writeFileSync(path.join(appDir, 'styles.css'), `
   height: auto;
 }
 
+.centered-toast { left: calc((100vw - 368px) / 2); }
+
+.pin[data-mode="hi"] { opacity: 0.5; }
+
 .safe-bar {
   padding-top: calc(12px + env(safe-area-inset-top));
   margin-bottom: env(safe-area-inset-bottom, 4px);
@@ -118,6 +122,12 @@ assert.match(generated, /StaticStyleLengthExpressionKind::Var[^;]*"--safe-area-i
 assert.match(generated, /StaticStyleLengthExpressionKind::Var, \{gea::embedded::ui::StaticStyleLengthUnit::Px, 4\}[^;]*"--safe-area-inset-bottom", true\)/)
 assert.match(generated, /"safe-bar", gea::embedded::ui::StaticStyleLengthProperty::PaddingTop, \{gea::embedded::ui::StaticStyleLengthUnit::Expression/)
 assert.doesNotMatch(generated, /env\(safe-area-inset/)
+// An attribute selector gets no static plan: the engine's own parse tests the attribute.
+assert.doesNotMatch(generated, /registerStaticSelectorPlan\("\.pin\[data-mode/)
+// A parenthesised group inside calc() is a nested calc(), not a dropped declaration.
+assert.match(generated, /StaticStyleLengthExpressionKind::Subtract, \{gea::embedded::ui::StaticStyleLengthUnit::Vw, 100\}, \{gea::embedded::ui::StaticStyleLengthUnit::Px, 368\}/)
+assert.match(generated, /StaticStyleLengthExpressionKind::Divide[^;]*, 2, nullptr/)
+assert.match(generated, /"centered-toast", gea::embedded::ui::StaticStyleLengthProperty::Left, \{gea::embedded::ui::StaticStyleLengthUnit::Expression/)
 
 assert.match(generated, /registerStaticRule\("shaded-border", "border", "10px groove #000000"/)
 assert.match(generated, /registerStaticRule\("shaded-border", "border-left", "8px ridge #804020"/)

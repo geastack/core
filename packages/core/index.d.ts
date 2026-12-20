@@ -2883,10 +2883,17 @@ export interface MenuBarController {
   setMenu(menu: Menu | null): void
   /**
    * A top-level menu `title` in the app's own menu bar (macOS), before the
-   * Window menu. Calling it again with the same title replaces it; null
+   * Window menu; a menu titled `Help` goes after Window as the system Help
+   * menu (with its search field). Calling it again with the same title replaces it; null
    * removes it. Works in a normal windowed app; `install()` is not needed.
    */
   setAppMenu(title: string, menu: Menu | null): void
+  /**
+   * Opens the app's help book in Help Viewer (macOS) at the page holding
+   * `anchor` (`<a name="anchor">`), or at its start page when omitted. The
+   * book is the folder macos.json's `helpBook` names. A no-op elsewhere.
+   */
+  showHelp(anchor?: string): void
 }
 
 export declare const MenuBar: MenuBarController

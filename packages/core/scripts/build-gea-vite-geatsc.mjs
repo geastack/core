@@ -1661,6 +1661,12 @@ function stripStaticSelectorPseudoElement(selector) {
 function parseStaticSimpleSelectorSpec(rawSimple) {
   const simple = rawSimple.trim()
   if (!simple || simple.includes('::')) return null
+  // An attribute test has no field in the static spec. Folded into the class
+  // token it named a class no node has, and the bogus plan, cached under the
+  // selector's text, shadowed the engine's own parse, which does test
+  // attributes: `.pin[data-mode="hi"]` never matched. No plan here leaves the
+  // selector to that parse.
+  if (simple.includes('[')) return null
   const spec = {
     tag: null,
     id: null,
@@ -1937,6 +1943,17 @@ function staticCssFunctionInner(rawValue, name) {
   return value.slice(prefix.length, -1)
 }
 
+/** True when the '(' at the start of value is closed by the ')' at index end. */
+function cssGroupCloses(value, end) {
+  if (value[end] !== ')') return false
+  let depth = 0
+  for (let i = 0; i <= end; i++) {
+    if (value[i] === '(') depth++
+    else if (value[i] === ')' && --depth === 0) return i === end
+  }
+  return false
+}
+
 function findTopLevelCssOperator(value, operators) {
   let depth = 0
   for (let i = 0; i < value.length; i++) {
@@ -2052,6 +2069,12 @@ function parseStaticCssLengthSpec(rawValue) {
       return { setup: [...left.setup, ...right.setup, ...emitted.setup], spec: emitted.spec }
     }
     return parseStaticCssLengthSpec(text)
+  }
+
+  // A parenthesised group inside calc(), as in calc((100vw - 368px) / 2),
+  // is a nested calc().
+  if (value.startsWith('(') && cssGroupCloses(value, value.length - 1)) {
+    return parseStaticCssLengthSpec(`calc${value}`)
   }
 
   return null
