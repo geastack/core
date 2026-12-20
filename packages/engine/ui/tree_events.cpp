@@ -1124,6 +1124,7 @@ void Tree::setAttribute(int node, const char *name, const char *value)
 			// for this case so newly loaded images and displaced siblings paint.
 			markDisplayListDirty();
 			state.nodes[node].render.dirty = 1;
+			state.nodes[node].render.layout_dirty = 1;
 #if GEA_CSS_SCROLLING
 			state.nodes[node].render.non_scroll_dirty = 1;
 #endif
@@ -1180,6 +1181,9 @@ void Tree::removeAttribute(int node, const char *name)
 	if (state.nodes[node].type == NodeType::Image && sameName(name, "src")) {
 		setStyleFromClass(node, Property::ImageId, -1);
 		markDisplayListDirty();
+		// Losing its image can resize an intrinsic-size box.
+		state.nodes[node].render.dirty = 1;
+		state.nodes[node].render.layout_dirty = 1;
 	}
 #if GEA_UI_NODE_ATTRIBUTES
 	if (sameName(name, "data-press-id")) rd->attributes.pressId = -1;

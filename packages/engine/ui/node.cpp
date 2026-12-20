@@ -741,5 +741,5 @@ std::vector<NodeHandle> NodeHandle::querySelectorAll(const char *s) const {
  std::vector<int> pending; for(int c=t.node(id()).last_child,left=t.nodeCount();left>0&&NodeHandle(c).valid();--left,c=t.node(c).prev_sibling)pending.push_back(c);
  for(int left=t.nodeCount();left>0&&!pending.empty();--left){int n=pending.back();pending.pop_back();if(!NodeHandle(n).valid())continue;if(q.matches(t,n,id()))out.emplace_back(n);for(int c=t.node(n).last_child,b=t.nodeCount();b>0&&NodeHandle(c).valid();--b,c=t.node(c).prev_sibling)pending.push_back(c);}return out;
 }
-NodeHandle NodeHandle::querySelector(const char*s) const {auto all=querySelectorAll(s);return all.empty()?NodeHandle():all.front();}
+NodeHandle NodeHandle::querySelector(const char*s) const {auto q=selector::parse(s);q.requireValid();if(!valid())return {};const int n=q.firstMatch(Tree::instance(),id(),false);return n>=0?NodeHandle(n):NodeHandle();}
 }

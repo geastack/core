@@ -25,6 +25,9 @@ public:
   ParseStatus status() const { return status_; }
   void requireValid() const;
   bool matches(const Tree &tree, int node, int scope = -1) const;
+  // The first node in document order under `scope` (and `scope` itself when
+  // includeScope) that matches, or -1.
+  int firstMatch(const Tree &tree, int scope, bool includeScope) const;
 };
 Query parse(const char *input);
 bool disabled(const Tree &tree, int node);

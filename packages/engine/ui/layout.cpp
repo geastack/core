@@ -4622,13 +4622,87 @@ struct LayoutPassMemo {
 	// The whole array is zeroed for each pass, so counts and validity bytes
 	// replace generation tags without a global counter or invalidation scan.
 	uint8_t slots, next, laid_valid;
+	// The node's own direction and writing-mode as of the last retained pass
+	// (0: not recorded). Kept across invalidateRetainedLayout(); fills what was
+	// padding, so the entry does not grow.
+	uint8_t inherited_signature;
 };
 static_assert(sizeof(LayoutPassMemo) <= 8 * kLayoutMemoSlots + 8);
 LayoutPassMemo *gLayoutMemo = nullptr;
 int gLayoutMemoCapacity = 0;
 std::size_t gLayoutMemoPeakBytes = 0;
+// The tree refresh's memo, kept between frames. A full relayout used to lay
+// out every node again although only a few changed: a container toggling its
+// width re-laid 96 fixed-size rows and measured their labels each frame
+// (15 ms of a 85 ms frame on the ESP32-S3). An entry is a node's size for an
+// available box and the box its children were laid out for; it stays valid
+// until the node, a descendant or its parent changes, which
+// invalidateRetainedLayoutForDirt() applies from the refresh's dirty marks.
+LayoutPassMemo *gRetainedMemo = nullptr;
+int gRetainedMemoCapacity = 0;
+bool gLayoutMemoRetained = false;
 
 }  // namespace
+
+void LayoutEngine::beginRetainedLayoutPass()
+{
+	endLayoutPass();
+	const int count = Tree::instance().nodeCount();
+	if (count > gRetainedMemoCapacity) {
+		// Grow with headroom so a list adding rows does not reallocate per row.
+		const int capacity = std::max(count, gRetainedMemoCapacity + gRetainedMemoCapacity / 2 + 16);
+		const std::size_t bytes = sizeof(LayoutPassMemo) * capacity;
+		auto *grown = static_cast<LayoutPassMemo *>(gea::framework::memory::Allocator::allocatePreferSpiram(bytes));
+		if (!grown) {
+			// Out of memory: a fresh memo for this pass, as before.
+			beginLayoutPass();
+			return;
+		}
+		std::memset(grown, 0, bytes);
+		if (gRetainedMemo) std::memcpy(grown, gRetainedMemo, sizeof(LayoutPassMemo) * gRetainedMemoCapacity);
+		gea::framework::memory::Allocator::free(gRetainedMemo);
+		gRetainedMemo = grown;
+		gRetainedMemoCapacity = capacity;
+#if defined(ESP_PLATFORM)
+		gLayoutMemoPeakBytes = std::max(gLayoutMemoPeakBytes, heap_caps_get_allocated_size(gRetainedMemo));
+#else
+		gLayoutMemoPeakBytes = std::max(gLayoutMemoPeakBytes, bytes);
+#endif
+	}
+	gLayoutMemo = gRetainedMemo;
+	gLayoutMemoCapacity = count;
+	gLayoutMemoRetained = true;
+}
+
+void LayoutEngine::invalidateRetainedLayout(int id)
+{
+	if (!gRetainedMemo || id < 0 || id >= gRetainedMemoCapacity) return;
+	const uint8_t signature = gRetainedMemo[id].inherited_signature;
+	gRetainedMemo[id] = {};
+	gRetainedMemo[id].inherited_signature = signature;
+}
+
+bool LayoutEngine::retainedInheritedLayoutChanged(int id, uint8_t signature)
+{
+	if (!gRetainedMemo || id < 0 || id >= gRetainedMemoCapacity) return false;
+	const uint8_t previous = gRetainedMemo[id].inherited_signature;
+	gRetainedMemo[id].inherited_signature = signature;
+	// Unrecorded means the whole memo started over since: nothing kept to fix.
+	return previous && previous != signature;
+}
+
+void LayoutEngine::invalidateAllRetainedLayout()
+{
+	for (int id = 0; gRetainedMemo && id < gRetainedMemoCapacity; id++) invalidateRetainedLayout(id);
+}
+
+void LayoutEngine::releaseRetainedLayout()
+{
+	if (gLayoutMemoRetained) endLayoutPass();
+	gea::framework::memory::Allocator::free(gRetainedMemo);
+	gRetainedMemo = nullptr;
+	gRetainedMemoCapacity = 0;
+}
 
 void LayoutEngine::beginLayoutPass()
 {
@@ -4651,7 +4725,8 @@ void LayoutEngine::beginLayoutPass()
 
 void LayoutEngine::endLayoutPass()
 {
-	gea::framework::memory::Allocator::free(gLayoutMemo);
+	if (!gLayoutMemoRetained) gea::framework::memory::Allocator::free(gLayoutMemo);
+	gLayoutMemoRetained = false;
 	gLayoutMemo = nullptr;
 	gLayoutMemoCapacity = 0;
 }
@@ -4664,10 +4739,13 @@ void LayoutEngine::resetNodeLayoutState(int id)
 	persistent.static_block_start = 0;
 	persistent.static_block_axis = 0;
 	invalidateMemo(id);
+	// A released slot reused by a new node must not inherit the old one's sizes.
+	invalidateRetainedLayout(id);
 }
 
 void LayoutEngine::releasePersistentLayoutStorage()
 {
+	releaseRetainedLayout();
 #if GEA_EMBEDDED_SHARED_STYLES
 	std::vector<LayoutStatePageOwner>().swap(gLayoutStatePages);
 	gLayoutStatePeakBytes = 0;
@@ -4771,6 +4849,23 @@ std::size_t LayoutEngine::memoPeakHeapBytes()
 	return gLayoutMemoPeakBytes;
 }
 
+namespace {
+// True when a box's border-box size cannot depend on the available box it is
+// laid out in: a view whose width and height are both plain lengths (no
+// percentage, expression, intrinsic keyword or inset stretch). Percentage
+// padding or margins re-resolve per layout and invalidate the memo on a change.
+bool sizeIgnoresAvailableBox(const Node &node)
+{
+	if (node.type != NodeType::View) return false;
+	const auto &style = node.computedStyle();
+	if (style.width == kUnset || style.height == kUnset) return false;
+	if (style.width_percent != kUnset || style.height_percent != kUnset) return false;
+	if (style.width_expression != -1 || style.height_expression != -1) return false;
+	if (std::strcmp(tagFromId(node.tag_id), "input") == 0) return false;
+	return !insetStretched(node, true) && !insetStretched(node, false);
+}
+}  // namespace
+
 void LayoutEngine::layoutNode(int id, int avail_w, int avail_h, bool intrinsicBoxEdges)
 {
 	Node &node = Tree::instance().nodes()[id];
@@ -4844,8 +4939,17 @@ void LayoutEngine::layoutNode(int id, int avail_w, int avail_h, bool intrinsicBo
 	LayoutPassMemo *entry = gLayoutMemo && id < gLayoutMemoCapacity ? &gLayoutMemo[id] : nullptr;
 	LayoutPassMemo &memo = entry ? *entry : uncached;
 	if (memoizable && entry) {
+		// A box whose width and height are both fixed lengths has the same size
+		// in any available box, and lays its children out in that size: any
+		// remembered layout answers. Flex items are measured in their
+		// container's width, so a container resizing otherwise missed for every
+		// one of its fixed-size items.
+		const bool anyBox = sizeIgnoresAvailableBox(node);
 		for (int k = 0; k < memo.slots; ++k) {
-			if (memo.avail_w[k] != avail_w || memo.avail_h[k] != avail_h) continue;
+			if (!anyBox && (memo.avail_w[k] != avail_w || memo.avail_h[k] != avail_h)) continue;
+			// Its children were last laid out by a probe (an intrinsic-size or
+			// flex-basis measurement), not for a box: lay them out again.
+			if (!memo.laid_valid && node.first_child >= 0) break;
 			const bool sameBox = memo.result_w[k] == node.layout.width && memo.result_h[k] == node.layout.height;
 			// A different box than it has now: the parent resized it since (a
 			// stretch, a flex grow) and laid its children out for that one. Give
@@ -4906,6 +5010,16 @@ void LayoutEngine::layoutNode(int id, int avail_w, int avail_h, bool intrinsicBo
 		// current box (a hit hands back its own size, and the children follow
 		// via repositionChildren/settleChildren).
 		persistent.memo_pass = 0;
+		// This node (and so every ancestor's subtree) now holds a measurement's
+		// layout, which no later call may reuse: an ancestor whose size ignores
+		// the available box would otherwise hit and keep it at a min-content
+		// probe's sizes.
+		if (gLayoutMemo) {
+			if (entry) memo.laid_valid = 0;
+			const Node *nodes = Tree::instance().nodes();
+			for (int a = node.parent, steps = 0; a >= 0 && a < gLayoutMemoCapacity && steps < gLayoutMemoCapacity; a = nodes[a].parent, ++steps)
+				gLayoutMemo[a].laid_valid = 0;
+		}
 	}
 }
 
@@ -5153,6 +5267,31 @@ bool LayoutEngine::layoutNodeScoped(int scope, int treeRoot)
 		resolveAbsoluteCoords(child, childParentX, childParentY);
 	}
 	return true;
+}
+
+// The inverse of resolveAbsoluteCoords: turns the tree's absolute positions
+// back into parent-relative ones. A retained pass needs it: a node answered
+// from the kept memo is not placed again by its parent, so its position must
+// be the relative one resolveAbsoluteCoords expects, not last frame's result.
+// Children first, while their parent still holds its absolute position.
+void LayoutEngine::unresolveAbsoluteCoords(int id, int parent_x, int parent_y)
+{
+	Node *nodes = Tree::instance().nodes();
+	Node *node = &nodes[id];
+	if (isLayoutExcluded(*node)) return;
+	int childParentX = node->layout.x;
+	int childParentY = node->layout.y;
+	if (node->computedStyle().overflow == 2) {
+		if (scrollsOverflowX(node->computedStyle())) childParentX -= node->layout.scroll_x;
+		if (scrollsOverflowY(node->computedStyle())) childParentY -= node->layout.scroll_y;
+	}
+	for (int child = node->first_child; child >= 0; child = nodes[child].next_sibling) {
+		unresolveAbsoluteCoords(child, childParentX, childParentY);
+	}
+	if (!isViewportFixed(*node)) {
+		node->layout.x -= parent_x;
+		node->layout.y -= parent_y;
+	}
 }
 
 void LayoutEngine::resolveAbsoluteCoords(int id, int parent_x, int parent_y)

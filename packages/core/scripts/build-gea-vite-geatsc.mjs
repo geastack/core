@@ -4561,6 +4561,10 @@ if (geaEmbeddedCompat) {
   // ancestor so the staged sources keep resolving each other, and aim the
   // vite entry at the app's staged location.
   const escapedDirs = escapedCompatImportDirs(appDir, entry)
+  // The build system watches the app dir for edits that should rerun this
+  // step; sources imported from outside it (a benchmark's shared scenes, an
+  // examples/shared component) are listed here so its depfile covers them too.
+  fs.writeFileSync(path.join(outDir, 'gea-source-dirs.txt'), escapedDirs.map((dir) => `${dir}\n`).join(''))
   // App .env vars, baked into the staged sources as process.env.<KEY> literals.
   const envDefines = dotEnvDefines(appDir)
   let compatEntry = entry

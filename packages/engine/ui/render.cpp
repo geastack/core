@@ -8090,6 +8090,58 @@ int gLastScrollUiFrame = -1000;
 			static thread_local int gRegionX0, gRegionY0, gRegionX1, gRegionY1;
 			static thread_local bool gRegionCovered = false;
 
+			// A vertical drag over a long page translated every command of the
+			// scroller's subtree each frame (the page is recorded once so a drag
+			// re-records nothing), then filtered all of them again for the revealed
+			// band: two passes over a list in PSRAM, ~15 ms of a 192-row page's
+			// frame on an ESP32-S3. Instead the subtree's commands keep the position
+			// they were last moved to (applied[]) and the frame only adds to
+			// `pending`; a region filter visits just the commands whose y-band can
+			// reach it, and moves those. Anything else that reads the list catches
+			// every command up first (lazyScrollFinish).
+			//
+			// Used only when the subtree's commands are one contiguous run [lo, hi)
+			// holding no other node's commands, filter or scrollbar, and balanced
+			// clips (opacity is plain alpha commands, tracked like the clips). Band
+			// ranges start and end where every clip the run opened is closed and the
+			// alpha in force is the one the run starts with, so a band can be walked
+			// on its own. Only the UI task touches it: the drag path's replays run
+			// on this core.
+			struct LazyScroll
+			{
+				static constexpr int kBand = 32;
+				bool active = false;
+				int node = -1;
+				std::uint32_t serial = 0;
+				int lo = 0, hi = 0;
+				int pending = 0;
+				std::int16_t *applied = nullptr;
+				int appliedCapacity = 0;
+				int recordY0 = 0;
+				int bandCount = 0;
+				int *bandLo = nullptr;
+				int *bandHi = nullptr;
+				int bandCapacity = 0;
+			};
+			static LazyScroll gLazy;
+
+			static inline void lazyScrollCatchUp(int i)
+			{
+				std::int16_t &applied = gLazy.applied[i - gLazy.lo];
+				const int dy = gLazy.pending - applied;
+				if (dy == 0) return;
+				DisplayCommandTranslator::translate(&state.commands[i], 0, dy);
+				applied = static_cast<std::int16_t>(gLazy.pending);
+			}
+
+			static void lazyScrollFinish()
+			{
+				if (!gLazy.active) return;
+				gLazy.active = false;
+				if (gLazy.serial != state.displayListSerial || gLazy.hi > state.commandCount) return;
+				for (int i = gLazy.lo; i < gLazy.hi; ++i) lazyScrollCatchUp(i);
+			}
+
 			struct DisplayCommandReplayer
 		{
 			static bool transformedRoundedRectPaintsRegion(const DisplayCommand &command, int x0, int y0, int x1, int y1)
@@ -10917,8 +10969,39 @@ int gLastScrollUiFrame = -1000;
 				int depth = 0, skip = 0, alpha = 255, n = 0, startCi = 0;
 				int pendingAlpha = -1, emittedAlpha = -1;
 				int curX0 = rx0, curY0 = ry0, curX1 = rx1, curY1 = ry1;
-				for (int i = 0; i < state.commandCount; ++i)
+				// Lazy drag (see LazyScroll): the subtree's run contributes only the
+				// band range that can reach the region; the rest of the list is walked
+				// whole.
+				int ranges[3][2] = {{0, state.commandCount}, {0, 0}, {0, 0}};
+				int rangeCount = 1;
+				const bool lazy = gLazy.active && gLazy.serial == state.displayListSerial && gLazy.hi <= state.commandCount;
+				if (lazy)
 				{
+					// The region in the y the run was recorded at.
+					const int top = ry0 - gLazy.pending - gLazy.recordY0;
+					const int bottom = ry1 - gLazy.pending - gLazy.recordY0;
+					int qlo = gLazy.hi, qhi = gLazy.lo;
+					if (bottom >= 0)
+					{
+						const int b0 = std::max(0, top / LazyScroll::kBand);
+						const int b1 = std::min(gLazy.bandCount - 1, bottom / LazyScroll::kBand);
+						for (int b = b0; b <= b1; ++b)
+							if (gLazy.bandLo[b] < gLazy.bandHi[b])
+							{
+								qlo = std::min(qlo, gLazy.bandLo[b]);
+								qhi = std::max(qhi, gLazy.bandHi[b]);
+							}
+					}
+					if (qlo >= qhi) qlo = qhi = gLazy.hi;
+					ranges[0][1] = gLazy.lo;
+					ranges[1][0] = qlo; ranges[1][1] = qhi;
+					ranges[2][0] = gLazy.hi; ranges[2][1] = state.commandCount;
+					rangeCount = 3;
+				}
+				for (int r = 0; r < rangeCount; ++r)
+				for (int i = ranges[r][0]; i < ranges[r][1]; ++i)
+				{
+					if (lazy && r == 1) lazyScrollCatchUp(i);
 					const DisplayCommand &c = state.commands[i];
 					switch (c.type)
 					{
@@ -11153,6 +11236,8 @@ int gLastScrollUiFrame = -1000;
 					    (qx0 < gRegionX0 || qy0 < gRegionY0 || qx1 > gRegionX1 || qy1 > gRegionY1))
 						listed = -1;
 				}
+				// A walk of the whole list needs every command where it now is.
+				if (listed < 0) lazyScrollFinish();
 				const int total = listed >= 0 ? listed : state.commandCount;
 				if (startCi < 0) startCi = listed >= 0 ? 0 : cullStartOverride >= 0 ? cullStartOverride : cullStartIndex();
 				for (int k = 0; k < total; k++)
@@ -11259,7 +11344,13 @@ int gLastScrollUiFrame = -1000;
 		const auto &n = nodes[id];
 		const bool item = n.parent >= 0 &&
 		    (nodes[n.parent].computedStyle().display == kDisplayFlex || isDisplayGrid(nodes[n.parent].computedStyle()));
-		return isContext(id) || n.computedStyle().position != 0 || n.computedStyle().float_side || item;
+		// A vertical scroll container paints its thumb after its own contents
+		// (ViewRenderer::recordScrollbar runs once its children are recorded), so
+		// it keeps those contents together like a flex item. Left ungrouped, the
+		// enclosing group would record its rows after the thumb, hiding it and
+		// keeping every frame that touches the thumb off direct replay.
+		const bool scrollsY = isViewLikeNodeType(n.type) && (n.type == NodeType::VirtualList || scrollsOverflowY(n.computedStyle()));
+		return isContext(id) || n.computedStyle().position != 0 || n.computedStyle().float_side || item || scrollsY;
 	}
 
 	std::vector<int> PaintOrder::collectChildren(int root, bool groupRoot, bool includePositioned)
@@ -11480,6 +11571,7 @@ int gLastScrollUiFrame = -1000;
 		state.slideCache.node = -1;
 #endif
 		gRegionIndexCount = -1;  // its indices name the old list
+		gLazy.active = false;    // and so do the lazy drag's
 		Tree &tree = Tree::instance();
 		state.displayListSerial++;
 		if (state.displayListSerial == 0)
@@ -11519,6 +11611,7 @@ int gLastScrollUiFrame = -1000;
 
 	bool DisplayList::reprojectDirtyRect(int *x0, int *y0, int *x1, int *y1) const
 	{
+		lazyScrollFinish();
 		if (state.reprojectDirtyX1 < state.reprojectDirtyX0 || state.reprojectDirtyY1 < state.reprojectDirtyY0)
 			return false;
 		if (x0)
@@ -11555,6 +11648,7 @@ int gLastScrollUiFrame = -1000;
 	// The dirty pointers, when non-null, are extended to cover the welded geometry.
 	void DisplayList::weldTransformedFaces(int *dirtyX0, int *dirtyY0, int *dirtyX1, int *dirtyY1)
 	{
+		lazyScrollFinish();
 		// Only projected gradient faces participate. Most 2D transform
 		// frames have none, so avoid walking every node's ancestor chain.
 		int firstFace = 0;
@@ -11734,6 +11828,7 @@ int gLastScrollUiFrame = -1000;
 
 	bool DisplayList::tryReprojectTransformed()
 	{
+		lazyScrollFinish();
 		// Only when a prior full record armed this path AND the list hasn't been
 		// cleared since (clear() bumps displayListSerial, so a mismatch means the
 		// structure may have changed — fall back to a full record).
@@ -12137,6 +12232,7 @@ int gLastScrollUiFrame = -1000;
 
 	bool DisplayList::canReplayDirectDirtyRegions(int width, int height) const
 	{
+		lazyScrollFinish();
 		if (hasTextClippedBackgrounds()) return false;
 		Tree &tree = Tree::instance();
 		Node *nodes = tree.nodes();
@@ -12279,6 +12375,7 @@ int gLastScrollUiFrame = -1000;
 
 	bool DisplayList::nodeCommandBounds(int node, int *x0, int *y0, int *x1, int *y1) const
 	{
+		lazyScrollFinish();
 		if (!state.commands || node < 0 || node >= Tree::instance().nodeCount() || !x0 || !y0 || !x1 || !y1)
 			return false;
 		if (!state.hasNodeScratchFor(node))
@@ -12332,6 +12429,7 @@ int gLastScrollUiFrame = -1000;
 
 	void DisplayList::translateNodeCommands(int node, int dx, int dy)
 	{
+		lazyScrollFinish();
 		if (!state.commands || node < 0 || node >= Tree::instance().nodeCount())
 			return;
 		if (dx == 0 && dy == 0)
@@ -12423,8 +12521,161 @@ int gLastScrollUiFrame = -1000;
 		}
 	}
 
-	void DisplayList::translateSubtreeCommands(int node, int dx, int dy, bool paintOnly)
+	bool DisplayList::beginLazyScroll(int node)
 	{
+		lazyScrollFinish();
+		gLazy.active = false;
+		Tree &tree = Tree::instance();
+		Node *nodes = tree.nodes();
+		if (!state.commands || node < 0 || node >= tree.nodeCount() || nodes[node].first_child < 0 || state.scrollbarBoxOverflow)
+			return false;
+		// The run spans the descendants' paint ranges; between them sit only the
+		// clip and alpha scopes they open (no other node paints inside it).
+		int lo = INT_MAX, hi = -1;
+		const int count = tree.nodeCount();
+		auto inSubtree = [&](int id) {
+			for (int p = nodes[id].parent; p >= 0; p = nodes[p].parent)
+				if (p == node) return true;
+			return false;
+		};
+		for (int id = 0; id < count; ++id)
+		{
+			if (!state.hasNodeScratchFor(id) || !inSubtree(id)) continue;
+			const int start = state.nodeDrawStart[id], end = state.nodeDrawEnd[id];
+			if (start < 0 || end <= start || end > state.commandCount) continue;
+			lo = std::min(lo, start);
+			hi = std::max(hi, end);
+		}
+		if (hi <= lo) return false;
+		for (int id = 0; id < count; ++id)
+		{
+			if (id == node || !state.hasNodeScratchFor(id) || inSubtree(id)) continue;
+			const int start = state.nodeDrawStart[id], end = state.nodeDrawEnd[id];
+			if (start < 0 || end <= start) continue;
+			// An ancestor's range may enclose the run; any other overlap paints inside it.
+			if (start < hi && end > lo && !(start <= lo && end >= hi)) return false;
+		}
+		for (int i = 0; i < state.scrollbarBoxCount; ++i)
+			if (state.scrollbarCommands[i] >= lo && state.scrollbarCommands[i] < hi) return false;
+		// The alpha in force where the run starts.
+		int entryAlpha = 255;
+		for (int i = 0; i < lo; ++i)
+			if (state.commands[i].type == DisplayCommandType::SetAlpha) entryAlpha = state.commands[i].alpha.alpha;
+		const int span = hi - lo;
+		if (gLazy.appliedCapacity < span)
+		{
+			const int capacity = (span + 511) & ~511;
+			void *grown = gea::framework::memory::Allocator::reallocatePreferSpiram(gLazy.applied, sizeof(std::int16_t) * capacity);
+			if (!grown) return false;
+			gLazy.applied = static_cast<std::int16_t *>(grown);
+			gLazy.appliedCapacity = capacity;
+		}
+		// Pass 1: refuse what a partial walk cannot replay; note where a walk may
+		// start -- every clip the run opened is closed and its alpha is back
+		// (applied[] holds that flag until pass 3) -- and the run's y extent.
+		int y0 = INT_MAX, y1 = INT_MIN, alpha = entryAlpha, depth = 0;
+		for (int i = lo; i < hi; ++i)
+		{
+			const DisplayCommand &c = state.commands[i];
+			gLazy.applied[i - lo] = alpha == entryAlpha && depth == 0 ? 1 : 0;
+			switch (c.type)
+			{
+			case DisplayCommandType::PushClip:
+				++depth;
+				continue;
+			case DisplayCommandType::PopClip:
+				// Closes a clip opened before the run (a stacking context painted
+				// out of order re-opens its ancestors' clips around itself).
+				if (--depth < 0) return false;
+				continue;
+			case DisplayCommandType::BeginFilterBlur:
+			case DisplayCommandType::ApplyFilterBlur:
+				return false;
+			case DisplayCommandType::SetAlpha:
+				alpha = c.alpha.alpha;
+				continue;
+			default:
+				break;
+			}
+			if (c.bw <= 0 || c.bh <= 0) continue;
+			y0 = std::min(y0, static_cast<int>(c.by));
+			y1 = std::max(y1, c.by + c.bh - 1);
+		}
+		if (alpha != entryAlpha || depth != 0 || y0 > y1) return false;
+		const int bands = (y1 - y0) / LazyScroll::kBand + 1;
+		if (gLazy.bandCapacity < bands)
+		{
+			const int capacity = (bands + 63) & ~63;
+			void *lowGrown = gea::framework::memory::Allocator::reallocatePreferSpiram(gLazy.bandLo, sizeof(int) * capacity);
+			if (!lowGrown) return false;
+			gLazy.bandLo = static_cast<int *>(lowGrown);
+			void *highGrown = gea::framework::memory::Allocator::reallocatePreferSpiram(gLazy.bandHi, sizeof(int) * capacity);
+			if (!highGrown) return false;
+			gLazy.bandHi = static_cast<int *>(highGrown);
+			gLazy.bandCapacity = capacity;
+		}
+		for (int b = 0; b < bands; ++b) { gLazy.bandLo[b] = hi; gLazy.bandHi[b] = lo; }
+		// Pass 2: each band's run, widened to start and end at such points, so the
+		// clip and alpha scopes around a draw are always walked whole. The bands a
+		// scope's draws touch are noted while it is open and given its whole span
+		// once it closes (a scope around many rows is not rescanned per draw).
+		int safeStart = lo, scopeB0 = INT_MAX, scopeB1 = -1;
+		auto closeScope = [&](int end) {
+			for (int b = scopeB0; b <= scopeB1; ++b)
+			{
+				gLazy.bandLo[b] = std::min(gLazy.bandLo[b], safeStart);
+				gLazy.bandHi[b] = std::max(gLazy.bandHi[b], end);
+			}
+			scopeB0 = INT_MAX;
+			scopeB1 = -1;
+		};
+		for (int i = lo; i < hi; ++i)
+		{
+			if (gLazy.applied[i - lo])
+			{
+				closeScope(i);
+				safeStart = i;
+			}
+			const DisplayCommand &c = state.commands[i];
+			if (c.type == DisplayCommandType::SetAlpha || c.type == DisplayCommandType::PushClip ||
+			    c.type == DisplayCommandType::PopClip || c.bw <= 0 || c.bh <= 0)
+				continue;
+			scopeB0 = std::min(scopeB0, (c.by - y0) / LazyScroll::kBand);
+			scopeB1 = std::max(scopeB1, (c.by + c.bh - 1 - y0) / LazyScroll::kBand);
+		}
+		closeScope(hi);
+		// Pass 3: every command is where it was recorded.
+		for (int i = 0; i < span; ++i) gLazy.applied[i] = 0;
+		gLazy.node = node;
+		gLazy.serial = state.displayListSerial;
+		gLazy.lo = lo;
+		gLazy.hi = hi;
+		gLazy.pending = 0;
+		gLazy.recordY0 = y0;
+		gLazy.bandCount = bands;
+		gLazy.active = true;
+		return true;
+	}
+
+	bool DisplayList::lazyScrollBy(int node, int dy)
+	{
+		if (!gLazy.active || gLazy.node != node || gLazy.serial != state.displayListSerial)
+			return false;
+		const int pending = gLazy.pending + dy;
+		// applied[] holds int16 offsets.
+		if (pending < INT16_MIN || pending > INT16_MAX) return false;
+		gLazy.pending = pending;
+		return true;
+	}
+
+	void DisplayList::finishLazyScroll()
+	{
+		lazyScrollFinish();
+	}
+
+	void DisplayList::translateSubtreeCommands(int node, int dx, int dy, bool paintOnly, bool descendantsOnly)
+	{
+		lazyScrollFinish();
 		if (!state.commands || node < 0 || node >= Tree::instance().nodeCount())
 			return;
 		if (dx == 0 && dy == 0)
@@ -12444,10 +12695,17 @@ int gLastScrollUiFrame = -1000;
 			std::fill(subtreeMark.begin(), subtreeMark.end(), 0);
 			subtreeStamp = 1;
 		}
+		// Only a node with overflow set and children records a clip scope
+		// (recordClipBegin). Note whether the subtree has one, so a subtree
+		// without skips the whole-list clip scan below: 96 moving rows each
+		// scanned every command (~9 ms of an ESP32-S3 reflow frame).
+		bool ownsClip = false;
 		for (int id = node; id >= 0;)
 		{
 			subtreeMark[id] = subtreeStamp;
-			if (state.hasNodeScratchFor(id))
+			// descendantsOnly: the root's own box (a scroller's background and
+			// border) and its clip stay where they are.
+			if ((!descendantsOnly || id != node) && state.hasNodeScratchFor(id))
 			{
 				const int start = state.nodeDrawStart[id];
 				const int end = state.nodeDrawEnd[id];
@@ -12457,6 +12715,8 @@ int gLastScrollUiFrame = -1000;
 						DisplayCommandTranslator::translate(&state.commands[ci], dx, dy, paintOnly);
 				}
 			}
+			if ((!descendantsOnly || id != node) && nodes[id].first_child >= 0 && nodes[id].computedStyle().overflow != 0)
+				ownsClip = true;
 			if (nodes[id].first_child >= 0)
 			{
 				id = nodes[id].first_child;
@@ -12497,11 +12757,11 @@ int gLastScrollUiFrame = -1000;
 		}
 		// Clip scopes sit outside node paint ranges. Scan the command buffer once
 		// after translating all paint ranges, rather than once per descendant.
-		for (int ci = 0; ci < state.commandCount; ci++)
+		for (int ci = 0; ownsClip && ci < state.commandCount; ci++)
 		{
 			DisplayCommand &command = state.commands[ci];
 			if ((command.type == DisplayCommandType::PushClip || command.type == DisplayCommandType::PopClip) &&
-					belongsToSubtree(command.clip.nodeId))
+					belongsToSubtree(command.clip.nodeId) && (!descendantsOnly || command.clip.nodeId != node))
 				DisplayCommandTranslator::translate(&command, dx, dy);
 		}
 	}
@@ -12597,6 +12857,7 @@ int gLastScrollUiFrame = -1000;
 
 	bool DisplayList::subtreeRevealsUnrecordedContent(int node, int width, int height) const
 	{
+		lazyScrollFinish();
 		Tree &tree = Tree::instance();
 		Node *nodes = tree.nodes();
 		if (!state.commands || node < 0 || node >= tree.nodeCount())
@@ -14657,6 +14918,7 @@ int gLastScrollUiFrame = -1000;
 	int DisplayList::collectRecolorForegroundRepairRects(int node, int rx0, int ry0, int rx1, int ry1,
 																											 int *outRects, int maxRects) const
 	{
+		lazyScrollFinish();
 		if (!outRects || maxRects <= 0 || !state.commands || rx0 > rx1 || ry0 > ry1)
 			return 0;
 		Tree &tree = Tree::instance();
@@ -14749,6 +15011,7 @@ int gLastScrollUiFrame = -1000;
 
 	bool DisplayList::rerecordNodeCommands(int node)
 	{
+		lazyScrollFinish();
 		Tree &tree = Tree::instance();
 		Node *nodes = tree.nodes();
 		if (!state.commands || node < 0 || node >= tree.nodeCount())
@@ -14909,8 +15172,49 @@ int gLastScrollUiFrame = -1000;
 		return false;
 	}
 
+	bool DisplayList::patchOverflowClip(int node)
+	{
+		lazyScrollFinish();
+		Tree &tree = Tree::instance();
+		if (!state.commands || node < 0 || node >= tree.nodeCount() || !state.hasNodeScratchFor(node))
+			return true;
+		const Node &owner = tree.nodes()[node];
+		if (owner.first_child < 0 || owner.computedStyle().overflow == 0)
+			return true;
+		// Recorded right after the node's range, unless a re-record emptied the
+		// range to (-1, -1): then look for it.
+		int index = state.nodeDrawEnd[node];
+		auto owns = [&](int ci) {
+			return ci >= 0 && ci < state.commandCount && state.commands[ci].type == DisplayCommandType::PushClip &&
+			       state.commands[ci].clip.nodeId == node;
+		};
+		if (!owns(index))
+		{
+			index = -1;
+			for (int ci = 0; ci < state.commandCount && index < 0; ci++)
+				if (owns(ci)) index = ci;
+			if (index < 0)
+				return true;
+		}
+		DisplayCommand &clip = state.commands[index];
+		int x = 0, y = 0, w = 0, h = 0;
+		overflowClipBounds(tree.nodes()[node], x, y, w, h);
+		// A bigger clip shows more of what is recorded: culling drops whole nodes,
+		// so a partly visible one has all its commands. Only a node the old clip
+		// culled outright (no commands) and the new one shows needs a full record.
+		if ((x < clip.clip.x || y < clip.clip.y || x + w > clip.clip.x + clip.clip.w || y + h > clip.clip.y + clip.clip.h) &&
+		    subtreeRevealsUnrecordedContent(node, tree.mountedWidth(), tree.mountedHeight()))
+			return false;
+		clip.bx = clip.clip.x = static_cast<int16_t>(x);
+		clip.by = clip.clip.y = static_cast<int16_t>(y);
+		clip.bw = clip.clip.w = static_cast<int16_t>(w);
+		clip.bh = clip.clip.h = static_cast<int16_t>(h);
+		return true;
+	}
+
 	bool DisplayList::rerecordNodeCommandsWithExpandedClip(int node, int clipNode, int clipX0, int clipY0, int clipX1, int clipY1)
 	{
+		lazyScrollFinish();
 		state.recordExpandedClipNode = clipNode;
 		state.recordExpandedClipX0 = clipX0;
 		state.recordExpandedClipY0 = clipY0;
@@ -14976,12 +15280,22 @@ int gLastScrollUiFrame = -1000;
 		if (oldY == newY)
 			return true;
 
-		for (int ci = 0; ci < state.commandCount; ci++)
+		auto isThumb = [&](const DisplayCommand &c) {
+			return c.type == DisplayCommandType::FillRoundedRect && c.bx == thumbX && c.bw == 4 && c.by == oldY && c.bh == thumb_h;
+		};
+		// The box table names the thumb's command: a scan of the whole list cost
+		// ~4 ms of every scroll frame of a long page held in PSRAM.
+		int tracked = -1;
+		for (int i = 0; i < state.scrollbarBoxCount && tracked < 0; ++i)
+		{
+			const int ci = state.scrollbarCommands[i];
+			if (state.scrollbarNodes[i] == node && ci >= 0 && ci < state.commandCount && isThumb(state.commands[ci]))
+				tracked = ci;
+		}
+		for (int ci = tracked >= 0 ? tracked : 0; ci < state.commandCount; ci++)
 		{
 			DisplayCommand &c = state.commands[ci];
-			if (c.type != DisplayCommandType::FillRoundedRect)
-				continue;
-			if (c.bx != thumbX || c.bw != 4 || c.by != oldY || c.bh != thumb_h)
+			if (!isThumb(c))
 				continue;
 			c.by = static_cast<std::int16_t>(newY);
 			c.fillRoundedRect.y = static_cast<std::int16_t>(newY);
@@ -15002,6 +15316,7 @@ int gLastScrollUiFrame = -1000;
 
 	void DisplayList::replayDirectDirtyRegion(int x0, int y0, int x1, int y1, int origin)
 	{
+		lazyScrollFinish();
 		// See regionHasOpaqueBase: a region the list does not fully paint must get the
 		// mount-time clear back first, or the antialiased edges standing on unpainted
 		// background re-blend over themselves and drift outward every replay.
@@ -15461,6 +15776,7 @@ int gLastScrollUiFrame = -1000;
 
 	void DisplayList::replayDirectDirtyRegions(const DisplayReplayRegion *regions, int count)
 	{
+		lazyScrollFinish();
 		for (int i = 0; i < count; ++i)
 			DisplayCommandReplayer::restoreClearBaseInRegion(regions[i].x0, regions[i].y0, regions[i].x1, regions[i].y1);
 		DisplayCommandReplayer::replayDirectDirtyRegions(regions, count);
@@ -15480,16 +15796,19 @@ int gLastScrollUiFrame = -1000;
 
 	bool DisplayList::canReplaySimpleDirtyRegions(int width, int height) const
 	{
+		lazyScrollFinish();
 		return DisplayCommandReplayer::canReplaySimpleDirtyRegions(width, height);
 	}
 
 	bool DisplayList::canReplaySimpleDirtyRegions(int width, int height, const DisplayReplayRegion *regions, int count) const
 	{
+		lazyScrollFinish();
 		return regions && count > 0 && DisplayCommandReplayer::canUseSimpleDirtyReplay(width, height, regions, count);
 	}
 
 	void DisplayList::replaySimpleClippedDirtyRegion(int x0, int y0, int x1, int y1, int origin)
 	{
+		lazyScrollFinish();
 		const auto &tree = Tree::instance();
 		const int root = tree.mountedRoot();
 		if (root >= 0 && root < tree.nodeCount() && isDocumentCanvasRoot(tree.nodes()[root]))
@@ -15506,6 +15825,7 @@ int gLastScrollUiFrame = -1000;
 	void DisplayList::maybeBakeStaticBackdrop(int width, int height, bool stableThisFrame, bool directReplay,
 																						bool bakeEligibleThisFrame)
 	{
+		lazyScrollFinish();
 		// The backdrop cache only helps the direct dirty-region replay path; without it
 		// we render the full list anyway, so don't bake. Nor with scrollbar thumbs:
 		// the bake would capture a thumb that direct replay repaints elsewhere.
@@ -15580,6 +15900,7 @@ int gLastScrollUiFrame = -1000;
 
 	int DisplayList::replayCullStart()
 	{
+		lazyScrollFinish();
 		return DisplayCommandReplayer::cullStartIndex();
 	}
 
@@ -15590,6 +15911,7 @@ int gLastScrollUiFrame = -1000;
 
 	bool DisplayList::scrollRowSignatures(int vx, int vy, int vw, int vh, std::uint32_t *sig)
 	{
+		lazyScrollFinish();
 		return DisplayCommandReplayer::scrollRowSignatures(vx, vy, vw, vh, sig);
 	}
 

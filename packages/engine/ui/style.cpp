@@ -956,11 +956,13 @@ void markClassRecomputeStyleDiff(int node, const ComputedStyle &beforeStyle, int
 			Tree::instance().markDisplayListDirty();
 		return;
 	}
-	// Class-driven size/position changes owe the same out-of-flow leaf
-	// locality as individual Width/Height/Top/Left setters. A selected
-	// pagination dot cannot move siblings or change draw order.
-	if (beforeImageId == target.image_id && target.first_child < 0 && target.type != NodeType::Text &&
-	    beforeStyle.position == 1 && target.computedStyle().position == 1 && !firstLineChanged &&
+	// A class change that only resizes or re-insets a box keeps the display
+	// list: draw order is unchanged, the relayout marks every box it moved or
+	// resized, and the refresh translates the moved ones' commands, re-records
+	// the resized ones and patches a resized clip (or records everything when a
+	// clip grew). A container toggling its width used to re-record all 96 rows
+	// inside it each frame (16 ms of an 85 ms ESP32-S3 frame).
+	if (beforeImageId == target.image_id && target.type != NodeType::Text && !firstLineChanged &&
 	    target.computedStyle().mask_right_fade_width == 0 && rstyle(target.computedStyle()).filter_blur_radius == 0 &&
 	    rstyle(target.computedStyle()).box_shadow_alpha == 0 &&
 	    !rstyle(beforeStyle).transform_present && !rstyle(target.computedStyle()).transform_present &&

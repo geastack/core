@@ -875,10 +875,19 @@ int RootScrollOnlyRefresh::refresh(int root, int width, int height)
 		if (coverageValid) {
 			const int mx = horizontal ? move : 0;
 			const int my = horizontal ? 0 : move;
-			list.translateSubtreeCommands(scroll_node, mx, my);
-			// translateSubtreeCommands includes the scroll node's own box
-			// commands (background/border), which are viewport-fixed — undo.
-			list.translateNodeCommands(scroll_node, -mx, -my);
+			// The scroll node's own box commands (background/border) and its clip
+			// are viewport-fixed: only its descendants move. Moving them too and
+			// moving them back cost two more passes over a list held in PSRAM.
+			// A vertical drag with nothing else changing moves only the commands a
+			// replay reaches (DisplayList::beginLazyScroll).
+			const bool lazy = !horizontal && extraDirtyCount == 0 &&
+			                  (list.lazyScrollBy(scroll_node, my) ||
+			                   (list.beginLazyScroll(scroll_node) && list.lazyScrollBy(scroll_node, my)));
+			GEA_REFRESH_PERF(if (lazy) perf.rootScrollLazyFrames++);
+			if (!lazy) {
+				list.finishLazyScroll();
+				list.translateSubtreeCommands(scroll_node, mx, my, false, true);
+			}
 			listReady = list.patchScrollbarThumb(scroll_node);
 			// Changed content re-records in place at its shifted layout, under the
 			// coverage window the list was recorded with (now moved by the scroll
@@ -998,6 +1007,11 @@ int RootScrollOnlyRefresh::refresh(int root, int width, int height)
 	// and a partial-width blit on a ring-scrolled RGB panel relayouts and
 	// moves the scanout buffers, which garbled the card on the CrowPanel.
 	bool blitScroll = !contentHasRightFadeMask && !scrollerHasBoxFrame(*n) && !scrollExposesCorners(state, *n);
+	// Fused replay frames never wrote the framebuffer: repaint it whole from the
+	// translated list this once (the rest of the screen too, which the flush
+	// sends and later blits read), then blit from it while it stays current.
+	const bool framebufferStale = fusedFramebufferStale();
+	if (framebufferStale) blitScroll = false;
 #if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
 	if (auto *canvas = gea::platform::display::Display::canvas(); canvas && canvas->isLandscapeRotated()) blitScroll = false;
 #endif
@@ -1032,6 +1046,29 @@ int RootScrollOnlyRefresh::refresh(int root, int width, int height)
 			for (int i = 0; i < extraDirtyCount; i++)
 				unite(extraDirtyNodes[i].x0 - abs_move, extraDirtyNodes[i].y0, extraDirtyNodes[i].x1 + abs_move, extraDirtyNodes[i].y1);
 			int uw = ux1 - ux0 + 1, uh = uy1 - uy0 + 1;
+			if (ViewportRegion::clipRect(width, height, &ux0, &uy0, &uw, &uh)) {
+				gea::platform::display::Display::resetClip();
+				gea::platform::display::Display::pushClip(ux0, uy0, uw, uh);
+				DisplayList::instance().beginRegionReplay();
+				gea::platform::display::Display::popClip();
+			}
+		} else if (slotCount == 0) {
+			// The revealed band and the scrollbar thumb's old and new places
+			// replay from one filtered walk too. Each region walked the whole list
+			// on its own: a long page holds every row's commands (recorded once so
+			// a drag only translates them), ~5 ms a walk from PSRAM.
+			int uy0 = move < 0 ? vy + vh - abs_move : vy;
+			int uy1 = uy0 + abs_move - 1;
+			int oldThumbY = 0, oldThumbH = 0, newThumbY = 0, newThumbH = 0;
+			if (nonVirtualListScrollbarThumbBounds(*n, n->layout.previous_scroll_y, &oldThumbY, &oldThumbH) &&
+			    nonVirtualListScrollbarThumbBounds(*n, n->layout.scroll_y, &newThumbY, &newThumbH)) {
+				uy0 = std::min({uy0, oldThumbY + move, newThumbY});
+				uy1 = std::max({uy1, oldThumbY + move + oldThumbH - 1, newThumbY + newThumbH - 1});
+			} else {
+				uy0 = vy;
+				uy1 = vy + vh - 1;
+			}
+			int ux0 = vx, uw = vw, uh = uy1 - uy0 + 1;
 			if (ViewportRegion::clipRect(width, height, &ux0, &uy0, &uw, &uh)) {
 				gea::platform::display::Display::resetClip();
 				gea::platform::display::Display::pushClip(ux0, uy0, uw, uh);
@@ -1123,6 +1160,21 @@ int RootScrollOnlyRefresh::refresh(int root, int width, int height)
 			gea_display_prepare_repaint(&whole, 1);
 		}
 		replayScrollNodeRegion(vx, vy, vw, vh);
+		if (framebufferStale) {
+			// The panel already shows these; only the framebuffer lacks them.
+			const int around[4][4] = {{0, 0, width, vy},
+			                          {0, vy + vh, width, height - vy - vh},
+			                          {0, vy, vx, vh},
+			                          {vx + vw, vy, width - vx - vw, vh}};
+			for (const auto &r : around) {
+				int rx = r[0], ry = r[1], rw = r[2], rh = r[3];
+				if (rw <= 0 || rh <= 0 || !ViewportRegion::clipRect(width, height, &rx, &ry, &rw, &rh)) continue;
+				gea::platform::display::Display::resetClip();
+				gea::platform::display::Display::setAlpha(255);
+				noteDamage(rx, ry, rw, rh);
+				ViewportRegion::replayDisplayRegionStaged(rx, ry, rw, rh);
+			}
+		}
 		GEA_REFRESH_PERF(perf.rootScrollFullReplayUs += refreshPerfNowUs() - fullReplayStartUs);
 	}
 
@@ -1229,6 +1281,7 @@ int RootScrollOnlyRefresh::refresh(int root, int width, int height)
 		gea::platform::display::Display::flush();
 	}
 	GEA_REFRESH_PERF(perf.rootScrollFlushUs += refreshPerfNowUs() - flushStartUs);
+	if (framebufferStale) noteFusedFramebufferCurrent();
 
 	const std::int64_t snapshotStartUs = refreshPerfNowUs();
 	LayoutSnapshot::captureNodes(gScrollFrameDirty.data(), static_cast<int>(gScrollFrameDirty.size()), scroll_node);
@@ -1248,6 +1301,9 @@ void rootScrollImageHoldTick()
 		gScrollRanThisFrame = false;
 		return;
 	}
+	// The drag is over: its lazily moved commands go where they now are
+	// before anything else (a screenshot, an idle frame's checks) reads them.
+	DisplayList::instance().finishLazyScroll();
 	if (!gScrollImageHoldPending) return;
 	gScrollImageHoldPending = false;
 	auto &state = treeState();

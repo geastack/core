@@ -323,6 +323,12 @@ bool renderRetainedSnapshotRgb565(std::uint16_t *dst, int width, int height);
 // buffer. A worker canvas still addresses the display framebuffer.
 extern bool gSnapshotRasterActive;
 
+// Fused replay (FUSE_REPLAY_FLUSH) rasterizes frames into the DMA chunks and
+// leaves the PSRAM framebuffer behind. A scroll that blits the framebuffer
+// repaints it whole first, and says so once the framebuffer is current again.
+bool fusedFramebufferStale();
+void noteFusedFramebufferCurrent();
+
 #if GEA_EMBEDDED_DISPLAY_BANDED_UI
 bool retainedFramebufferStale();
 bool renderRetainedBandRgb565(std::uint16_t *dst, int width, int height, int y, int rows);
