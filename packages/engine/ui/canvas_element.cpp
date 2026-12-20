@@ -3740,6 +3740,101 @@ void CanvasRenderingContext2D::stroke()
 	if (dashed) {
 		for (double v : state_->lineDash_) dashPeriod += v * tScale;
 	}
+#if !defined(ESP_PLATFORM)
+	// Hosted targets stroke anti-aliased, as a browser does: each pixel is
+	// covered by its distance to the nearest segment (a capsule per segment,
+	// which also rounds every join and cap), segments combine by maximum so a
+	// joint is not blended twice, and each row is blended once. The quad path
+	// below snaps every corner to a whole pixel, so a plotted curve came out
+	// visibly stepped. Microcontrollers keep the quad path: no per-pixel
+	// distance work in their frame budget.
+	if (!rec && !dashed) {
+		int cx0 = 0, cy0 = 0, cx1 = -1, cy1 = -1;
+		surface->currentClip(&cx0, &cy0, &cx1, &cy1);
+		cx0 = std::max(cx0, 0);
+		cy0 = std::max(cy0, 0);
+		cx1 = std::min(cx1, surface->width() - 1);
+		cy1 = std::min(cy1, surface->height() - 1);
+		const double reach = half + 1.0;
+		double minX = state_->pathX_[0], maxX = minX, minY = state_->pathY_[0], maxY = minY;
+		for (std::size_t i = 1; i < n; i++) {
+			minX = std::min(minX, state_->pathX_[i]);
+			maxX = std::max(maxX, state_->pathX_[i]);
+			minY = std::min(minY, state_->pathY_[i]);
+			maxY = std::max(maxY, state_->pathY_[i]);
+		}
+		const int bx0 = std::max(cx0, static_cast<int>(std::floor(minX - reach)));
+		const int by0 = std::max(cy0, static_cast<int>(std::floor(minY - reach)));
+		const int bx1 = std::min(cx1, static_cast<int>(std::ceil(maxX + reach)));
+		const int by1 = std::min(cy1, static_cast<int>(std::ceil(maxY + reach)));
+		if (bx0 > bx1 || by0 > by1) return;
+		const int bw = bx1 - bx0 + 1;
+		const int bh = by1 - by0 + 1;
+		thread_local std::vector<std::uint8_t> coverage;
+		thread_local std::vector<int> rowSpan;
+		coverage.assign(static_cast<std::size_t>(bw) * static_cast<std::size_t>(bh), 0);
+		rowSpan.assign(static_cast<std::size_t>(bh) * 2, 0);
+		for (int r = 0; r < bh; r++) {
+			rowSpan[static_cast<std::size_t>(r) * 2] = bw;
+			rowSpan[static_cast<std::size_t>(r) * 2 + 1] = -1;
+		}
+		auto capsule = [&](double x0, double y0, double x1, double y1) {
+			const double dx = x1 - x0;
+			const double dy = y1 - y0;
+			const double len2 = dx * dx + dy * dy;
+			const int sx0 = std::max(bx0, static_cast<int>(std::floor(std::min(x0, x1) - reach)));
+			const int sx1 = std::min(bx1, static_cast<int>(std::ceil(std::max(x0, x1) + reach)));
+			const int sy0 = std::max(by0, static_cast<int>(std::floor(std::min(y0, y1) - reach)));
+			const int sy1 = std::min(by1, static_cast<int>(std::ceil(std::max(y0, y1) + reach)));
+			for (int py = sy0; py <= sy1; py++) {
+				const double cy = py + 0.5;
+				std::uint8_t *row = &coverage[static_cast<std::size_t>(py - by0) * static_cast<std::size_t>(bw)];
+				int lo = bw, hi = -1;
+				for (int px = sx0; px <= sx1; px++) {
+					const double cx = px + 0.5;
+					double t = len2 > 1e-12 ? ((cx - x0) * dx + (cy - y0) * dy) / len2 : 0.0;
+					t = std::max(0.0, std::min(1.0, t));
+					const double ex = cx - (x0 + t * dx);
+					const double ey = cy - (y0 + t * dy);
+					const double c = half + 0.5 - std::sqrt(ex * ex + ey * ey);
+					if (c <= 0.0) continue;
+					const auto v = static_cast<std::uint8_t>(c >= 1.0 ? 255 : static_cast<int>(c * 255.0 + 0.5));
+					std::uint8_t &cell = row[px - bx0];
+					if (v > cell) cell = v;
+					lo = std::min(lo, px - bx0);
+					hi = std::max(hi, px - bx0);
+				}
+				if (hi >= lo) {
+					int &rlo = rowSpan[static_cast<std::size_t>(py - by0) * 2];
+					int &rhi = rowSpan[static_cast<std::size_t>(py - by0) * 2 + 1];
+					rlo = std::min(rlo, lo);
+					rhi = std::max(rhi, hi);
+				}
+			}
+		};
+		const std::size_t nStartsAa = state_->pathStarts_.size();
+		for (std::size_t s = 0; s < nStartsAa; s++) {
+			const std::size_t a = static_cast<std::size_t>(state_->pathStarts_[s]);
+			const std::size_t b = (s + 1 < nStartsAa) ? static_cast<std::size_t>(state_->pathStarts_[s + 1]) : n;
+			if (b - a < 2) continue;
+			const std::size_t lastSeg = state_->pathClosed_ ? b : b - 1;
+			for (std::size_t i = a; i < lastSeg; i++) {
+				const std::size_t j = (i + 1 < b) ? i + 1 : a;
+				capsule(state_->pathX_[i], state_->pathY_[i], state_->pathX_[j], state_->pathY_[j]);
+			}
+		}
+		for (int r = 0; r < bh; r++) {
+			const int lo = rowSpan[static_cast<std::size_t>(r) * 2];
+			const int hi = rowSpan[static_cast<std::size_t>(r) * 2 + 1];
+			if (hi < lo) continue;
+			surface->blendCoverageRow(by0 + r, bx0 + lo, hi - lo + 1,
+			                          &coverage[static_cast<std::size_t>(r) * static_cast<std::size_t>(bw) + static_cast<std::size_t>(lo)],
+			                          state_->strokeStyle_);
+		}
+		markDrawDirty();
+		return;
+	}
+#endif
 	auto emitQuad = [&](double x0, double y0, double x1, double y1) {
 		const double dx = x1 - x0;
 		const double dy = y1 - y0;

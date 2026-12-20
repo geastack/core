@@ -1287,6 +1287,17 @@ public:
 		if (!hasExplicitWidth(node_) && !keepScrollWidth) {
 			const int width = maxLineWidth + boxInset(node_.computedStyle(), 1) + boxInset(node_.computedStyle(), 3);
 			node_.layout.width = clampInt16(clampLayoutSize(node_, width, true));
+			// placeLineItems widened a sole run to the line box it was given, for
+			// text-align to work in. The box has now shrunk to its lines, so that
+			// run must end at the box's content edge too: left wider, a centred
+			// value drew right of its box and was cut (a knob's "+3.30 V").
+			const int contentFinal = std::max(0, node_.layout.width - boxInset(node_.computedStyle(), 1) - boxInset(node_.computedStyle(), 3));
+			for (int k = 0; k < childCount_; ++k) {
+				Node &cn = nodes[children_[k]];
+				if (cn.type != NodeType::Text || hasExplicitWidth(cn)) continue;
+				const int fits = contentFinal - cn.computedStyle().margin[1] - cn.computedStyle().margin[3];
+				if (cn.layout.width > fits) cn.layout.width = clampInt16(std::max(fits, TextRenderer::maxContentWidth(cn)));
+			}
 		}
 		return extent;
 	}
@@ -5094,6 +5105,20 @@ bool LayoutEngine::layoutNodeScoped(int scope, int treeRoot)
 				invalidateMemo(i);
 				return true;
 			});
+			// The attempt left the subtree in parent-relative positions, and the
+			// fallback starts by turning the WHOLE tree from absolute back into
+			// relative. Hand it absolute positions here, as a laid scope does:
+			// left relative, they were converted twice, and a knob's labels sat
+			// on its dial for a frame (spans at their column's origin, 47px up).
+			a.layout.x = prevX;
+			a.layout.y = prevY;
+			int restoreX = a.layout.x, restoreY = a.layout.y;
+			if (a.computedStyle().overflow == 2) {
+				if (scrollsOverflowX(a.computedStyle())) restoreX -= a.layout.scroll_x;
+				if (scrollsOverflowY(a.computedStyle())) restoreY -= a.layout.scroll_y;
+			}
+			for (int child = a.first_child; child >= 0; child = nodes[child].next_sibling)
+				resolveAbsoluteCoords(child, restoreX, restoreY);
 			GEA_REFRESH_PERF(refreshPerfStatsMutable().treeScopedRejectReason = 4);
 			GEA_REFRESH_PERF(refreshPerfStatsMutable().treeScopedRejectNode = scope);
 			return false;

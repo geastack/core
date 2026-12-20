@@ -3022,10 +3022,23 @@ CssRule makeDirectPropertyCssRule(StaticStyleSelectorKind selectorKind,
                                   int value,
                                   const char *media)
 {
+	// A font-metric property must carry its declaration: the cascade resolves
+	// the font first (only rules whose declaration sets font metrics) and then
+	// holds it fixed, so a static `font-weight` registered as Ignored was
+	// skipped by both passes and text drew at weight 400.
+	CssDeclarationId declaration = CssDeclarationId::Ignored;
+	switch (property) {
+	case Property::FontWeight: declaration = CssDeclarationId::FontWeight; break;
+	case Property::FontId: declaration = CssDeclarationId::FontFamily; break;
+#if GEA_CSS_FONT_STRETCH
+	case Property::FontStretch: declaration = CssDeclarationId::FontStretch; break;
+#endif
+	default: break;
+	}
 	return makeStaticCompiledCssRule(selectorKind,
 	                                 selector,
-	                                 CssRuleProperty::Other,
-	                                 CssDeclarationId::Ignored,
+	                                 declaration == CssDeclarationId::Ignored ? CssRuleProperty::Other : rulePropertyKind(declaration),
+	                                 declaration,
 	                                 storeDirectPropertyCompiledValue(property, value),
 	                                 media);
 }

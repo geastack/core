@@ -2186,7 +2186,6 @@ function cssIgnoredProperty(property) {
   return new Set([
     'color-scheme',
     'isolation',
-    'letter-spacing',
     'outline',
     'scroll-snap-align',
     'scroll-snap-type',
