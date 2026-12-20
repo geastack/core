@@ -54,7 +54,7 @@ A component named `Name` touches these files:
 |---|---|
 | `components/Name.tsx` | The component and its exported `NameProps` interface. |
 | `components/Name.css` | The default stylesheet, imported from `Name.tsx` with `import './Name.css'`. |
-| `components/Name.d.ts` | The public declaration: the same props interface and `export default function Name(props: NameProps): any` (or `export declare class` for a class component). |
+| `components/Name.d.ts` | The same props interface and `export default function Name(props: NameProps): GeaJsxElement` (or `export declare class` for a class component). Import `GeaJsxElement` as a type from `@geastack/core`. Include `null` in the return type if the component can render nothing. |
 | `components/index.ts` | `export { default as Name } from './Name'` for a function component, `export { Name } from './Name'` for a class component (as `CameraView` does), plus `export type { NameProps } from './Name'`. |
 | `components/index.d.ts` | The same exports. |
 | `package.json` | An `exports` entry `"./components/Name"` with `types` and `default`. |
@@ -70,10 +70,15 @@ fails in geatsc with "has no exported member" when `index.ts` lacks the type.
 ## Component Shape
 
 **Function component by default.** `VirtualList` is a plain function of its
-props. Use a function unless the component owns something that must be released.
+props. Use a function when the props determine the entire view.
 
-**Class component only for owned resources.** `CameraView` extends `Component`
-because it opens the camera. A class component:
+**Local state.** Extend `ReactiveComponent<GeaElement, NameProps>` when each
+instance owns reactive state, such as whether a details panel is expanded.
+Keep that state in instance fields so two panels can open independently.
+Use a plain `Component` when the class needs no reactive fields.
+
+**Owned resources.** `CameraView` extends `Component` because it opens the
+camera. A class that owns a resource follows these conventions.
 
 - states its props as the second type argument and destructures them in
   `template`: `class Name extends Component<GeaElement, NameProps>` with
@@ -87,9 +92,10 @@ because it opens the camera. A class component:
 - documents in the `.d.ts` and README that the app must call that method,
   because `Component` has no unmount hook and nothing calls it automatically.
 
-**Controlled state.** The app owns the value; the component renders it and
-reports changes. Keep values in the app or a `Store`, not in module-level
-variables or hidden component fields. `VirtualList` is only partly a precedent:
+**Controlled values.** When the app supplies a value, render that prop and
+report proposed changes to the app. Keep the authoritative value in the app
+or a `Store`. A second copy in the component can drift out of sync when the
+app rejects a change. `VirtualList` is only partly a precedent:
 it takes `scrollTop` from the app, but the native element owns the scroll
 offset and the app copies it back from `onScroll`.
 
@@ -130,7 +136,7 @@ size and place the component through it. The `engine/components` wrappers
 in geastack/examples compiles them, so do not take them as evidence that it
 works.
 
-**Value changes are reported as `onChange(next: T)`**, where `T` is the
+**Controlled value changes are reported as `onChange(next: T)`**, where `T` is the
 component's value type (`boolean` for a switch, `number` for a slider, the item
 type for a select). The component calls it with the proposed next value and does
 not apply it itself; the app decides.
@@ -150,17 +156,29 @@ Other event props are `on` + a verb with a typed payload (`onReady(cam)`,
 
 ## Styling And State
 
-The native style engine supports type, class, id, `*`, descendant and `>`
-selectors, and only the `:root`, `:first-child`, `:last-child` and `:hover`
-pseudo-classes, plus `.name:active` on a single class for press feedback (its
-`background-color` only; the build turns it into `active-background-color`).
-There is no `:focus`, `:checked` or `:disabled`, no attribute
-selector, and no `+` or `~` sibling combinator. The DOM queries
-(`querySelector`, `matches`, `closest`) use a separate parser
-(`engine/ui/selector.cpp`) that does accept attribute selectors and
-`:disabled`; stylesheet rules do not.
+Native stylesheets support type, class, ID and universal selectors, descendant
+and child (`>`) combinators, and `:root`, `:first-child`, `:last-child` and
+`:hover`. For press feedback, the build translates `background-color` on a
+single class such as `.switch:active` into `active-background-color`.
 
-Express state with class maps instead:
+Attribute selectors support presence, exact values, prefixes, suffixes,
+substrings, whitespace-separated words and values that match exactly or start with the given prefix followed by a hyphen.
+`:not()` accepts a single compound selector. For example, this rule matches
+a switch whose state is on unless it has the disabled class.
+
+```css
+.switch[data-state="on"]:not(.switch--disabled) {
+  opacity: 1;
+}
+```
+
+The native stylesheet parser does not support `:focus`, `:checked`,
+`:disabled` or the sibling combinators `+` and `~`. DOM queries such as
+`matches()` use a separate parser, so check styling with a rendering test.
+See [the native selector tests](https://github.com/geastack/core/blob/735837672ea19e97d4817e1aef58fb26194f57ee/packages/core/test/test_css_attribute_and_not_selectors_main.cpp).
+
+For state used only by the stylesheet, a class map keeps the conditions
+next to the element.
 
 ```tsx
 <div class={{ switch: true, 'switch--on': checked, 'switch--disabled': disabled }} />
@@ -174,7 +192,6 @@ Rules:
   fixed `name__part` classes for the default stylesheet. `ClassValue` has no
   array form, so the root cannot carry both the caller's value and a default
   class without the component merging them by hand.
-- Do not encode state in attributes and select on them; it will not match.
 - Theme tokens (core#3) and focus styling (core#5) are not settled yet. Until
   they are, use plain colors in the default stylesheet and keep them in one
   place so they can move to tokens later.
@@ -237,10 +254,10 @@ compiles under the compiler's static representation policy, without
 - Pass `class` through as a `ClassValue` (`string | ClassMap`); the JSX `class`
   prop already accepts both, so do not normalize it by hand.
 
-The behavior test below builds the example app through the same pipeline as
-the device targets. Like `run-gea-virtual-list-pipeline.sh`, it passes
-`--allow-any`, so it shows the component builds in that configuration, not
-that it builds without the flag.
+Use the same build pipeline as the target and type-check the component
+under strict TypeScript. The existing `run-gea-virtual-list-pipeline.sh`
+passes the legacy `--allow-any` flag. The current compiler reports that it
+ignores this flag. Omit it from new tests.
 
 ## Text Rendering
 
