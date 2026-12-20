@@ -274,6 +274,23 @@ declare global {
   }
   /** Current scale from CSS pixels to display pixels. */
   const devicePixelRatio: number
+  interface CanvasGradient {
+    addColorStop(offset: number, color: string): void
+  }
+  class Path2D {
+    constructor(path?: Path2D | string)
+    addPath(path: Path2D, transform?: CanvasTransform): void
+    arc(x: number, y: number, radius: number, startAngle: number, endAngle: number, counterclockwise?: boolean): void
+    arcTo(x1: number, y1: number, x2: number, y2: number, radius: number): void
+    ellipse(x: number, y: number, radiusX: number, radiusY: number, rotation: number, startAngle: number, endAngle: number, counterclockwise?: boolean): void
+    roundRect(x: number, y: number, width: number, height: number, radii?: number | CanvasRadius | readonly (number | CanvasRadius)[]): void
+    bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number): void
+    quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void
+    moveTo(x: number, y: number): void
+    lineTo(x: number, y: number): void
+    rect(x: number, y: number, width: number, height: number): void
+    closePath(): void
+  }
   class DOMRect {
     /** @gea-host-fresh-ordinary-result */
     constructor(x?: number, y?: number, width?: number, height?: number)
@@ -1955,7 +1972,28 @@ export interface TextMetrics {
   readonly width: number
 }
 
+export interface CanvasRadius { x?: number; y?: number }
+
+export interface CanvasTransform {
+  m11?: number; m12?: number; m21?: number; m22?: number; m41?: number; m42?: number
+  a?: number; b?: number; c?: number; d?: number; e?: number; f?: number
+}
+
 export interface CanvasRenderingContext2D {
+  getImageData(sx: number, sy: number, sw: number, sh: number): ImageData
+  createLinearGradient(x0: number, y0: number, x1: number, y1: number): CanvasGradient
+  createRadialGradient(x0: number, y0: number, r0: number, x1: number, y1: number, r1: number): CanvasGradient
+  createConicGradient(startAngle: number, x: number, y: number): CanvasGradient
+  shadowColor: string
+  shadowBlur: number
+  shadowOffsetX: number
+  shadowOffsetY: number
+  globalCompositeOperation: string
+  lineCap: 'butt' | 'round' | 'square'
+  lineJoin: 'miter' | 'round' | 'bevel'
+  lineDashOffset: number
+  miterLimit: number
+  setTransform(transform?: CanvasTransform): void
   createImageData(width: number, height: number): ImageData
   putImageData(image: ImageData, dx: number, dy: number): void
   putImageData(image: ImageData, dx: number, dy: number, dirtyX: number, dirtyY: number, dirtyWidth: number, dirtyHeight: number): void
@@ -1966,8 +2004,8 @@ export interface CanvasRenderingContext2D {
   __storeOpaque(image: ImageData, index: number, r: number, g: number, b: number): void
   /** @internal */
   __drawPixels(image: ImageData, dx: number, dy: number, width: number, height: number): void
-  fillStyle: string | number
-  strokeStyle: string | number
+  fillStyle: string | number | CanvasGradient
+  strokeStyle: string | number | CanvasGradient
   globalAlpha: number
   lineWidth: number
   font: string
@@ -2020,14 +2058,21 @@ export interface CanvasRenderingContext2D {
     count?: number,
   ): void
   beginPath(): void
-  arc(x: number, y: number, radius: number, startAngle: number, endAngle: number): void
+  arc(x: number, y: number, radius: number, startAngle: number, endAngle: number, counterclockwise?: boolean): void
+  arcTo(x1: number, y1: number, x2: number, y2: number, radius: number): void
+  ellipse(x: number, y: number, radiusX: number, radiusY: number, rotation: number, startAngle: number, endAngle: number, counterclockwise?: boolean): void
+  roundRect(x: number, y: number, width: number, height: number, radii?: number | CanvasRadius | readonly (number | CanvasRadius)[]): void
+  bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number): void
+  quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void
   moveTo(x: number, y: number): void
   lineTo(x: number, y: number): void
   rect(x: number, y: number, width: number, height: number): void
   closePath(): void
-  fill(): void
-  stroke(): void
-  clip(): void
+  fill(fillRule?: 'nonzero' | 'evenodd'): void
+  fill(path: Path2D, fillRule?: 'nonzero' | 'evenodd'): void
+  stroke(path?: Path2D): void
+  clip(fillRule?: 'nonzero' | 'evenodd'): void
+  clip(path: Path2D, fillRule?: 'nonzero' | 'evenodd'): void
   save(): void
   restore(): void
   setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void

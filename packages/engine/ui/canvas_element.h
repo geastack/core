@@ -7,6 +7,7 @@
 #include <type_traits>
 
 #include "canvas.h"
+#include "canvas_paint.h"
 #include <image.h>
 #include <display.h>
 #include "node.h"
@@ -156,8 +157,9 @@ struct CanvasTextMetrics {
 };
 
 struct CanvasSavedState {
-	gea::framework::graphics::pixel::native_t fillStyle_ = gea::framework::graphics::pixel::nativeColor(255, 255, 255);
-	gea::framework::graphics::pixel::native_t strokeStyle_ = gea::framework::graphics::pixel::nativeColor(255, 255, 255);
+	CanvasPaint paint;
+	gea::framework::graphics::pixel::native_t fillStyle_ = gea::framework::graphics::pixel::nativeColor(0, 0, 0);
+	gea::framework::graphics::pixel::native_t strokeStyle_ = gea::framework::graphics::pixel::nativeColor(0, 0, 0);
 	std::string fillStyleSource_;
 	std::string strokeStyleSource_;
 	bool fillStyleCached_ = false;
@@ -178,6 +180,7 @@ struct CanvasSavedState {
 };
 
 struct CanvasContextState {
+	CanvasPaint paint;
 	std::uint32_t identity_ = 0;
 	std::shared_ptr<gea::framework::display_present::Frame> retainedFrame_;
 	std::shared_ptr<gea::framework::display_present::Frame> pendingRetainedFrame_;
@@ -189,19 +192,11 @@ struct CanvasContextState {
 	gea::framework::graphics::Canvas *batchCanvas_ = nullptr;
 	std::vector<CanvasPresentCommand> presentCommands_;
 	std::size_t presentCommandCount_ = 0;
-	gea::framework::graphics::pixel::native_t fillStyle_ = gea::framework::graphics::pixel::nativeColor(255, 255, 255);
-	gea::framework::graphics::pixel::native_t strokeStyle_ = gea::framework::graphics::pixel::nativeColor(255, 255, 255);
+	gea::framework::graphics::pixel::native_t fillStyle_ = gea::framework::graphics::pixel::nativeColor(0, 0, 0);
+	gea::framework::graphics::pixel::native_t strokeStyle_ = gea::framework::graphics::pixel::nativeColor(0, 0, 0);
 	std::string fillStyleSource_;
 	std::string strokeStyleSource_;
-	double arcX_ = 0.0;
-	double arcY_ = 0.0;
-	double arcRadius_ = 0.0;
-	std::vector<double> pathX_;
-	std::vector<double> pathY_;
-	// Start index in pathX_/pathY_ of each subpath (one per moveTo), so a path
-	// can hold MULTIPLE rings/contours — required for concave polygons with
-	// holes (even-odd fill) and multi-part strokes.
-	std::vector<int> pathStarts_;
+	Path2D path;
 	double lineWidth_ = 1.0;
 	std::vector<double> lineDash_;
 	double lineDashOffset_ = 0.0;
@@ -226,8 +221,6 @@ struct CanvasContextState {
 	int batchDepth_ = 0;
 	bool fillStyleCached_ = false;
 	bool strokeStyleCached_ = false;
-	bool hasArc_ = false;
-	bool pathClosed_ = false;
 	bool presentRecording_ = false;
 	bool batchDirty_ = false;
 };
@@ -342,15 +335,59 @@ public:
 	                               const CanvasNumericArrayView &colors,
 	                               const CanvasNumericArrayView &order,
 	                               int count);
-	void beginPath();
-	void arc(double x, double y, double radius, double startAngle, double endAngle);
-	void moveTo(double x, double y);
-	void lineTo(double x, double y);
-	void rect(double x, double y, double w, double h);
-	void closePath();
-	void fill();
-	void stroke();
-	void clip();
+	void beginPath() { state_->path.data->clear(); }
+	void arc(double x, double y, double r, double start, double end, bool ccw = false) { currentPath().arc(x, y, r, start, end, ccw); }
+	void ellipse(double x, double y, double rx, double ry, double rotation, double start, double end, bool ccw = false) { currentPath().ellipse(x, y, rx, ry, rotation, start, end, ccw); }
+	void arcTo(double x1, double y1, double x2, double y2, double r) { currentPath().arcTo(x1, y1, x2, y2, r); }
+	void bezierCurveTo(double x1, double y1, double x2, double y2, double x, double y) { currentPath().bezierCurveTo(x1, y1, x2, y2, x, y); }
+	void quadraticCurveTo(double x1, double y1, double x, double y) { currentPath().quadraticCurveTo(x1, y1, x, y); }
+	void moveTo(double x, double y) { currentPath().moveTo(x, y); }
+	void lineTo(double x, double y) { currentPath().lineTo(x, y); }
+	void rect(double x, double y, double w, double h) { currentPath().rect(x, y, w, h); }
+	void closePath() { currentPath().closePath(); }
+	template<class R = double> void roundRect(double x,double y,double w,double h,const R &r=0.) { currentPath().roundRect(x,y,w,h,r); }
+	void fill(const std::string &rule="nonzero") { paintPath(*state_->path.data,false,rule=="evenodd"); }
+	void stroke() { paintPath(*state_->path.data,true,false); }
+	void clip(const std::string &rule="nonzero");
+	void fill(const Path2D &p,const std::string &rule="nonzero") { paintPath(transformed(p),false,rule=="evenodd"); }
+	void stroke(const Path2D &p) { paintPath(transformed(p),true,false); }
+	void clip(const Path2D &p,const std::string &rule="nonzero");
+	CanvasGradient createLinearGradient(double x,double y,double u,double v) { return CanvasGradient::linear(x,y,u,v); }
+	CanvasGradient createRadialGradient(double x,double y,double r,double u,double v,double s) { return CanvasGradient::radial(x,y,r,u,v,s); }
+	CanvasGradient createConicGradient(double angle,double x,double y) { return CanvasGradient::conic(angle,x,y); }
+	void setFillStyle(const CanvasGradient &g) { state_->paint.fill=g; }
+	void setStrokeStyle(const CanvasGradient &g) { state_->paint.stroke=g; }
+	void setGlobalCompositeOperation(const std::string &s);
+	std::string globalCompositeOperation() const { return canvas2d::names[int(state_->paint.op)]; }
+	std::string shadowColor() const { return state_->paint.shadowName; }
+	double shadowOffsetX() const { return state_->paint.offsetX; }
+	double shadowOffsetY() const { return state_->paint.offsetY; }
+	double shadowBlur() const { return state_->paint.blur; }
+	double lineWidth() const { return state_->lineWidth_; }
+	double lineDashOffset() const { return state_->lineDashOffset_; }
+	double miterLimit() const { return state_->paint.pen.miterLimit; }
+	double globalAlpha() const { return state_->paint.globalAlpha; }
+	std::string lineCap() const {
+		const auto v=state_->paint.pen.cap;
+		return v==svg::LineCap::Round?"round":v==svg::LineCap::Square?"square":"butt";
+	}
+	std::string lineJoin() const {
+		const auto v=state_->paint.pen.join;
+		return v==svg::LineJoin::Round?"round":v==svg::LineJoin::Bevel?"bevel":"miter";
+	}
+	void setShadowColor(const std::string &s);
+	void setShadowBlur(double x) { if(std::isfinite(x) && x>=0)state_->paint.blur=x; }
+	void setShadowOffsetX(double x) { if(std::isfinite(x))state_->paint.offsetX=x; }
+	void setShadowOffsetY(double x) { if(std::isfinite(x))state_->paint.offsetY=x; }
+	void setLineCap(const std::string &s);
+	void setLineJoin(const std::string &s);
+	void setMiterLimit(double x) { if(std::isfinite(x) && x>0)state_->paint.pen.miterLimit=float(x); }
+	void readImageData(int x,int y,int w,int h,std::uint8_t *rgba);
+	void setTransform() { resetTransform(); }
+	template<class Ref> void setTransform(const Ref &m) {
+		const auto t = Path2D::readTransform(m);
+		setTransform(t.a,t.b,t.c,t.d,t.e,t.f);
+	}
 	void save();
 	void restore();
 	void setTransform(double a, double b, double c, double d, double e, double f);
@@ -434,6 +471,11 @@ public:
 	void endBatch();
 
 private:
+	Path2D &currentPath();
+	svg::Path transformed(const Path2D &p);
+	void paintPath(const svg::Path &p,bool stroke,bool evenOdd,const CanvasBitmap *bitmap=nullptr);
+	void paintBitmap(const CanvasBitmap &bitmap);
+
 	gea::framework::graphics::Canvas *canvas();
 	gea::framework::graphics::Canvas *drawingCanvas();
 	bool recordingPresentBatch() const;
@@ -524,13 +566,9 @@ private:
 	// Element-tree canvases: fillRect/clearRect and drawImage under a rotation,
 	// skew or mirroring (the axis-aligned fast paths take the rest).
 	void fillTransformedRect(double x, double y, double w, double h, gea::framework::graphics::pixel::native_t color);
-	void drawImageTransformed(int imageId, double dx, double dy, double dw, double dh);
+	void drawImageTransformed(int imageId, double dx, double dy, double dw, double dh, bool circle = false);
 	void drawCanvasTransformed(NodeHandle sourceCanvas, double sx, double sy, double sw, double sh,
 	                           double dx, double dy, double dw, double dh);
-	// Direct canvas context: draws under a clip, as the runs of pixels it keeps.
-	void fillDirectSpan(int x, int y, int count, gea::framework::graphics::pixel::native_t color);
-	void drawImageClipped(const gea::framework::graphics::pixel::native_t *pixels, const std::uint8_t *alphaPixels,
-	                      int srcWidth, int srcHeight, int dx, int dy, int dw, int dh, int radius);
 	void markDirty();
 	void markDrawDirty();
 

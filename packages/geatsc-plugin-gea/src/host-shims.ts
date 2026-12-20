@@ -461,6 +461,8 @@ export function createGeaHostShims(): HostShimDefinitions {
           // `ctx.createImageData565(w, h)` yields this record (width, height, the
           // `data16` Uint16Array, and the image-store slot it is drawn through);
           // see `imageData565InteropSource` in cpp-ir.ts.
+          Path2D: "gea::embedded::ui::Path2D",
+          CanvasGradient: "gea::embedded::ui::CanvasGradient",
           ImageData: "gea_ir::CanvasImageData",
           ImageData565: "gea_ir::ImageData565",
           TextMetrics: "gea::embedded::ui::CanvasTextMetrics",
@@ -558,6 +560,7 @@ export function createGeaHostShims(): HostShimDefinitions {
         // Keyed by the CONSTRUCTOR interface's own declared name (see
         // `nativeConstructors`'s own field comment, types.ts, for why).
         nativeConstructors: {
+          Path2D: "gea::embedded::ui::Path2D::create({args})",
           DOMRect: "gea::host::DOMRect::create({args})",
           // Creation allocates shared element state; the default native handle
           // remains null for nullable audio-element fields.
@@ -2315,6 +2318,18 @@ export function createGeaHostShims(): HostShimDefinitions {
         // resolve against the retained tree — matching the gea_cpp_value record
         // protocol (nodeValue) used when a node is value-bridged instead of typed.
         nativeMemberPropertyGetters: {
+          shadowColor: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).shadowColor()", returnType: "std::string" }],
+          globalCompositeOperation: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).globalCompositeOperation()", returnType: "std::string" }],
+          lineCap: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).lineCap()", returnType: "std::string" }],
+          lineJoin: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).lineJoin()", returnType: "std::string" }],
+          shadowOffsetX: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).shadowOffsetX()", returnType: "double" }],
+          shadowOffsetY: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).shadowOffsetY()", returnType: "double" }],
+          shadowBlur: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).shadowBlur()", returnType: "double" }],
+          lineWidth: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).lineWidth()", returnType: "double" }],
+          lineDashOffset: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).lineDashOffset()", returnType: "double" }],
+          miterLimit: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).miterLimit()", returnType: "double" }],
+          globalAlpha: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).globalAlpha()", returnType: "double" }],
+
           className: [{
             emit: "({receiver}).classList().value()",
             returnType: "std::string",
@@ -3354,6 +3369,17 @@ export function createGeaHostShims(): HostShimDefinitions {
           ],
         },
         nativeMemberPropertySetters: {
+          lineWidth: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "gea_ir::canvasSetLineWidth({receiver}, {value})", returnType: "void" }],
+          globalAlpha: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "gea_ir::canvasSetGlobalAlpha({receiver}, {value})", returnType: "void" }],
+          lineDashOffset: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setLineDashOffset({value})", returnType: "void" }],
+          miterLimit: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setMiterLimit({value})", returnType: "void" }],
+          lineJoin: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setLineJoin({value})", returnType: "void" }],
+          lineCap: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setLineCap({value})", returnType: "void" }],
+          shadowOffsetY: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setShadowOffsetY({value})", returnType: "void" }],
+          shadowOffsetX: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setShadowOffsetX({value})", returnType: "void" }],
+          shadowBlur: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setShadowBlur({value})", returnType: "void" }],
+          shadowColor: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setShadowColor({value})", returnType: "void" }],
+          globalCompositeOperation: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setGlobalCompositeOperation({value})", returnType: "void" }],
           className: [{
             emit: "({receiver}).classList().set({value})",
             receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
@@ -3566,14 +3592,23 @@ export function createGeaHostShims(): HostShimDefinitions {
           fillTrianglesRgb565Sorted:
             "gea_ir::canvasFillTrianglesRgb565Sorted($receiver, $args)",
           beginPath: "gea_ir::canvasBeginPath($receiver /*$args*/)",
-          arc: "gea_ir::canvasArc($receiver, $args)",
-          moveTo: "gea_ir::canvasMoveTo($receiver, $args)",
-          lineTo: "gea_ir::canvasLineTo($receiver, $args)",
+          moveTo: "($receiver).moveTo($args)",
+          lineTo: "($receiver).lineTo($args)",
+          closePath: "($receiver).closePath($args)",
           rect: "($receiver).rect($args)",
-          closePath: "gea_ir::canvasClosePath($receiver /*$args*/)",
-          fill: "gea_ir::canvasFill($receiver /*$args*/)",
-          stroke: "gea_ir::canvasStroke($receiver /*$args*/)",
-          clip: "($receiver).clip()",
+          arc: "($receiver).arc($args)",
+          arcTo: "($receiver).arcTo($args)",
+          ellipse: "($receiver).ellipse($args)",
+          roundRect: "($receiver).roundRect($args)",
+          quadraticCurveTo: "($receiver).quadraticCurveTo($args)",
+          bezierCurveTo: "($receiver).bezierCurveTo($args)",
+          fill: "($receiver).fill($args)",
+          stroke: "($receiver).stroke($args)",
+          clip: "($receiver).clip($args)",
+          createLinearGradient: "($receiver).createLinearGradient($args)",
+          createRadialGradient: "($receiver).createRadialGradient($args)",
+          createConicGradient: "($receiver).createConicGradient($args)",
+          getImageData: "gea_ir::canvasGetImageData($receiver, $args)",
           save: "($receiver).save()",
           restore: "($receiver).restore()",
           setTransform: "($receiver).setTransform($args)",
@@ -3652,10 +3687,9 @@ export function createGeaHostShims(): HostShimDefinitions {
           "endBatch",
         ],
         canvasContextPropertySetters: {
+
           fillStyle: "gea_ir::canvasSetFillStyle($receiver, $value)",
           strokeStyle: "gea_ir::canvasSetStrokeStyle($receiver, $value)",
-          globalAlpha: "gea_ir::canvasSetGlobalAlpha($receiver, $value)",
-          lineWidth: "gea_ir::canvasSetLineWidth($receiver, $value)",
           font: "gea_ir::canvasSetFont($receiver, $value)",
           textBaseline: "gea_ir::canvasSetTextBaseline($receiver, $value)",
           textAlign: "gea_ir::canvasSetTextAlign($receiver, $value)",
@@ -4835,6 +4869,19 @@ export function createGeaHostShims(): HostShimDefinitions {
         // returnType-only bindings (no `emit`) keep the normal direct method-call
         // emit; receiverTypes bound the match to FetchResponse.
         nativeMemberMethods: {
+          addColorStop: [{ receiverTypes: ["gea::embedded::ui::CanvasGradient", "CanvasGradient"], emit: "({receiver}).addColorStop({arg0}, {arg1})", returnType: "void" }],
+          moveTo: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).moveTo({args})", returnType: "void" }],
+          lineTo: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).lineTo({args})", returnType: "void" }],
+          closePath: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).closePath({args})", returnType: "void" }],
+          rect: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).rect({args})", returnType: "void" }],
+          arc: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).arc({args})", returnType: "void" }],
+          arcTo: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).arcTo({args})", returnType: "void" }],
+          ellipse: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).ellipse({args})", returnType: "void" }],
+          roundRect: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).roundRect({args})", returnType: "void" }],
+          quadraticCurveTo: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).quadraticCurveTo({args})", returnType: "void" }],
+          bezierCurveTo: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).bezierCurveTo({args})", returnType: "void" }],
+          addPath: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).addPath({args})", returnType: "void" }],
+
           scrollTo: [{ receiverTypes: ["gea::host::WindowFacade", "GeaWindow"], emit: "({receiver}).scrollTo({arg0}, {arg1})", returnType: "void" }],
           setTimeout: [{ receiverTypes: ["gea::host::WindowFacade", "GeaWindow"], emit: "gea::host::setTimeout({args})", returnType: "double" }],
           clearTimeout: [{ receiverTypes: ["gea::host::WindowFacade", "GeaWindow"], emit: "gea::host::clearTimeout({args})", returnType: "void" }],
@@ -5517,6 +5564,11 @@ export function createGeaHostShims(): HostShimDefinitions {
           },
         },
         embeddedHostClasses: {
+          Path2D: {
+            wrapper: "gea::embedded::ui::Path2D",
+            construct: "gea::embedded::ui::Path2D::create({args})",
+            allowConcrete: true,
+          },
           DOMRect: {
             wrapper: "gea::host::DOMRect",
             construct: "gea::host::DOMRect::create({args})",

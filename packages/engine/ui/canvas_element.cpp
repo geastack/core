@@ -144,18 +144,6 @@ int gAppClipMaskCount = 0;
 	return root;
 }
 
-// The rows of a filled circle as Canvas::fillCircle covers them: f(y, xa, xb),
-// xb inclusive.
-template <typename Rows>
-void circleRows(int cx, int cy, int r, Rows &&rows)
-{
-	if (r <= 0) return;
-	for (int dy = -r; dy <= r; ++dy) {
-		const int dx = isqrtFloor(r * r - dy * dy);
-		rows(cy + dy, cx - dx, cx + dx);
-	}
-}
-
 // Even-odd scanline coverage of polygon rings (each implicitly closed),
 // sampled at pixel-row centres: rows(y, xa, xb) with xb EXCLUSIVE. The span
 // rule of CanvasRenderingContext2D::fill(), shared by filled paths, rotated
@@ -796,6 +784,9 @@ ParsedCanvasColor parseCanvasColorRgba(const std::string &value)
 			}
 		}
 	}
+	svg::Color named;
+	if (svg::parseColor(value.c_str(),named))
+		return {gea::framework::graphics::pixel::nativeColor(named.r,named.g,named.b),named.a};
 	return {gea::framework::graphics::pixel::nativeColor(255, 255, 255), 255};
 }
 
@@ -874,57 +865,32 @@ float fontScaleFromCss(const std::string &font)
 	return 1.0f;
 }
 
-// Bounds of the current path (or arc), in the space its points were stored in.
-bool pathBounds(const CanvasContextState &s, double &minX, double &minY, double &maxX, double &maxY)
-{
-	if (s.hasArc_) {
-		minX = s.arcX_ - s.arcRadius_;
-		maxX = s.arcX_ + s.arcRadius_;
-		minY = s.arcY_ - s.arcRadius_;
-		maxY = s.arcY_ + s.arcRadius_;
-		return s.arcRadius_ > 0.0;
+bool pathBounds(const svg::Path &path,double &x0,double &y0,double &x1,double &y1) {
+	x0=y0=1e30; x1=y1=-1e30;
+	for(auto &c:path.contours) for(auto p:c) {
+		x0=std::min(x0,double(p.x)); y0=std::min(y0,double(p.y));
+		x1=std::max(x1,double(p.x)); y1=std::max(y1,double(p.y));
 	}
-	if (s.pathX_.empty()) return false;
-	minX = maxX = s.pathX_[0];
-	minY = maxY = s.pathY_[0];
-	for (std::size_t i = 1; i < s.pathX_.size(); ++i) {
-		minX = std::min(minX, s.pathX_[i]);
-		maxX = std::max(maxX, s.pathX_[i]);
-		minY = std::min(minY, s.pathY_[i]);
-		maxY = std::max(maxY, s.pathY_[i]);
+	return x1>=x0 && y1>=y0;
+}
+
+bool pathIsAxisRect(const svg::Path &path) {
+	if(path.contours.size()!=1 || path.contours.front().size()!=4) return false;
+	auto &c=path.contours.front();
+	for(int i=0;i<4;i++) {
+		auto a=c[i],b=c[(i+1)%4];
+		if((a.x==b.x)==(a.y==b.y)) return false;
 	}
 	return true;
 }
 
-// True when the path is one axis-aligned rectangle (rect() under no rotation,
-// or the same four corners drawn by hand): its clip is the rectangle fast path.
-bool pathIsAxisRect(const CanvasContextState &s)
-{
-	if (s.hasArc_ || s.pathStarts_.size() != 1 || s.pathStarts_[0] != 0) return false;
-	std::size_t n = s.pathX_.size();
-	if (n == 5 && s.pathX_[4] == s.pathX_[0] && s.pathY_[4] == s.pathY_[0]) n = 4;
-	if (n != 4) return false;
-	for (std::size_t i = 0; i < 4; ++i) {
-		const std::size_t j = (i + 1) % 4;
-		const bool vertical = s.pathX_[i] == s.pathX_[j];
-		const bool horizontal = s.pathY_[i] == s.pathY_[j];
-		if (vertical == horizontal) return false;  // diagonal, or a repeated point
-	}
-	return true;
-}
-
-// Sets the mask's bits the current path covers: the arc as fill() draws it
-// (Canvas::fillCircle's rows), a polygon path with fill()'s even-odd rule.
-void rasterizeClipPath(const CanvasContextState &s, ClipMask &mask)
-{
-	if (s.hasArc_) {
-		circleRows(rounded(s.arcX_), rounded(s.arcY_), rounded(s.arcRadius_),
-		           [&](int y, int xa, int xb) { mask.setSpan(y, xa, xb); });
-		return;
-	}
-	if (s.pathX_.size() < 3 || s.pathStarts_.empty()) return;
-	polygonRows(s.pathX_.data(), s.pathY_.data(), s.pathStarts_.data(), s.pathStarts_.size(), s.pathX_.size(),
-	            mask.y0, mask.y0 + mask.h - 1, [&](int y, int xa, int xb) { mask.setSpan(y, xa, xb - 1); });
+void rasterizeClipPath(const svg::Path &path,ClipMask &mask,bool evenOdd) {
+	svg::Rasterizer raster;
+	svg::ScratchVector<std::uint8_t> row;
+	svg::fillCoverage(raster,row,path.contours,mask.x0,mask.y0,mask.x0+mask.w,mask.y0+mask.h,evenOdd,1,
+		[&](int y,int x,const std::uint8_t *coverage,int count) {
+			for(int i=0;i<count;i++)if(coverage[i]>=128)mask.setSpan(y,x+i,x+i);
+		});
 }
 
 // A transform the axis-aligned fast paths cannot draw: a rotation or skew, or
@@ -938,11 +904,11 @@ void rasterizeClipPath(const CanvasContextState &s, ClipMask &mask)
 // under transform m, by inverse mapping: every device pixel whose centre lands
 // in the box takes the source pixel under it, the nearest-neighbour centre
 // sampling of Canvas::drawImage's scaled path. sample(sx, sy, color, alpha).
-// Runs of one colour and alpha go to the surface as one span, through its
-// clip and global alpha.
-template <typename Sample>
-[[maybe_unused]] void drawTransformedImage(gea::framework::graphics::Canvas &surface, const double *m, double dx, double dy,
-                                           double dw, double dh, int sw, int sh, Sample &&sample)
+// Runs of one colour and alpha go to emit(y, x, count, alpha, color), inside
+// the device box [cx0, cx1] x [cy0, cy1].
+template <typename Sample, typename Emit>
+void transformedImageRuns(const double *m, double dx, double dy, double dw, double dh, int sw, int sh,
+                          int cx0, int cy0, int cx1, int cy1, Sample &&sample, Emit &&emit)
 {
 	using Pixel = gea::framework::graphics::pixel::native_t;
 	if (sw <= 0 || sh <= 0 || dw == 0.0 || dh == 0.0 || !std::isfinite(dw) || !std::isfinite(dh)) return;
@@ -960,12 +926,10 @@ template <typename Sample>
 		minX = std::min(minX, X); maxX = std::max(maxX, X);
 		minY = std::min(minY, Y); maxY = std::max(maxY, Y);
 	}
-	int cx0 = 0, cy0 = 0, cx1 = -1, cy1 = -1;
-	surface.currentClip(&cx0, &cy0, &cx1, &cy1);
-	const int x0 = std::max({cx0, 0, static_cast<int>(std::floor(std::max(minX, -1e9)))});
-	const int y0 = std::max({cy0, 0, static_cast<int>(std::floor(std::max(minY, -1e9)))});
-	const int x1 = std::min({cx1, surface.width() - 1, static_cast<int>(std::ceil(std::min(maxX, 1e9)))});
-	const int y1 = std::min({cy1, surface.height() - 1, static_cast<int>(std::ceil(std::min(maxY, 1e9)))});
+	const int x0 = std::max(cx0, static_cast<int>(std::floor(std::max(minX, -1e9))));
+	const int y0 = std::max(cy0, static_cast<int>(std::floor(std::max(minY, -1e9))));
+	const int x1 = std::min(cx1, static_cast<int>(std::ceil(std::min(maxX, 1e9))));
+	const int y1 = std::min(cy1, static_cast<int>(std::ceil(std::min(maxY, 1e9))));
 	if (x0 > x1 || y0 > y1) return;
 	const double su = static_cast<double>(sw) / dw;
 	const double sv = static_cast<double>(sh) / dh;
@@ -984,7 +948,7 @@ template <typename Sample>
 			if (lu >= 0.0 && lu < sw && lv >= 0.0 && lv < sh)
 				sample(std::min(sw - 1, static_cast<int>(lu)), std::min(sh - 1, static_cast<int>(lv)), color, alpha);
 			if (runX >= 0 && (alpha != runAlpha || color != runColor)) {
-				surface.blendCoverageSpan(py, runX, px - runX, runAlpha, runColor);
+				emit(py, runX, px - runX, runAlpha, runColor);
 				runX = -1;
 			}
 			if (alpha && runX < 0) {
@@ -993,8 +957,22 @@ template <typename Sample>
 				runAlpha = alpha;
 			}
 		}
-		if (runX >= 0) surface.blendCoverageSpan(py, runX, x1 + 1 - runX, runAlpha, runColor);
+		if (runX >= 0) emit(py, runX, x1 + 1 - runX, runAlpha, runColor);
 	}
+}
+
+// transformedImageRuns onto a surface, through its clip and global alpha.
+template <typename Sample>
+[[maybe_unused]] void drawTransformedImage(gea::framework::graphics::Canvas &surface, const double *m, double dx, double dy,
+                                           double dw, double dh, int sw, int sh, Sample &&sample)
+{
+	int cx0 = 0, cy0 = 0, cx1 = -1, cy1 = -1;
+	surface.currentClip(&cx0, &cy0, &cx1, &cy1);
+	transformedImageRuns(m, dx, dy, dw, dh, sw, sh, std::max(cx0, 0), std::max(cy0, 0), std::min(cx1, surface.width() - 1),
+	                     std::min(cy1, surface.height() - 1), sample,
+	                     [&](int py, int x, int count, std::uint8_t alpha, gea::framework::graphics::pixel::native_t color) {
+		                     surface.blendCoverageSpan(py, x, count, alpha, color);
+	                     });
 }
 
 } // namespace
@@ -1049,1207 +1027,55 @@ void CanvasRenderingContext2D::resetPresentCommands()
 	state_->presentCommandCount_ = 0;
 }
 
+// One implementation serves both runtimes. A canvas-only app (GEA_EMBEDDED_
+// DIRECT_CANVAS_CONTEXT) has no element tree, and that build does not compile
+// the tree: its one context draws on the screen itself, exactly like a canvas
+// element backed by the display framebuffer. These helpers are the only places
+// the two runtimes differ; every other path is shared.
 #if defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) && GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
+#define GEA_CANVAS_SCREEN_ONLY 1
+#else
+#define GEA_CANVAS_SCREEN_ONLY 0
+#endif
 
-namespace {
-
-// The direct context has no bitmap of its own: its draws become display
-// commands (or immediate display draws), and the display commands carry no
-// clip. So a clip is applied as each draw is recorded: a draw under one is
-// broken into the runs of pixels the clip keeps. Innermost last; each entry is
-// already intersected with the ones before it (x1, y1 inclusive).
-struct DirectClip {
-	int x0, y0, x1, y1;
-	ClipMask *mask;
-};
-DirectClip gDirectClips[kMaxAppClips];
-int gDirectClipDepth = 0;
-
-void pushDirectClip(int x0, int y0, int x1, int y1, ClipMask *mask)
+namespace
 {
-	if (gDirectClipDepth >= kMaxAppClips) {
-		freeClipMask(mask);
-		return;
-	}
-	gDirectClips[gDirectClipDepth++] = DirectClip{x0, y0, x1, y1, mask};
+
+// The context draws on the display framebuffer and presents batches to the panel.
+bool displayBackedSurface(int nodeId)
+{
+#if GEA_CANVAS_SCREEN_ONLY
+	(void)nodeId;
+	return true;
+#else
+	return nodeId >= 0 && Tree::instance().isDisplayBackedCanvas(nodeId);
+#endif
 }
 
-// emit(x, count) for each run of row y's pixels [xa, xb] the current clip keeps.
-template <typename Emit>
-void directClipRow(int y, int xa, int xb, Emit &&emit)
+// Another canvas used as a drawImage source. A canvas-only app has none.
+const gea::framework::graphics::Canvas *sourceCanvasSurface(int nodeId)
 {
-	if (gDirectClipDepth == 0) {
-		if (xa <= xb) emit(xa, xb - xa + 1);
-		return;
-	}
-	const DirectClip &clip = gDirectClips[gDirectClipDepth - 1];
-	if (y < clip.y0 || y > clip.y1) return;
-	xa = std::max(xa, clip.x0);
-	xb = std::min(xb, clip.x1);
-	if (xa > xb) return;
-	if (!clip.mask) {
-		emit(xa, xb - xa + 1);
-		return;
-	}
-	int run = -1;
-	for (int x = xa; x <= xb; ++x) {
-		if (clip.mask->test(x, y)) {
-			if (run < 0) run = x;
-		} else if (run >= 0) {
-			emit(run, x - run);
-			run = -1;
-		}
-	}
-	if (run >= 0) emit(run, xb - run + 1);
-}
-
-// Shape rows (y, xa, xb inclusive) clipped: span(x, y, count) per kept run.
-template <typename Span>
-auto clippedRows(Span &span)
-{
-	return [&span](int y, int xa, int xb) { directClipRow(y, xa, xb, [&](int x, int count) { span(x, y, count); }); };
-}
-
-template <typename Rows>
-void triangleRows(int x0, int y0, int x1, int y1, int x2, int y2, Rows &&rows)
-{
-	const double xs[3] = {static_cast<double>(x0), static_cast<double>(x1), static_cast<double>(x2)};
-	const double ys[3] = {static_cast<double>(y0), static_cast<double>(y1), static_cast<double>(y2)};
-	const int starts[1] = {0};
-	polygonRows(xs, ys, starts, 1, 3, std::min({y0, y1, y2}), std::max({y0, y1, y2}),
-	            [&](int y, int xa, int xb) { rows(y, xa, xb - 1); });
-}
-
-// A one-pixel circle outline: each row's part of the disc of radius r that the
-// disc of radius r - 1 does not cover.
-template <typename Rows>
-void ringRows(int cx, int cy, int r, Rows &&rows)
-{
-	if (r <= 0) return;
-	for (int dy = -r; dy <= r; ++dy) {
-		const int outer = isqrtFloor(r * r - dy * dy);
-		const int inner = (dy > -r && dy < r) ? isqrtFloor((r - 1) * (r - 1) - dy * dy) : -1;
-		if (inner < 0 || dy * dy > (r - 1) * (r - 1)) {
-			rows(cy + dy, cx - outer, cx + outer);
-			continue;
-		}
-		rows(cy + dy, cx - outer, cx - inner - 1);
-		rows(cy + dy, cx + inner + 1, cx + outer);
-	}
-}
-
-bool insideRoundedBox(int x, int y, int dx, int dy, int dw, int dh, int radius)
-{
-	if (radius <= 0) return true;
-	const double px = x + 0.5 - dx, py = y + 0.5 - dy;
-	const double r = radius;
-	const double cx = std::min(std::max(px, r), std::max(r, dw - r));
-	const double cy = std::min(std::max(py, r), std::max(r, dh - r));
-	return (px - cx) * (px - cx) + (py - cy) * (py - cy) <= r * r;
+#if GEA_CANVAS_SCREEN_ONLY
+	(void)nodeId;
+	return nullptr;
+#else
+	CanvasRenderingContext2D::materializeRetainedCanvas(nodeId);
+	return Tree::instance().canvas(nodeId);
+#endif
 }
 
 } // namespace
 
 CanvasElement CanvasElement::create()
 {
+#if GEA_CANVAS_SCREEN_ONLY
 	return CanvasElement(-1);
-}
-
-CanvasRenderingContext2D CanvasElement::getContext2D() const
-{
-	return CanvasRenderingContext2D(-1);
-}
-
-gea::framework::graphics::Canvas *CanvasRenderingContext2D::canvas()
-{
-	return gea::platform::display::Display::canvas();
-}
-
-gea::framework::graphics::Canvas *CanvasRenderingContext2D::drawingCanvas()
-{
-	return canvas();
-}
-
-bool CanvasRenderingContext2D::recordingPresentBatch() const
-{
-	return state_->presentRecording_ && state_->batchDepth_ > 0;
-}
-
-void CanvasRenderingContext2D::appendPresentClear(gea::framework::graphics::pixel::native_t color)
-{
-	resetPresentCommands();
-	CanvasPresentCommand &command = appendPresentCommand(CanvasPresentCommandType::Clear);
-	command.clearColor = color;
-	state_->batchDirty_ = true;
-}
-
-void CanvasRenderingContext2D::appendPresentFillRect(int x, int y, int w, int h, gea::framework::graphics::pixel::native_t color)
-{
-	if (w <= 0 || h <= 0) return;
-	CanvasPresentCommand &command = appendPresentCommand(CanvasPresentCommandType::FillRectRgb565);
-	command.x = x;
-	command.y = y;
-	command.w = w;
-	command.h = h;
-	command.color = color;
-	command.alpha = state_->globalAlpha_;
-	state_->batchDirty_ = true;
-}
-
-void CanvasRenderingContext2D::appendPresentStrokeRect(int x, int y, int w, int h, gea::framework::graphics::pixel::native_t color)
-{
-	if (w <= 0 || h <= 0) return;
-	CanvasPresentCommand &command = appendPresentCommand(CanvasPresentCommandType::StrokeRectRgb565);
-	command.x = x;
-	command.y = y;
-	command.w = w;
-	command.h = h;
-	command.color = color;
-	command.alpha = state_->globalAlpha_;
-	state_->batchDirty_ = true;
-}
-
-void CanvasRenderingContext2D::appendPresentFillTriangle(int x0,
-                                                         int y0,
-                                                         int x1,
-                                                         int y1,
-                                                         int x2,
-                                                         int y2,
-                                                         gea::framework::graphics::pixel::native_t color)
-{
-	CanvasPresentCommand &command = appendPresentCommand(CanvasPresentCommandType::FillTriangleRgb565);
-	command.x0 = x0;
-	command.y0 = y0;
-	command.x1 = x1;
-	command.y1 = y1;
-	command.x2 = x2;
-	command.y2 = y2;
-	command.color = color;
-	command.alpha = state_->globalAlpha_;
-	state_->batchDirty_ = true;
-}
-
-void CanvasRenderingContext2D::appendPresentFillCircle(int x, int y, int radius, gea::framework::graphics::pixel::native_t color)
-{
-	if (radius <= 0) return;
-	CanvasPresentCommand &command = appendPresentCommand(CanvasPresentCommandType::FillCircleRgb565);
-	command.x = x;
-	command.y = y;
-	command.radius = radius;
-	command.color = color;
-	command.alpha = state_->globalAlpha_;
-	state_->batchDirty_ = true;
-}
-
-void CanvasRenderingContext2D::appendPresentStrokeCircle(int x, int y, int radius, gea::framework::graphics::pixel::native_t color)
-{
-	if (radius <= 0) return;
-	CanvasPresentCommand &command = appendPresentCommand(CanvasPresentCommandType::StrokeCircleRgb565);
-	command.x = x;
-	command.y = y;
-	command.radius = radius;
-	command.color = color;
-	command.alpha = state_->globalAlpha_;
-	state_->batchDirty_ = true;
-}
-
-// Pointer + count forms: no temporary vector, and only the live `count`
-// elements are copied into the recorded command (which reuses its capacity
-// across frames, so this is a memcpy into an already-sized buffer).
-void CanvasRenderingContext2D::appendPresentCircles(const std::uint16_t *xs,
-                                                    const std::uint16_t *ys,
-                                                    int radius,
-                                                    const gea::framework::graphics::pixel::native_t *colors,
-                                                    int count)
-{
-	if (radius <= 0 || count <= 0 || !xs || !ys || !colors) return;
-	const std::size_t limit = static_cast<std::size_t>(count);
-	CanvasPresentCommand &command = appendPresentCommand(CanvasPresentCommandType::FillCirclesRgb565);
-	command.radius = radius;
-	command.alpha = state_->globalAlpha_;
-	command.xs.assign(xs, xs + limit);
-	command.ys.assign(ys, ys + limit);
-	command.colors.assign(colors, colors + limit);
-	state_->batchDirty_ = true;
-}
-
-void CanvasRenderingContext2D::appendPresentCircles(const std::uint16_t *xs,
-                                                    const std::uint16_t *ys,
-                                                    int radius,
-                                                    const gea::framework::graphics::pixel::NativeColor *colors,
-                                                    int count)
-{
-	if (radius <= 0 || count <= 0 || !xs || !ys || !colors) return;
-	const std::size_t limit = static_cast<std::size_t>(count);
-	CanvasPresentCommand &command = appendPresentCommand(CanvasPresentCommandType::FillCirclesRgb565);
-	command.radius = radius;
-	command.alpha = state_->globalAlpha_;
-	command.xs.assign(xs, xs + limit);
-	command.ys.assign(ys, ys + limit);
-	command.colors.resize(limit);
-	for (std::size_t i = 0; i < limit; ++i) command.colors[i] = colors[i].value;
-	state_->batchDirty_ = true;
-}
-
-void CanvasRenderingContext2D::appendPresentCircles(const std::vector<std::uint16_t> &xs,
-                                                    const std::vector<std::uint16_t> &ys,
-                                                    int radius,
-                                                    const std::vector<gea::framework::graphics::pixel::native_t> &colors,
-                                                    int count)
-{
-	if (radius <= 0) return;
-	std::size_t limit = xs.size() < ys.size() ? xs.size() : ys.size();
-	if (colors.size() < limit) limit = colors.size();
-	if (count >= 0 && static_cast<std::size_t>(count) < limit) limit = static_cast<std::size_t>(count);
-	if (limit == 0) return;
-	CanvasPresentCommand &command = appendPresentCommand(CanvasPresentCommandType::FillCirclesRgb565);
-	command.radius = radius;
-	command.alpha = state_->globalAlpha_;
-	command.xs.assign(xs.begin(), xs.begin() + static_cast<std::ptrdiff_t>(limit));
-	command.ys.assign(ys.begin(), ys.begin() + static_cast<std::ptrdiff_t>(limit));
-	command.colors.assign(colors.begin(), colors.begin() + static_cast<std::ptrdiff_t>(limit));
-	state_->batchDirty_ = true;
-}
-
-void CanvasRenderingContext2D::appendPresentCircles(const std::vector<std::uint16_t> &xs,
-                                                    const std::vector<std::uint16_t> &ys,
-                                                    int radius,
-                                                    const std::vector<gea::framework::graphics::pixel::NativeColor> &colors,
-                                                    int count)
-{
-	if (radius <= 0) return;
-	std::size_t limit = xs.size() < ys.size() ? xs.size() : ys.size();
-	if (colors.size() < limit) limit = colors.size();
-	if (count >= 0 && static_cast<std::size_t>(count) < limit) limit = static_cast<std::size_t>(count);
-	if (limit == 0) return;
-
-	CanvasPresentCommand &command = appendPresentCommand(CanvasPresentCommandType::FillCirclesRgb565);
-	command.radius = radius;
-	command.xs.assign(xs.begin(), xs.begin() + static_cast<std::ptrdiff_t>(limit));
-	command.ys.assign(ys.begin(), ys.begin() + static_cast<std::ptrdiff_t>(limit));
-	command.colors.resize(limit);
-	for (std::size_t i = 0; i < limit; ++i) command.colors[i] = colors[i].value;
-	command.alpha = state_->globalAlpha_;
-	state_->batchDirty_ = true;
-}
-
-void CanvasRenderingContext2D::appendPresentCirclesUniform(const std::vector<std::uint16_t> &xs,
-                                                           const std::vector<std::uint16_t> &ys,
-                                                           int radius,
-                                                           gea::framework::graphics::pixel::native_t color)
-{
-	const int capped = static_cast<int>(std::min(xs.size(), ys.size()));
-	if (capped <= 0 || radius <= 0) return;
-	CanvasPresentCommand &command = appendPresentCommand(CanvasPresentCommandType::FillCirclesRgb565);
-	command.radius = radius;
-	command.alpha = state_->globalAlpha_;
-	command.xs.assign(xs.begin(), xs.begin() + capped);
-	command.ys.assign(ys.begin(), ys.begin() + capped);
-	command.colors.assign(static_cast<std::size_t>(capped), canvasRgb565(color));
-	state_->batchDirty_ = true;
-}
-
-void CanvasRenderingContext2D::appendPresentTriangles(const CanvasNumericArrayView &x0s,
-                                                      const CanvasNumericArrayView &y0s,
-                                                      const CanvasNumericArrayView &x1s,
-                                                      const CanvasNumericArrayView &y1s,
-                                                      const CanvasNumericArrayView &x2s,
-                                                      const CanvasNumericArrayView &y2s,
-                                                      const CanvasNumericArrayView &colors,
-                                                      const CanvasNumericArrayView &order,
-                                                      int count)
-{
-	const std::size_t sourceSize = std::min({x0s.size(), y0s.size(), x1s.size(), y1s.size(), x2s.size(), y2s.size(), colors.size()});
-	std::size_t limit = std::min(sourceSize, order.size());
-	if (count >= 0) limit = std::min(limit, static_cast<std::size_t>(count));
-	if (limit == 0) return;
-	using gea::framework::graphics::TriangleEntry;
-	CanvasPresentCommand &command = appendPresentCommand(CanvasPresentCommandType::FillTrianglesRgb565);
-	command.alpha = state_->globalAlpha_;
-	command.triangles.resize(limit);
-	TriangleEntry *dst = command.triangles.data();
-	for (std::size_t i = 0; i < limit; i++) {
-		const std::int64_t rawIndex = order.truncated(i);
-		const std::size_t o = rawIndex >= 0 && static_cast<std::size_t>(rawIndex) < sourceSize
-			? static_cast<std::size_t>(rawIndex)
-			: 0;
-		TriangleEntry &t = dst[i];
-		t.x0 = static_cast<std::int16_t>(x0s[o]);
-		t.y0 = static_cast<std::int16_t>(y0s[o]);
-		t.x1 = static_cast<std::int16_t>(x1s[o]);
-		t.y1 = static_cast<std::int16_t>(y1s[o]);
-		t.x2 = static_cast<std::int16_t>(x2s[o]);
-		t.y2 = static_cast<std::int16_t>(y2s[o]);
-		t.color = gea::framework::graphics::pixel::nativeFromRrggbbaa(colors.truncated(o));
-		const std::int16_t lo01 = t.y0 < t.y1 ? t.y0 : t.y1;
-		const std::int16_t hi01 = t.y0 > t.y1 ? t.y0 : t.y1;
-		t.rowY0 = lo01 < t.y2 ? lo01 : t.y2;
-		t.rowY1 = hi01 > t.y2 ? hi01 : t.y2;
-	}
-	state_->batchDirty_ = true;
-}
-
-void CanvasRenderingContext2D::appendPresentDrawImage(const gea::framework::graphics::pixel::native_t *pixels,
-                                                      const std::uint8_t *alphaPixels,
-                                                      int srcWidth,
-                                                      int srcHeight,
-                                                      int x,
-                                                      int y, int imageId)
-{
-	if (!pixels || srcWidth <= 0 || srcHeight <= 0) return;
-	CanvasPresentCommand &command = appendPresentCommand(CanvasPresentCommandType::DrawImage);
-	command.imageReference = gea::framework::graphics::ImageReference(
-		gea::framework::graphics::ImageStore::instance().idForPixels(pixels, imageId));
-	command.pixels = pixels;
-	command.alphaPixels = alphaPixels;
-	command.srcWidth = srcWidth;
-	command.srcHeight = srcHeight;
-	command.x = x;
-	command.y = y;
-	command.alpha = state_->globalAlpha_;
-	state_->batchDirty_ = true;
-}
-
-void CanvasRenderingContext2D::appendPresentDrawImageScaled(int imageId, const gea::framework::graphics::pixel::native_t *pixels,
-                                                            const std::uint8_t *alphaPixels,
-                                                            int srcWidth,
-                                                            int srcHeight,
-                                                            int x,
-                                                            int y,
-                                                            int w,
-                                                            int h,
-                                                            int radius)
-{
-	if (!pixels || srcWidth <= 0 || srcHeight <= 0 || w <= 0 || h <= 0) return;
-	CanvasPresentCommand &command = appendPresentCommand(CanvasPresentCommandType::DrawImageScaled);
-	command.imageReference = gea::framework::graphics::ImageReference(imageId);
-	command.pixels = pixels;
-	command.alphaPixels = alphaPixels;
-	command.srcWidth = srcWidth;
-	command.srcHeight = srcHeight;
-	command.x = x;
-	command.y = y;
-	command.w = w;
-	command.h = h;
-	command.radius = radius;
-	command.alpha = state_->globalAlpha_;
-	command.tint = state_->imageTint_;
-	command.pixelDouble = state_->pixelDouble_;
-	command.bilinearBlocks = state_->bilinearBlocks_;
-	command.color = (state_->imageTint_ || state_->bilinearBlocks_) ? state_->imageTintColor_ : 0;
-	state_->batchDirty_ = true;
-}
-void CanvasRenderingContext2D::appendPresentDrawImageRotated90CW(const gea::framework::graphics::pixel::native_t *, const std::uint8_t *, int, int, int, int, int, int) {}
-void CanvasRenderingContext2D::appendPresentDrawImageTiledX(const gea::framework::graphics::pixel::native_t *, const std::uint8_t *, int, int, int, int, int) {}
-void CanvasRenderingContext2D::appendPresentFillText(const std::string &, int, int, gea::framework::graphics::pixel::native_t) {}
-void CanvasRenderingContext2D::replayPresentBatchToCanvas(gea::framework::graphics::Canvas &) {}
-
-bool CanvasRenderingContext2D::presentBatch()
-{
-	if (state_->presentCommandCount_ == 0) return false;
-	gTotalPresentBatchOk++;
-	std::vector<gea::platform::display::DisplayPresentCommand> commands;
-	commands.reserve(state_->presentCommandCount_);
-	for (std::size_t commandIndex = 0; commandIndex < state_->presentCommandCount_; ++commandIndex) {
-		const CanvasPresentCommand &command = state_->presentCommands_[commandIndex];
-		gea::platform::display::DisplayPresentCommand displayCommand{};
-		switch (command.type) {
-		case CanvasPresentCommandType::Clear:
-			displayCommand.type = gea::platform::display::DisplayPresentCommandType::Clear;
-			displayCommand.clear.color = command.clearColor;
-			break;
-		case CanvasPresentCommandType::FillRectRgb565:
-			displayCommand.type = gea::platform::display::DisplayPresentCommandType::FillRectRgb565;
-			displayCommand.fillRectRgb565 = {command.x, command.y, command.w, command.h, command.color, command.alpha};
-			break;
-		case CanvasPresentCommandType::StrokeRectRgb565:
-			displayCommand.type = gea::platform::display::DisplayPresentCommandType::StrokeRectRgb565;
-			displayCommand.strokeRectRgb565 = {command.x, command.y, command.w, command.h, command.color, command.alpha};
-			break;
-		case CanvasPresentCommandType::FillTriangleRgb565:
-			displayCommand.type = gea::platform::display::DisplayPresentCommandType::FillTriangleRgb565;
-			displayCommand.fillTriangleRgb565 = {command.x0, command.y0, command.x1, command.y1, command.x2, command.y2, command.color, command.alpha};
-			break;
-		case CanvasPresentCommandType::FillCircleRgb565:
-			displayCommand.type = gea::platform::display::DisplayPresentCommandType::FillCircleRgb565;
-			displayCommand.fillCircleRgb565 = {command.x, command.y, command.radius, command.color, command.alpha};
-			break;
-		case CanvasPresentCommandType::StrokeCircleRgb565:
-			displayCommand.type = gea::platform::display::DisplayPresentCommandType::StrokeCircleRgb565;
-			displayCommand.strokeCircleRgb565 = {command.x, command.y, command.radius, command.color, command.alpha};
-			break;
-		case CanvasPresentCommandType::FillCirclesRgb565:
-			displayCommand.type = gea::platform::display::DisplayPresentCommandType::FillCirclesRgb565;
-			displayCommand.fillCirclesRgb565.xs = command.xs.data();
-			displayCommand.fillCirclesRgb565.ys = command.ys.data();
-			displayCommand.fillCirclesRgb565.colors = command.colors.data();
-			displayCommand.fillCirclesRgb565.count = static_cast<int>(command.xs.size());
-			displayCommand.fillCirclesRgb565.radius = command.radius;
-			displayCommand.fillCirclesRgb565.alpha = command.alpha;
-			break;
-		case CanvasPresentCommandType::FillTrianglesRgb565:
-			displayCommand.type = gea::platform::display::DisplayPresentCommandType::FillTrianglesRgb565;
-			displayCommand.fillTrianglesRgb565.entries = command.triangles.data();
-			displayCommand.fillTrianglesRgb565.count = static_cast<int>(command.triangles.size());
-			displayCommand.fillTrianglesRgb565.alpha = command.alpha;
-			break;
-		case CanvasPresentCommandType::DrawImage:
-			displayCommand.type = gea::platform::display::DisplayPresentCommandType::DrawImage;
-			displayCommand.drawImage = {command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight,
-			                            command.x,      command.y,          command.alpha, command.imageReference.id() + 1};
-			break;
-		case CanvasPresentCommandType::DrawImageScaled:
-			displayCommand.type = gea::platform::display::DisplayPresentCommandType::DrawImageScaled;
-			displayCommand.drawImageScaled = {command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight,
-			                                  command.x,      command.y,           command.w,        command.h,
-			                                  command.alpha,  command.radius,      command.color,    command.tint,
-				static_cast<std::uint8_t>(command.imageReference.id() < 255 ? command.imageReference.id() + 1 : 0), command.pixelDouble, command.bilinearBlocks};
-			break;
-		default:
-			continue;
-		}
-		commands.push_back(displayCommand);
-	}
-	return gea::platform::display::Display::present(commands.data(), static_cast<int>(commands.size()));
-}
-
-void CanvasRenderingContext2D::applyDrawState(gea::framework::graphics::Canvas &surface) const
-{
-	surface.setGlobalAlpha(state_->globalAlpha_);
-}
-
-void CanvasRenderingContext2D::markDirty()
-{
-	if (state_->batchDepth_ > 0) state_->batchDirty_ = true;
-}
-
-void CanvasRenderingContext2D::markDrawDirty()
-{
-	markDirty();
-}
-
-void CanvasRenderingContext2D::setFillStyle(const std::string &value)
-{
-	if (state_->fillStyleCached_ && value == state_->fillStyleSource_) return;
-	const auto parsed = parseCanvasColorRgba(value);
-	state_->fillStyle_ = parsed.color;
-	state_->fillAlpha_ = parsed.alpha;
-	state_->fillStyleSource_ = value;
-	state_->fillStyleCached_ = true;
-}
-
-void CanvasRenderingContext2D::setFillStyleRgb565(gea::framework::graphics::pixel::native_t color)
-{
-	state_->fillStyle_ = canvasRgb565(color);
-	state_->fillAlpha_ = 255;
-	state_->fillStyleCached_ = false;
-}
-
-void CanvasRenderingContext2D::setStrokeStyle(const std::string &value)
-{
-	if (state_->strokeStyleCached_ && value == state_->strokeStyleSource_) return;
-	const auto parsed = parseCanvasColorRgba(value);
-	state_->strokeStyle_ = parsed.color;
-	state_->strokeAlpha_ = parsed.alpha;
-	state_->strokeStyleSource_ = value;
-	state_->strokeStyleCached_ = true;
-}
-
-void CanvasRenderingContext2D::setStrokeStyleRgb565(gea::framework::graphics::pixel::native_t color)
-{
-	state_->strokeStyle_ = canvasRgb565(color);
-	state_->strokeAlpha_ = 255;
-	state_->strokeStyleCached_ = false;
-}
-
-void CanvasRenderingContext2D::setGlobalAlpha(double alpha) { state_->globalAlpha_ = alphaFromUnit(alpha); }
-void CanvasRenderingContext2D::setLineWidth(double width) { if (std::isfinite(width) && width > 0.0) state_->lineWidth_ = width; }
-void CanvasRenderingContext2D::setFont(const std::string &font) { state_->lastFontStr_ = font; state_->fontScale_ = fontScaleFromCss(font); state_->fontSizePx_ = fontPxFromCss(font); }
-
-void CanvasRenderingContext2D::clear()
-{
-	clearRect(0, 0, gea::platform::display::kWidth, gea::platform::display::kHeight);
-}
-
-void CanvasRenderingContext2D::clearRect(int x, int y, int w, int h)
-{
-	const std::uint8_t previousAlpha = state_->globalAlpha_;
-	state_->globalAlpha_ = 255;
-	fillRect(x, y, w, h);
-	state_->globalAlpha_ = previousAlpha;
-}
-
-void CanvasRenderingContext2D::clearRect(double x, double y, double w, double h) { clearRect(rounded(x), rounded(y), rounded(w), rounded(h)); }
-
-void CanvasRenderingContext2D::fillDirectSpan(int x, int y, int count, gea::framework::graphics::pixel::native_t color)
-{
-	if (recordingPresentBatch()) appendPresentFillRect(x, y, count, 1, color);
-	else gea::platform::display::Display::fillRect(x, y, count, 1, color);
-}
-
-void CanvasRenderingContext2D::fillRect(int x, int y, int w, int h)
-{
-	if (w <= 0 || h <= 0) return;
-	gTotalFillRect++;
-	if (gDirectClipDepth > 0) {
-		const DirectClip &clip = gDirectClips[gDirectClipDepth - 1];
-		const gea::framework::graphics::pixel::native_t color = state_->fillStyle_;
-		if (!clip.mask) {
-			const int x0 = std::max(x, clip.x0), y0 = std::max(y, clip.y0);
-			const int x1 = std::min(x + w - 1, clip.x1), y1 = std::min(y + h - 1, clip.y1);
-			if (x0 > x1 || y0 > y1) return;
-			if (recordingPresentBatch()) appendPresentFillRect(x0, y0, x1 - x0 + 1, y1 - y0 + 1, color);
-			else gea::platform::display::Display::fillRect(x0, y0, x1 - x0 + 1, y1 - y0 + 1, color);
-			return;
-		}
-		auto span = [&](int sx, int sy, int count) { fillDirectSpan(sx, sy, count, color); };
-		auto rows = clippedRows(span);
-		for (int row = y; row < y + h; ++row) rows(row, x, x + w - 1);
-		return;
-	}
-	if (recordingPresentBatch()) {
-		appendPresentFillRect(x, y, w, h, state_->fillStyle_);
-		return;
-	}
-	gea::platform::display::Display::fillRect(x, y, w, h, state_->fillStyle_);
-}
-
-void CanvasRenderingContext2D::fillRect(double x, double y, double w, double h) { fillRect(rounded(x), rounded(y), rounded(w), rounded(h)); }
-
-void CanvasRenderingContext2D::strokeRect(int x, int y, int w, int h)
-{
-	if (gDirectClipDepth > 0) {
-		if (w <= 0 || h <= 0) return;
-		const gea::framework::graphics::pixel::native_t color = state_->strokeStyle_;
-		auto span = [&](int sx, int sy, int count) { fillDirectSpan(sx, sy, count, color); };
-		auto rows = clippedRows(span);
-		for (int row = y; row < y + h; ++row) {
-			if (row == y || row == y + h - 1) {
-				rows(row, x, x + w - 1);
-			} else {
-				rows(row, x, x);
-				if (w > 1) rows(row, x + w - 1, x + w - 1);
-			}
-		}
-		return;
-	}
-	if (recordingPresentBatch()) {
-		appendPresentStrokeRect(x, y, w, h, state_->strokeStyle_);
-		return;
-	}
-	gea::platform::display::Display::strokeRect(x, y, w, h, state_->strokeStyle_);
-}
-
-void CanvasRenderingContext2D::strokeRect(double x, double y, double w, double h) { strokeRect(rounded(x), rounded(y), rounded(w), rounded(h)); }
-
-void CanvasRenderingContext2D::fillCircle(int x, int y, int radius) { fillCircleRgb565(x, y, radius, state_->fillStyle_); }
-void CanvasRenderingContext2D::fillCircle(double x, double y, double radius) { fillCircle(rounded(x), rounded(y), rounded(radius)); }
-
-void CanvasRenderingContext2D::strokeCircle(int x, int y, int radius)
-{
-	if (gDirectClipDepth > 0) {
-		const gea::framework::graphics::pixel::native_t color = state_->strokeStyle_;
-		auto span = [&](int sx, int sy, int count) { fillDirectSpan(sx, sy, count, color); };
-		ringRows(x, y, radius, clippedRows(span));
-		return;
-	}
-	if (recordingPresentBatch()) {
-		appendPresentStrokeCircle(x, y, radius, state_->strokeStyle_);
-		return;
-	}
-	gea::platform::display::Display::strokeCircle(x, y, radius, state_->strokeStyle_);
-}
-
-void CanvasRenderingContext2D::strokeCircle(double x, double y, double radius) { strokeCircle(rounded(x), rounded(y), rounded(radius)); }
-
-void CanvasRenderingContext2D::fillCircleRgb565(int x, int y, int radius, gea::framework::graphics::pixel::native_t color)
-{
-	if (gDirectClipDepth > 0) {
-		const gea::framework::graphics::pixel::native_t native = canvasRgb565(color);
-		auto span = [&](int sx, int sy, int count) { fillDirectSpan(sx, sy, count, native); };
-		circleRows(x, y, radius, clippedRows(span));
-		return;
-	}
-	if (recordingPresentBatch()) {
-		appendPresentFillCircle(x, y, radius, canvasRgb565(color));
-		return;
-	}
-	gea::platform::display::Display::fillCircle(x, y, radius, canvasRgb565(color));
-}
-
-void CanvasRenderingContext2D::fillCircleRgb565(double x, double y, double radius, gea::framework::graphics::pixel::native_t color)
-{
-	fillCircleRgb565(rounded(x), rounded(y), rounded(radius), color);
-}
-
-void CanvasRenderingContext2D::fillTriangleRgb565(int x0, int y0, int x1, int y1, int x2, int y2, gea::framework::graphics::pixel::native_t color)
-{
-	if (gDirectClipDepth > 0) {
-		const gea::framework::graphics::pixel::native_t native = canvasRgb565(color);
-		auto span = [&](int sx, int sy, int count) { fillDirectSpan(sx, sy, count, native); };
-		triangleRows(x0, y0, x1, y1, x2, y2, clippedRows(span));
-		return;
-	}
-	if (recordingPresentBatch()) {
-		appendPresentFillTriangle(x0, y0, x1, y1, x2, y2, canvasRgb565(color));
-		return;
-	}
-	gea::platform::display::Display::fillTriangle(x0, y0, x1, y1, x2, y2, canvasRgb565(color));
-}
-
-void CanvasRenderingContext2D::fillTriangleRgb565(double x0, double y0, double x1, double y1, double x2, double y2, gea::framework::graphics::pixel::native_t color)
-{
-	fillTriangleRgb565(rounded(x0), rounded(y0), rounded(x1), rounded(y1), rounded(x2), rounded(y2), color);
-}
-
-void CanvasRenderingContext2D::fillTrianglesRgb565Sorted(const CanvasNumericArrayView &x0s,
-                                                         const CanvasNumericArrayView &y0s,
-                                                         const CanvasNumericArrayView &x1s,
-                                                         const CanvasNumericArrayView &y1s,
-                                                         const CanvasNumericArrayView &x2s,
-                                                         const CanvasNumericArrayView &y2s,
-                                                         const CanvasNumericArrayView &colors,
-                                                         const CanvasNumericArrayView &order,
-                                                         int count)
-{
-	if (!recordingPresentBatch()) return;
-	if (gDirectClipDepth > 0) {
-		const std::size_t sourceSize = std::min({x0s.size(), y0s.size(), x1s.size(), y1s.size(), x2s.size(), y2s.size(), colors.size()});
-		std::size_t limit = std::min(sourceSize, order.size());
-		if (count >= 0) limit = std::min(limit, static_cast<std::size_t>(count));
-		for (std::size_t i = 0; i < limit; i++) {
-			const std::int64_t rawIndex = order.truncated(i);
-			const std::size_t o = rawIndex >= 0 && static_cast<std::size_t>(rawIndex) < sourceSize
-				? static_cast<std::size_t>(rawIndex)
-				: 0;
-			const auto color = gea::framework::graphics::pixel::nativeFromRrggbbaa(colors.truncated(o));
-			auto span = [&](int sx, int sy, int n) { appendPresentFillRect(sx, sy, n, 1, color); };
-			triangleRows(static_cast<int>(x0s[o]), static_cast<int>(y0s[o]), static_cast<int>(x1s[o]),
-			             static_cast<int>(y1s[o]), static_cast<int>(x2s[o]), static_cast<int>(y2s[o]), clippedRows(span));
-		}
-		return;
-	}
-	appendPresentTriangles(x0s, y0s, x1s, y1s, x2s, y2s, colors, order, count);
-}
-
-// The circle batches under a clip: each circle's kept runs, in order.
-template <typename Color>
-static void directClippedCircles(const std::uint16_t *xs, const std::uint16_t *ys, int radius, std::size_t count,
-                                 Color &&colorAt, CanvasRenderingContext2D &context,
-                                 void (CanvasRenderingContext2D::*fill)(int, int, int, gea::framework::graphics::pixel::native_t))
-{
-	for (std::size_t i = 0; i < count; ++i) {
-		const auto color = colorAt(i);
-		auto span = [&](int sx, int sy, int n) { (context.*fill)(sx, sy, n, color); };
-		circleRows(xs[i], ys[i], radius, clippedRows(span));
-	}
-}
-
-void CanvasRenderingContext2D::fillCirclesRgb565(const std::uint16_t *xs, const std::uint16_t *ys, int radius, const gea::framework::graphics::pixel::native_t *colors, int count)
-{
-	if (!recordingPresentBatch()) return;
-	if (gDirectClipDepth > 0) {
-		if (xs && ys && colors && count > 0)
-			directClippedCircles(xs, ys, radius, static_cast<std::size_t>(count), [&](std::size_t i) { return colors[i]; }, *this,
-			                     &CanvasRenderingContext2D::fillDirectSpan);
-		return;
-	}
-	appendPresentCircles(xs, ys, radius, colors, count);
-}
-void CanvasRenderingContext2D::fillCirclesRgb565(const std::uint16_t *xs, const std::uint16_t *ys, int radius, const gea::framework::graphics::pixel::NativeColor *colors, int count)
-{
-	if (!recordingPresentBatch()) return;
-	if (gDirectClipDepth > 0) {
-		if (xs && ys && colors && count > 0)
-			directClippedCircles(xs, ys, radius, static_cast<std::size_t>(count), [&](std::size_t i) { return colors[i].value; }, *this,
-			                     &CanvasRenderingContext2D::fillDirectSpan);
-		return;
-	}
-	appendPresentCircles(xs, ys, radius, colors, count);
-}
-void CanvasRenderingContext2D::fillCirclesRgb565(const std::vector<std::int32_t> &, const std::vector<std::int32_t> &, int, const std::vector<gea::framework::graphics::pixel::native_t> &) {}
-void CanvasRenderingContext2D::fillCirclesRgb565(const std::vector<std::uint16_t> &xs, const std::vector<std::uint16_t> &ys, int radius, const std::vector<gea::framework::graphics::pixel::native_t> &colors, int count)
-{
-	if (!recordingPresentBatch()) return;
-	if (gDirectClipDepth > 0) {
-		std::size_t limit = std::min({xs.size(), ys.size(), colors.size()});
-		if (count >= 0) limit = std::min(limit, static_cast<std::size_t>(count));
-		directClippedCircles(xs.data(), ys.data(), radius, limit, [&](std::size_t i) { return colors[i]; }, *this,
-		                     &CanvasRenderingContext2D::fillDirectSpan);
-		return;
-	}
-	appendPresentCircles(xs, ys, radius, colors, count);
-}
-void CanvasRenderingContext2D::fillCirclesRgb565(const std::vector<std::uint16_t> &xs, const std::vector<std::uint16_t> &ys, int radius, const std::vector<gea::framework::graphics::pixel::NativeColor> &colors, int count)
-{
-	if (!recordingPresentBatch()) return;
-	if (gDirectClipDepth > 0) {
-		std::size_t limit = std::min({xs.size(), ys.size(), colors.size()});
-		if (count >= 0) limit = std::min(limit, static_cast<std::size_t>(count));
-		directClippedCircles(xs.data(), ys.data(), radius, limit, [&](std::size_t i) { return colors[i].value; }, *this,
-		                     &CanvasRenderingContext2D::fillDirectSpan);
-		return;
-	}
-	appendPresentCircles(xs, ys, radius, colors, count);
-}
-void CanvasRenderingContext2D::fillCirclesRgb565(const std::vector<std::int32_t> &, const std::vector<std::int32_t> &, int, gea::framework::graphics::pixel::native_t) {}
-void CanvasRenderingContext2D::fillCirclesRgb565(const std::vector<std::uint16_t> &xs, const std::vector<std::uint16_t> &ys, int radius, gea::framework::graphics::pixel::native_t color)
-{
-	if (!recordingPresentBatch()) return;
-	if (gDirectClipDepth > 0) {
-		const auto native = canvasRgb565(color);
-		directClippedCircles(xs.data(), ys.data(), radius, std::min(xs.size(), ys.size()), [&](std::size_t) { return native; }, *this,
-		                     &CanvasRenderingContext2D::fillDirectSpan);
-		return;
-	}
-	appendPresentCirclesUniform(xs, ys, radius, color);
-}
-
-void CanvasRenderingContext2D::beginPath() { state_->pathX_.clear(); state_->pathY_.clear(); state_->pathStarts_.clear(); state_->hasArc_ = false; state_->pathClosed_ = false; }
-// Path points are stored in device space, as on element-tree canvases, so a
-// path built under a transform clips (and fills) where it was drawn.
-void CanvasRenderingContext2D::arc(double x, double y, double radius, double, double)
-{
-	if (state_->hasTransform_) {
-		const double *m = state_->transform_;
-		state_->arcX_ = m[0] * x + m[2] * y + m[4];
-		state_->arcY_ = m[1] * x + m[3] * y + m[5];
-		state_->arcRadius_ = radius * std::hypot(m[0], m[1]);
-	} else {
-		state_->arcX_ = x;
-		state_->arcY_ = y;
-		state_->arcRadius_ = radius;
-	}
-	state_->hasArc_ = true;
-}
-void CanvasRenderingContext2D::moveTo(double x, double y)
-{
-	const double *m = state_->transform_;
-	state_->pathStarts_.push_back(static_cast<int>(state_->pathX_.size()));
-	state_->pathX_.push_back(state_->hasTransform_ ? m[0] * x + m[2] * y + m[4] : x);
-	state_->pathY_.push_back(state_->hasTransform_ ? m[1] * x + m[3] * y + m[5] : y);
-}
-void CanvasRenderingContext2D::lineTo(double x, double y)
-{
-	const double *m = state_->transform_;
-	state_->pathX_.push_back(state_->hasTransform_ ? m[0] * x + m[2] * y + m[4] : x);
-	state_->pathY_.push_back(state_->hasTransform_ ? m[1] * x + m[3] * y + m[5] : y);
-}
-void CanvasRenderingContext2D::rect(double x, double y, double w, double h)
-{
-	moveTo(x, y);
-	lineTo(x + w, y);
-	lineTo(x + w, y + h);
-	lineTo(x, y + h);
-	lineTo(x, y);
-	state_->pathClosed_ = true;
-}
-void CanvasRenderingContext2D::closePath() { state_->pathClosed_ = true; }
-void CanvasRenderingContext2D::fill() { if (state_->hasArc_) fillCircle(state_->arcX_, state_->arcY_, state_->arcRadius_); }
-void CanvasRenderingContext2D::stroke() { if (state_->hasArc_) strokeCircle(state_->arcX_, state_->arcY_, state_->arcRadius_); }
-void CanvasRenderingContext2D::clip()
-{
-	double minX = 0.0, minY = 0.0, maxX = 0.0, maxY = 0.0;
-	if (!pathBounds(*state_, minX, minY, maxX, maxY) || !(minX <= maxX && minY <= maxY)) {
-		pushClip(0, 0, 0, 0);
-		return;
-	}
-	if (pathIsAxisRect(*state_)) {
-		const int x0 = rounded(minX), y0 = rounded(minY);
-		pushClip(x0, y0, std::max(0, rounded(maxX) - x0), std::max(0, rounded(maxY) - y0));
-		return;
-	}
-	int x0, y0, x1, y1;  // inclusive
-	if (state_->hasArc_) {
-		const int r = rounded(state_->arcRadius_);
-		x0 = rounded(state_->arcX_) - r;
-		y0 = rounded(state_->arcY_) - r;
-		x1 = x0 + 2 * r;
-		y1 = y0 + 2 * r;
-	} else {
-		x0 = static_cast<int>(std::floor(std::max(minX, -1e9)));
-		y0 = static_cast<int>(std::floor(std::max(minY, -1e9)));
-		x1 = static_cast<int>(std::ceil(std::min(maxX, 1e9))) - 1;
-		y1 = static_cast<int>(std::ceil(std::min(maxY, 1e9))) - 1;
-	}
-	x0 = std::max(x0, 0);
-	y0 = std::max(y0, 0);
-	x1 = std::min(x1, gea::platform::display::kWidth - 1);
-	y1 = std::min(y1, gea::platform::display::kHeight - 1);
-	const ClipMask *outer = nullptr;
-	if (gDirectClipDepth > 0) {
-		const DirectClip &parent = gDirectClips[gDirectClipDepth - 1];
-		x0 = std::max(x0, parent.x0);
-		y0 = std::max(y0, parent.y0);
-		x1 = std::min(x1, parent.x1);
-		y1 = std::min(y1, parent.y1);
-		outer = parent.mask;
-	}
-	ClipMask *mask = newClipMask(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
-	if (mask) {
-		rasterizeClipPath(*state_, *mask);
-		if (outer) intersectClipMask(*mask, *outer);
-	}
-	// An empty box, or out of memory: the box alone (an empty box keeps nothing).
-	pushDirectClip(x0, y0, x1, y1, mask);
-}
-void CanvasRenderingContext2D::save()
-{
-	CanvasSavedState saved;
-	saved.fillStyle_ = state_->fillStyle_;
-	saved.strokeStyle_ = state_->strokeStyle_;
-	saved.fillStyleSource_ = state_->fillStyleSource_;
-	saved.strokeStyleSource_ = state_->strokeStyleSource_;
-	saved.fillStyleCached_ = state_->fillStyleCached_;
-	saved.strokeStyleCached_ = state_->strokeStyleCached_;
-	saved.lineWidth_ = state_->lineWidth_;
-	saved.lineDash_ = state_->lineDash_;
-	saved.lineDashOffset_ = state_->lineDashOffset_;
-	saved.fontScale_ = state_->fontScale_;
-	saved.fontFamilyId_ = state_->fontFamilyId_;
-	saved.fontSizePx_ = state_->fontSizePx_;
-	saved.lastFontStr_ = state_->lastFontStr_;
-	saved.globalAlpha_ = state_->globalAlpha_;
-	saved.fillAlpha_ = state_->fillAlpha_;
-	saved.strokeAlpha_ = state_->strokeAlpha_;
-	for (int i = 0; i < 6; ++i) saved.transform_[i] = state_->transform_[i];
-	saved.hasTransform_ = state_->hasTransform_;
-	saved.clipDepth_ = gDirectClipDepth;
-	state_->stateStack_.push_back(std::move(saved));
-}
-void CanvasRenderingContext2D::restore()
-{
-	if (state_->stateStack_.empty()) return;
-	CanvasSavedState saved = std::move(state_->stateStack_.back());
-	state_->stateStack_.pop_back();
-	state_->fillStyle_ = saved.fillStyle_;
-	state_->strokeStyle_ = saved.strokeStyle_;
-	state_->fillStyleSource_ = std::move(saved.fillStyleSource_);
-	state_->strokeStyleSource_ = std::move(saved.strokeStyleSource_);
-	state_->fillStyleCached_ = saved.fillStyleCached_;
-	state_->strokeStyleCached_ = saved.strokeStyleCached_;
-	state_->lineWidth_ = saved.lineWidth_;
-	state_->lineDash_ = std::move(saved.lineDash_);
-	state_->lineDashOffset_ = saved.lineDashOffset_;
-	state_->fontScale_ = saved.fontScale_;
-	state_->fontFamilyId_ = saved.fontFamilyId_;
-	state_->fontSizePx_ = saved.fontSizePx_;
-	state_->lastFontStr_ = std::move(saved.lastFontStr_);
-	state_->globalAlpha_ = saved.globalAlpha_;
-	state_->fillAlpha_ = saved.fillAlpha_;
-	state_->strokeAlpha_ = saved.strokeAlpha_;
-	for (int i = 0; i < 6; ++i) state_->transform_[i] = saved.transform_[i];
-	state_->hasTransform_ = saved.hasTransform_;
-	while (gDirectClipDepth > saved.clipDepth_) popClip();
-}
-void CanvasRenderingContext2D::setTransform(double a, double b, double c, double d, double e, double f)
-{
-	state_->transform_[0] = a; state_->transform_[1] = b; state_->transform_[2] = c;
-	state_->transform_[3] = d; state_->transform_[4] = e; state_->transform_[5] = f;
-	state_->hasTransform_ = !(a == 1.0 && b == 0.0 && c == 0.0 && d == 1.0 && e == 0.0 && f == 0.0);
-}
-void CanvasRenderingContext2D::resetTransform() { setTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0); }
-void CanvasRenderingContext2D::transform(double a, double b, double c, double d, double e, double f)
-{
-	const double *m = state_->transform_;
-	setTransform(m[0] * a + m[2] * b, m[1] * a + m[3] * b,
-	             m[0] * c + m[2] * d, m[1] * c + m[3] * d,
-	             m[0] * e + m[2] * f + m[4], m[1] * e + m[3] * f + m[5]);
-}
-void CanvasRenderingContext2D::scale(double sx, double sy) { transform(sx, 0.0, 0.0, sy, 0.0, 0.0); }
-void CanvasRenderingContext2D::translate(double tx, double ty) { transform(1.0, 0.0, 0.0, 1.0, tx, ty); }
-void CanvasRenderingContext2D::rotate(double radians)
-{
-	const double c = std::cos(radians), s = std::sin(radians);
-	transform(c, s, -s, c, 0.0, 0.0);
-}
-void CanvasRenderingContext2D::setLineDash(const std::vector<double> &segments)
-{
-	for (double v : segments)
-		if (!std::isfinite(v) || v < 0.0) return;
-	state_->lineDash_ = segments;
-	if (state_->lineDash_.size() % 2 == 1) {
-		const std::size_t n = state_->lineDash_.size();
-		state_->lineDash_.reserve(n * 2);
-		for (std::size_t i = 0; i < n; ++i) state_->lineDash_.push_back(state_->lineDash_[i]);
-	}
-	double total = 0.0;
-	for (double v : state_->lineDash_) total += v;
-	if (total <= 0.0) state_->lineDash_.clear();
-}
-void CanvasRenderingContext2D::setLineDashOffset(double offset)
-{
-	if (std::isfinite(offset)) state_->lineDashOffset_ = offset;
-}
-// Canvas-to-canvas draws: a direct-context app has no element tree, so there
-// is no other canvas to draw from.
-void CanvasRenderingContext2D::drawImage(NodeHandle, int, int) {}
-void CanvasRenderingContext2D::drawImage(NodeHandle, double, double) {}
-void CanvasRenderingContext2D::drawImage(NodeHandle, int, int, int, int) {}
-void CanvasRenderingContext2D::drawImage(NodeHandle, double, double, double, double) {}
-void CanvasRenderingContext2D::drawImage(NodeHandle, double, double, double, double, double, double, double, double) {}
-void CanvasRenderingContext2D::fillText(const std::string &, int, int) {}
-void CanvasRenderingContext2D::fillText(const std::string &text, double x, double y) { fillText(text, rounded(x), rounded(y)); }
-// Images on the direct path record a present command like every other
-// primitive here. These used to be stubs, so ctx.drawImage() silently drew
-// NOTHING on a direct-canvas board -- the call was counted and then dropped,
-// which reads as a black screen rather than as an error. The display layer has
-// always had DrawImage/DrawImageScaled commands; only this side was missing.
-void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy)
-{
-	gTotalDrawImage++;
-	auto &images = gea::framework::graphics::ImageStore::instance();
-	const int srcW = images.width(imageId);
-	const int srcH = images.height(imageId);
-	const gea::framework::graphics::pixel::native_t *pixels = images.currentPixels(imageId);
-	if (!pixels || srcW <= 0 || srcH <= 0) { gTotalDrawImageNullPixels++; return; }
-	if (!recordingPresentBatch()) return;
-	const std::int64_t started = nowUs();
-	gCanvasPerfStats.drawImageCalls++;
-	if (gDirectClipDepth > 0) {
-		// Each kept run of a row is that row's pixels from the run's column on.
-		const std::uint8_t *alpha = images.currentAlpha(imageId);
-		for (int sy = 0; sy < srcH; ++sy) {
-			const std::size_t row = static_cast<std::size_t>(sy) * static_cast<std::size_t>(srcW);
-			directClipRow(dy + sy, dx, dx + srcW - 1, [&](int x, int count) {
-				const std::size_t at = row + static_cast<std::size_t>(x - dx);
-				appendPresentDrawImage(pixels + at, alpha ? alpha + at : nullptr, count, 1, x, dy + sy);
-			});
-		}
-		gCanvasPerfStats.drawImageUs += nowUs() - started;
-		return;
-	}
-	appendPresentDrawImage(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, imageId);
-	gCanvasPerfStats.drawImageUs += nowUs() - started;
-}
-void CanvasRenderingContext2D::drawImage(int imageId, double x, double y) { drawImage(imageId, rounded(x), rounded(y)); }
-void CanvasRenderingContext2D::drawPixelRows(const gea::framework::graphics::pixel::native_t *pixels, int stride, int width, int height, int dx, int dy)
-{
-	if (!pixels || width <= 0 || height <= 0 || stride < width) return;
-	if (!recordingPresentBatch()) return;
-	const std::uint8_t previousAlpha = state_->globalAlpha_;
-	state_->globalAlpha_ = 255;
-	for (int row = 0; row < height; ++row) {
-		const auto *line = pixels + static_cast<std::size_t>(row) * static_cast<std::size_t>(stride);
-		directClipRow(dy + row, dx, dx + width - 1,
-		              [&](int x, int count) { appendPresentDrawImage(line + (x - dx), nullptr, count, 1, x, dy + row); });
-	}
-	state_->globalAlpha_ = previousAlpha;
-}
-void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy)
-{
-	// putImageData replaces the destination pixels: globalAlpha does not apply.
-	const std::uint8_t previousAlpha = state_->globalAlpha_;
-	state_->globalAlpha_ = 255;
-	drawImage(imageId, dx, dy);
-	state_->globalAlpha_ = previousAlpha;
-}
-void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy, int dw, int dh, bool bilinearBlocks)
-{
-	// drawImageData: putImage scaled. The image is opaque; a globalAlpha below 1
-	// shows it at that alpha over a backdrop of the fillStyle colour, mixed in
-	// before the scale (a fade: full draws and draws under a clip match).
-	const std::uint8_t previousAlpha = state_->globalAlpha_;
-	state_->imageTint_ = static_cast<std::uint8_t>(255 - previousAlpha);
-	state_->imageTintColor_ = state_->fillStyle_;
-	state_->pixelDouble_ = previousAlpha == 255;
-	state_->bilinearBlocks_ = bilinearBlocks && previousAlpha == 255;
-	state_->globalAlpha_ = 255;
-	drawImage(imageId, dx, dy, dw, dh);
-	state_->globalAlpha_ = previousAlpha;
-	state_->imageTint_ = 0;
-	state_->pixelDouble_ = false;
-	state_->bilinearBlocks_ = false;
-}
-void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy, int dw, int dh)
-{
-	gTotalDrawImage++;
-	auto &images = gea::framework::graphics::ImageStore::instance();
-	const int srcW = images.width(imageId);
-	const int srcH = images.height(imageId);
-	const gea::framework::graphics::pixel::native_t *pixels = images.currentPixels(imageId);
-	if (!pixels || srcW <= 0 || srcH <= 0) { gTotalDrawImageNullPixels++; return; }
-	if (!recordingPresentBatch()) return;
-	if (gDirectClipDepth > 0 && !(dw == srcW && dh == srcH)) {
-		if (dw > 0 && dh > 0) drawImageClipped(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, dw, dh, 0);
-		return;
-	}
-	if (gDirectClipDepth > 0) {
-		drawImage(imageId, dx, dy);
-		return;
-	}
-	const std::int64_t started = nowUs();
-	gCanvasPerfStats.drawImageCalls++;
-	// A 1:1 destination takes the unscaled command, whose executor is a row
-	// memcpy (or a per-pixel alpha blend) instead of the resampler.
-	if (dw == srcW && dh == srcH) appendPresentDrawImage(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, imageId);
-	else appendPresentDrawImageScaled(imageId, pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, dw, dh);
-	gCanvasPerfStats.drawImageUs += nowUs() - started;
-}
-void CanvasRenderingContext2D::drawImage(int imageId, double x, double y, double w, double h) { drawImage(imageId, rounded(x), rounded(y), rounded(w), rounded(h)); }
-// Measuring reads font metrics only. Asking for a drawing surface here would
-// replay the batch recorded so far and drop it off the display present path.
-double CanvasRenderingContext2D::measureTextInkCenter(const std::string &text)
-{
-	return static_cast<double>(
-		gea::framework::graphics::Canvas::measureTextInkCenterFontFamily(text.c_str(), state_->fontFamilyId_, state_->fontSizePx_));
-}
-
-CanvasTextMetrics CanvasRenderingContext2D::measureText(const std::string &text)
-{
-	CanvasTextMetrics m{};
-	if (state_->fontFamilyId_ >= 0) {
-		m.width = static_cast<double>(
-			gea::framework::graphics::Canvas::measureTextFontFamily(text.c_str(), state_->fontFamilyId_, state_->fontSizePx_));
-	} else {
-		std::size_t glyphs = 0;
-		for (unsigned char ch : text)
-			if ((ch & 0xC0u) != 0x80u) ++glyphs;
-		const int glyphW = std::max(1, static_cast<int>(8.0f * state_->fontScale_ + 0.5f));
-		m.width = static_cast<double>(glyphs * static_cast<std::size_t>(glyphW));
-	}
-	return m;
-}
-
-void CanvasRenderingContext2D::drawImageCircle(int imageId, int dx, int dy, int dw, int dh)
-{
-	gTotalDrawImage++;
-	auto &images = gea::framework::graphics::ImageStore::instance();
-	const int srcW = images.width(imageId);
-	const int srcH = images.height(imageId);
-	const gea::framework::graphics::pixel::native_t *pixels = images.currentPixels(imageId);
-	if (!pixels || srcW <= 0 || srcH <= 0 || dw <= 0 || dh <= 0) { gTotalDrawImageNullPixels++; return; }
-	if (!recordingPresentBatch()) return;
-	gCanvasPerfStats.drawImageCalls++;
-	const int radius = (dw < dh ? dw : dh) / 2;
-	if (gDirectClipDepth > 0) {
-		drawImageClipped(pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, dw, dh, radius);
-		return;
-	}
-	appendPresentDrawImageScaled(imageId, pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, dw, dh, radius);
-}
-
-// A scaled image under a clip: nearest-neighbour samples (Canvas::drawImage's
-// centre mapping), each kept run of one colour and alpha as one fill. The tint
-// of drawImageData is mixed in; `radius` rounds the corners (drawImageCircle).
-void CanvasRenderingContext2D::drawImageClipped(const gea::framework::graphics::pixel::native_t *pixels, const std::uint8_t *alphaPixels,
-                                                int srcWidth, int srcHeight, int dx, int dy, int dw, int dh, int radius)
-{
-	using Pixel = gea::framework::graphics::pixel::native_t;
-	const std::uint8_t previousAlpha = state_->globalAlpha_;
-	for (int y = dy; y < dy + dh; ++y) {
-		int sy = (((y - dy) * 2 + 1) * srcHeight) / (dh * 2);
-		if (sy > srcHeight - 1) sy = srcHeight - 1;
-		const std::size_t row = static_cast<std::size_t>(sy) * static_cast<std::size_t>(srcWidth);
-		directClipRow(y, dx, dx + dw - 1, [&](int x0, int count) {
-			int runX = -1;
-			Pixel runColor = 0;
-			std::uint8_t runAlpha = 0;
-			auto flushRun = [&](int end) {
-				if (runX < 0) return;
-				state_->globalAlpha_ = runAlpha;
-				appendPresentFillRect(runX, y, end - runX, 1, runColor);
-				runX = -1;
-			};
-			for (int x = x0; x < x0 + count; ++x) {
-				Pixel color = 0;
-				std::uint8_t a = 0;
-				if (insideRoundedBox(x, y, dx, dy, dw, dh, radius)) {
-					int sx = (((x - dx) * 2 + 1) * srcWidth) / (dw * 2);
-					if (sx > srcWidth - 1) sx = srcWidth - 1;
-					color = pixels[row + static_cast<std::size_t>(sx)];
-					if (state_->imageTint_) color = gea::framework::graphics::pixel::blendNative(state_->imageTintColor_, color, state_->imageTint_);
-					a = alphaPixels ? alphaPixels[row + static_cast<std::size_t>(sx)] : 255;
-					a = static_cast<std::uint8_t>((a * previousAlpha + 127) / 255);
-				}
-				if (runX >= 0 && (a != runAlpha || color != runColor)) flushRun(x);
-				if (a && runX < 0) {
-					runX = x;
-					runColor = color;
-					runAlpha = a;
-				}
-			}
-			flushRun(x0 + count);
-		});
-	}
-	state_->globalAlpha_ = previousAlpha;
-}
-void CanvasRenderingContext2D::drawImageCircle(int imageId, double x, double y, double w, double h) { drawImageCircle(imageId, rounded(x), rounded(y), rounded(w), rounded(h)); }
-void CanvasRenderingContext2D::drawImageRotated90CW(int, int, int, int, int) {}
-void CanvasRenderingContext2D::drawImageRotated90CW(int imageId, double x, double y, double w, double h) { drawImageRotated90CW(imageId, rounded(x), rounded(y), rounded(w), rounded(h)); }
-void CanvasRenderingContext2D::drawImageTiledX(int, int, int, int) {}
-void CanvasRenderingContext2D::drawImageTiledX(int imageId, double x, double y, double w) { drawImageTiledX(imageId, rounded(x), rounded(y), rounded(w)); }
-void CanvasRenderingContext2D::pushClip(int x, int y, int w, int h)
-{
-	int x0 = x, y0 = y, x1 = x + w - 1, y1 = y + h - 1;
-	ClipMask *mask = nullptr;
-	if (gDirectClipDepth > 0) {
-		const DirectClip &parent = gDirectClips[gDirectClipDepth - 1];
-		x0 = std::max(x0, parent.x0);
-		y0 = std::max(y0, parent.y0);
-		x1 = std::min(x1, parent.x1);
-		y1 = std::min(y1, parent.y1);
-		// Inside a mask clip, a rectangle keeps the mask's pixels in it.
-		if (parent.mask && x0 <= x1 && y0 <= y1) {
-			mask = newClipMask(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
-			if (mask)
-				for (int row = y0; row <= y1; ++row)
-					for (int col = x0; col <= x1; ++col)
-						if (parent.mask->test(col, row)) mask->setSpan(row, col, col);
-		}
-	}
-	pushDirectClip(x0, y0, x1, y1, mask);
-}
-
-void CanvasRenderingContext2D::popClip()
-{
-	if (gDirectClipDepth <= 0) return;
-	freeClipMask(gDirectClips[--gDirectClipDepth].mask);
-	gDirectClips[gDirectClipDepth].mask = nullptr;
-}
-bool CanvasRenderingContext2D::takeClipDamage(int, int[][4], int *count) { *count = 0; return false; }
-void CanvasRenderingContext2D::storeBackground(int, int, int, int) {}
-void CanvasRenderingContext2D::restoreBackground(int, int, int, int) {}
-void CanvasRenderingContext2D::releaseBackground(int) {}
-void CanvasRenderingContext2D::flush() { gea::platform::display::Display::flush(); }
-
-void CanvasRenderingContext2D::beginBatch()
-{
-	gTotalBeginBatch++;
-	gCanvasPerfStats.batchBeginCalls++;
-	state_->batchDepth_++;
-	if (state_->batchDepth_ != 1) return;
-	state_->batchDirty_ = false;
-	resetPresentCommands();
-	state_->presentRecording_ = true;
-}
-
-void CanvasRenderingContext2D::endBatch()
-{
-	gTotalEndBatch++;
-	gCanvasPerfStats.batchEndCalls++;
-	if (state_->batchDepth_ <= 0) return;
-	state_->batchDepth_--;
-	if (state_->batchDepth_ > 0) return;
-	if (state_->batchDirty_) {
-		gCanvasPerfStats.batchFlushCalls++;
-		(void)presentBatch();
-	}
-	resetPresentCommands();
-	state_->presentRecording_ = false;
-	state_->batchDirty_ = false;
-}
-
-void CanvasRenderer::record(const Node &) {}
-
 #else
-
-CanvasElement CanvasElement::create()
-{
 	const int id = Tree::instance().createCanvas();
 	// A recycled node id must not inherit the previous canvas's styles or batch.
 	CanvasRenderingContext2D::releaseState(id);
 	return CanvasElement(id);
+#endif
 }
 
 CanvasRenderingContext2D CanvasElement::getContext2D() const
@@ -2264,8 +1090,12 @@ gea::framework::graphics::Canvas *CanvasRenderingContext2D::canvas()
 	gea::framework::graphics::Canvas *result = nullptr;
 	if (state_->batchCanvas_) {
 		result = state_->batchCanvas_;
-	} else if (nodeId_ >= 0) {
-		result = Tree::instance().ensureCanvas(nodeId_);
+	} else {
+#if GEA_CANVAS_SCREEN_ONLY
+		result = gea::platform::display::Display::canvas();
+#else
+		if (nodeId_ >= 0) result = Tree::instance().ensureCanvas(nodeId_);
+#endif
 	}
 	gCanvasPerfStats.canvasLookupUs += nowUs() - started;
 	return result;
@@ -2291,7 +1121,7 @@ gea::framework::graphics::Canvas *CanvasRenderingContext2D::drawingCanvas()
 
 bool CanvasRenderingContext2D::recordingPresentBatch() const
 {
-	return state_->presentRecording_ && state_->batchDepth_ > 0 && nodeId_ >= 0;
+	return state_->presentRecording_ && state_->batchDepth_ > 0 && (GEA_CANVAS_SCREEN_ONLY || nodeId_ >= 0);
 }
 
 void CanvasRenderingContext2D::appendPresentClear(gea::framework::graphics::pixel::native_t color)
@@ -2897,7 +1727,9 @@ void CanvasRenderingContext2D::markDirty()
 		gCanvasPerfStats.markDirtyUs += nowUs() - started;
 		return;
 	}
+#if !GEA_CANVAS_SCREEN_ONLY
 	if (nodeId_ >= 0) Tree::instance().markCanvasDirty(nodeId_);
+#endif
 	gCanvasPerfStats.markDirtyUs += nowUs() - started;
 }
 
@@ -2926,6 +1758,7 @@ void CanvasRenderingContext2D::markDrawDirty()
 
 void CanvasRenderingContext2D::setFillStyle(const std::string &value)
 {
+	state_->paint.fill = {};
 	if (state_->fillStyleCached_ && value == state_->fillStyleSource_) return;
 	const auto parsed = parseCanvasColorRgba(value);
 	state_->fillStyle_ = parsed.color;
@@ -2936,6 +1769,7 @@ void CanvasRenderingContext2D::setFillStyle(const std::string &value)
 
 void CanvasRenderingContext2D::setFillStyleRgb565(gea::framework::graphics::pixel::native_t color)
 {
+	state_->paint.fill = {};
 	state_->fillStyle_ = canvasRgb565(color);
 	state_->fillAlpha_ = 255;
 	state_->fillStyleCached_ = false;
@@ -2943,6 +1777,7 @@ void CanvasRenderingContext2D::setFillStyleRgb565(gea::framework::graphics::pixe
 
 void CanvasRenderingContext2D::setStrokeStyle(const std::string &value)
 {
+	state_->paint.stroke = {};
 	if (state_->strokeStyleCached_ && value == state_->strokeStyleSource_) return;
 	const auto parsed = parseCanvasColorRgba(value);
 	state_->strokeStyle_ = parsed.color;
@@ -2953,6 +1788,7 @@ void CanvasRenderingContext2D::setStrokeStyle(const std::string &value)
 
 void CanvasRenderingContext2D::setStrokeStyleRgb565(gea::framework::graphics::pixel::native_t color)
 {
+	state_->paint.stroke = {};
 	state_->strokeStyle_ = canvasRgb565(color);
 	state_->strokeAlpha_ = 255;
 	state_->strokeStyleCached_ = false;
@@ -2960,7 +1796,10 @@ void CanvasRenderingContext2D::setStrokeStyleRgb565(gea::framework::graphics::pi
 
 void CanvasRenderingContext2D::setGlobalAlpha(double alpha)
 {
-	state_->globalAlpha_ = alphaFromUnit(alpha);
+	if (alpha >= 0 && alpha <= 1) {
+		state_->paint.globalAlpha = alpha;
+		state_->globalAlpha_ = alphaFromUnit(alpha);
+	}
 }
 
 void CanvasRenderingContext2D::setLineWidth(double width)
@@ -3042,6 +1881,12 @@ void CanvasRenderingContext2D::clearRect(double x, double y, double w, double h)
 
 void CanvasRenderingContext2D::fillRect(int x, int y, int w, int h)
 {
+	if (state_->paint.effects()) {
+		Path2D p;
+		p.rect(x,y,w,h);
+		fill(p);
+		return;
+	}
 	gTotalFillRect++;
 	if (recordingPresentBatch()) {
 		const std::int64_t started = nowUs();
@@ -3071,6 +1916,12 @@ void CanvasRenderingContext2D::fillRect(int x, int y, int w, int h)
 
 void CanvasRenderingContext2D::fillRect(double x, double y, double w, double h)
 {
+	if (state_->paint.effects()) {
+		Path2D p;
+		p.rect(x,y,w,h);
+		fill(p);
+		return;
+	}
 	if (state_->hasTransform_ && (state_->transform_[1] != 0.0 || state_->transform_[2] != 0.0)) {
 		gTotalFillRect++;
 		fillTransformedRect(x, y, w, h, state_->fillStyle_);
@@ -3091,6 +1942,7 @@ void CanvasRenderingContext2D::fillRect(double x, double y, double w, double h)
 
 void CanvasRenderingContext2D::strokeRect(int x, int y, int w, int h)
 {
+	if (state_->paint.effects(true)) { strokeRect(double(x),double(y),double(w),double(h)); return; }
 	if (recordingPresentBatch()) {
 		appendPresentStrokeRect(x, y, w, h, state_->strokeStyle_);
 		return;
@@ -3105,23 +1957,9 @@ void CanvasRenderingContext2D::strokeRect(int x, int y, int w, int h)
 
 void CanvasRenderingContext2D::strokeRect(double x, double y, double w, double h)
 {
-	if (state_->hasTransform_ || !state_->lineDash_.empty() || state_->lineWidth_ > 1.5) {
-		const auto savedX = state_->pathX_;
-		const auto savedY = state_->pathY_;
-		const auto savedStarts = state_->pathStarts_;
-		const bool savedArc = state_->hasArc_;
-		const bool savedClosed = state_->pathClosed_;
-		beginPath();
-		rect(x, y, w, h);
-		stroke();
-		state_->pathX_ = savedX;
-		state_->pathY_ = savedY;
-		state_->pathStarts_ = savedStarts;
-		state_->hasArc_ = savedArc;
-		state_->pathClosed_ = savedClosed;
-		return;
-	}
-	strokeRect(rounded(x), rounded(y), rounded(w), rounded(h));
+	Path2D p;
+	p.rect(x,y,w,h);
+	stroke(p);
 }
 
 void CanvasRenderingContext2D::fillCircle(int x, int y, int radius)
@@ -3386,86 +2224,18 @@ void CanvasRenderingContext2D::fillCirclesRgb565(const std::vector<std::uint16_t
 	markDrawDirty();
 }
 
-void CanvasRenderingContext2D::beginPath()
-{
-	state_->hasArc_ = false;
-	state_->pathX_.clear();
-	state_->pathY_.clear();
-	state_->pathStarts_.clear();
-	state_->pathClosed_ = false;
-}
+#include "canvas_render.inc"
 
-void CanvasRenderingContext2D::arc(double x, double y, double radius, double, double)
-{
-	if (state_->hasTransform_) {
-		const double *m = state_->transform_;
-		state_->arcX_ = m[0] * x + m[2] * y + m[4];
-		state_->arcY_ = m[1] * x + m[3] * y + m[5];
-		state_->arcRadius_ = radius * std::hypot(m[0], m[1]);
-	} else {
-		state_->arcX_ = x;
-		state_->arcY_ = y;
-		state_->arcRadius_ = radius;
-	}
-	state_->hasArc_ = true;
-}
-
-void CanvasRenderingContext2D::moveTo(double x, double y)
-{
-	// Standard canvas semantics: moveTo starts a NEW subpath (it does not clear
-	// the path — beginPath does). This lets one path hold many rings.
-	double px = x, py = y;
-	if (state_->hasTransform_) {
-		const double *m = state_->transform_;
-		px = m[0] * x + m[2] * y + m[4];
-		py = m[1] * x + m[3] * y + m[5];
-	}
-	state_->pathStarts_.push_back(static_cast<int>(state_->pathX_.size()));
-	state_->pathX_.push_back(px);
-	state_->pathY_.push_back(py);
-	state_->pathClosed_ = false;
-}
-
-void CanvasRenderingContext2D::lineTo(double x, double y)
-{
-	if (state_->pathX_.empty()) moveTo(x, y);
-	else {
-		double px = x, py = y;
-		if (state_->hasTransform_) {
-			const double *m = state_->transform_;
-			px = m[0] * x + m[2] * y + m[4];
-			py = m[1] * x + m[3] * y + m[5];
-		}
-		state_->pathX_.push_back(px);
-		state_->pathY_.push_back(py);
-	}
-}
-
-void CanvasRenderingContext2D::rect(double x, double y, double w, double h)
-{
-	moveTo(x, y);
-	lineTo(x + w, y);
-	lineTo(x + w, y + h);
-	lineTo(x, y + h);
-	lineTo(x, y);
-	state_->pathClosed_ = true;
-}
-
-void CanvasRenderingContext2D::closePath()
-{
-	state_->pathClosed_ = true;
-}
-
-void CanvasRenderingContext2D::clip()
+void CanvasRenderingContext2D::clip(const std::string &rule)
 {
 	if (gBackdropPrefix.active) endBackdropPrefix();
 	double minX = 0.0, minY = 0.0, maxX = 0.0, maxY = 0.0;
-	if (!pathBounds(*state_, minX, minY, maxX, maxY) || !(minX <= maxX && minY <= maxY)) {
+	if (!pathBounds(*state_->path.data, minX, minY, maxX, maxY) || !(minX <= maxX && minY <= maxY)) {
 		pushClip(0, 0, 0, 0);
 		return;
 	}
 	// An axis-aligned rectangle is the canvas's own rectangle clip.
-	if (pathIsAxisRect(*state_)) {
+	if (pathIsAxisRect(*state_->path.data)) {
 		const int x0 = rounded(minX), y0 = rounded(minY);
 		pushClip(x0, y0, std::max(0, rounded(maxX) - x0), std::max(0, rounded(maxY) - y0));
 		return;
@@ -3473,13 +2243,7 @@ void CanvasRenderingContext2D::clip()
 	// Any other shape: the rectangle clip of its box, plus a mask that puts back
 	// whatever a draw changes in the box outside the shape (markDrawDirty).
 	int x0, y0, x1, y1;  // x1, y1 exclusive
-	if (state_->hasArc_) {
-		const int r = rounded(state_->arcRadius_);
-		x0 = rounded(state_->arcX_) - r;
-		y0 = rounded(state_->arcY_) - r;
-		x1 = x0 + 2 * r + 1;
-		y1 = y0 + 2 * r + 1;
-	} else {
+	{
 		x0 = static_cast<int>(std::floor(std::max(minX, -1e9)));
 		y0 = static_cast<int>(std::floor(std::max(minY, -1e9)));
 		x1 = static_cast<int>(std::ceil(std::min(maxX, 1e9)));
@@ -3498,7 +2262,7 @@ void CanvasRenderingContext2D::clip()
 	if (cx0 > cx1 || cy0 > cy1) return;  // the rectangle clip already hides everything
 	ClipMask *mask = newClipMask(cx0, cy0, cx1 - cx0 + 1, cy1 - cy0 + 1);
 	if (!mask) return;  // out of memory: the box clip stays
-	rasterizeClipPath(*state_, *mask);
+	rasterizeClipPath(*state_->path.data, *mask, rule == "evenodd");
 	for (int i = depth - 1; i >= 0; --i) {
 		if (gAppClips[i] == surface && gAppClipMasks[i]) {
 			intersectClipMask(*mask, *gAppClipMasks[i]);
@@ -3516,6 +2280,7 @@ void CanvasRenderingContext2D::clip()
 void CanvasRenderingContext2D::save()
 {
 	CanvasSavedState saved;
+	saved.paint = state_->paint;
 	saved.fillStyle_ = state_->fillStyle_;
 	saved.strokeStyle_ = state_->strokeStyle_;
 	saved.fillStyleSource_ = state_->fillStyleSource_;
@@ -3543,6 +2308,7 @@ void CanvasRenderingContext2D::restore()
 	if (state_->stateStack_.empty()) return;
 	CanvasSavedState saved = std::move(state_->stateStack_.back());
 	state_->stateStack_.pop_back();
+	state_->paint = std::move(saved.paint);
 	state_->fillStyle_ = saved.fillStyle_;
 	state_->strokeStyle_ = saved.strokeStyle_;
 	state_->fillStyleSource_ = std::move(saved.fillStyleSource_);
@@ -3627,54 +2393,6 @@ void CanvasRenderingContext2D::setLineDashOffset(double offset)
 	if (std::isfinite(offset)) state_->lineDashOffset_ = offset;
 }
 
-void CanvasRenderingContext2D::fill()
-{
-	prepareBitmapOnlyDraw();
-	// Batch-aware (mirrors fillRect): when recording a present batch the spans
-	// are appended as present commands so they actually reach the display; only
-	// outside a batch do we draw straight to the surface. (The app composites
-	// the map inside beginBatch/endBatch, so direct draws would never present.)
-	const bool rec = recordingPresentBatch();
-	auto *surface = rec ? canvas() : drawingCanvas();
-	if (!surface) return;
-	if (!rec) {
-		applyDrawState(*surface);
-		surface->setGlobalAlpha(combineCanvasAlpha(state_->globalAlpha_, state_->fillAlpha_));
-	}
-	if (state_->hasArc_) {
-		const int cx = rounded(state_->arcX_);
-		const int cy = rounded(state_->arcY_);
-		const int r = rounded(state_->arcRadius_);
-		if (rec) appendPresentFillCircle(cx, cy, r, state_->fillStyle_);
-		else {
-			surface->fillCircle(cx, cy, r, state_->fillStyle_);
-			markDrawDirty();
-		}
-		return;
-	}
-	const std::size_t n = state_->pathX_.size();
-	if (n < 3 || state_->pathStarts_.empty()) return;
-
-	// Even-odd scanline fill over all subpaths (each implicitly closed). Unlike
-	// a triangle fan (convex only), this fills arbitrary concave shapes AND
-	// holes — coastlines, lakes-with-islands, building courtyards. Inside spans
-	// emit as 1px fillRects.
-	double minYf = state_->pathY_[0];
-	double maxYf = state_->pathY_[0];
-	for (std::size_t i = 1; i < n; i++) {
-		if (state_->pathY_[i] < minYf) minYf = state_->pathY_[i];
-		if (state_->pathY_[i] > maxYf) maxYf = state_->pathY_[i];
-	}
-	const int yTop = std::max(0, static_cast<int>(std::floor(minYf)));
-	const int yBot = std::min(surface->height() - 1, static_cast<int>(std::ceil(maxYf)));
-	polygonRows(state_->pathX_.data(), state_->pathY_.data(), state_->pathStarts_.data(), state_->pathStarts_.size(), n,
-	            yTop, yBot, [&](int y, int xa, int xb) {
-		if (rec) appendPresentFillRect(xa, y, xb - xa, 1, state_->fillStyle_);
-		else surface->fillRect(xa, y, xb - xa, 1, state_->fillStyle_);
-	});
-	if (!rec) markDrawDirty();
-}
-
 // fillRect/clearRect under a rotation or skew: the transformed rectangle is a
 // quad, filled with the path fill's span rule.
 void CanvasRenderingContext2D::fillTransformedRect(double x, double y, double w, double h,
@@ -3707,218 +2425,25 @@ void CanvasRenderingContext2D::fillTransformedRect(double x, double y, double w,
 	if (!rec) markDrawDirty();
 }
 
-void CanvasRenderingContext2D::stroke()
-{
-	prepareBitmapOnlyDraw();
-	const bool rec = recordingPresentBatch();
-	auto *surface = rec ? canvas() : drawingCanvas();
-	if (!surface) return;
-	if (!rec) {
-		applyDrawState(*surface);
-		surface->setGlobalAlpha(combineCanvasAlpha(state_->globalAlpha_, state_->strokeAlpha_));
-	}
-	if (state_->hasArc_) {
-		const int cx = rounded(state_->arcX_);
-		const int cy = rounded(state_->arcY_);
-		const int r = rounded(state_->arcRadius_);
-		if (rec) appendPresentStrokeCircle(cx, cy, r, state_->strokeStyle_);
-		else {
-			surface->strokeCircle(cx, cy, r, state_->strokeStyle_);
-			markDrawDirty();
-		}
-		return;
-	}
-	const std::size_t n = state_->pathX_.size();
-	if (n < 2 || state_->pathStarts_.empty()) return;
-	// Honor lineWidth: every segment is an oriented quad (two triangles), with a
-	// round disc at each joint/cap for widths ≥ ~2px — roads, casings, rivers.
-	// Always quad (not Bresenham) so it has a present-command representation.
-	const double tScale = state_->hasTransform_ ? std::max(0.01, std::hypot(state_->transform_[0], state_->transform_[1])) : 1.0;
-	const double half = std::max(0.5, state_->lineWidth_ * tScale * 0.5);
-	const bool dashed = !state_->lineDash_.empty();
-	double dashPeriod = 0.0;
-	if (dashed) {
-		for (double v : state_->lineDash_) dashPeriod += v * tScale;
-	}
-#if !defined(ESP_PLATFORM)
-	// Hosted targets stroke anti-aliased, as a browser does: each pixel is
-	// covered by its distance to the nearest segment (a capsule per segment,
-	// which also rounds every join and cap), segments combine by maximum so a
-	// joint is not blended twice, and each row is blended once. The quad path
-	// below snaps every corner to a whole pixel, so a plotted curve came out
-	// visibly stepped. Microcontrollers keep the quad path: no per-pixel
-	// distance work in their frame budget.
-	if (!rec && !dashed) {
-		int cx0 = 0, cy0 = 0, cx1 = -1, cy1 = -1;
-		surface->currentClip(&cx0, &cy0, &cx1, &cy1);
-		cx0 = std::max(cx0, 0);
-		cy0 = std::max(cy0, 0);
-		cx1 = std::min(cx1, surface->width() - 1);
-		cy1 = std::min(cy1, surface->height() - 1);
-		const double reach = half + 1.0;
-		double minX = state_->pathX_[0], maxX = minX, minY = state_->pathY_[0], maxY = minY;
-		for (std::size_t i = 1; i < n; i++) {
-			minX = std::min(minX, state_->pathX_[i]);
-			maxX = std::max(maxX, state_->pathX_[i]);
-			minY = std::min(minY, state_->pathY_[i]);
-			maxY = std::max(maxY, state_->pathY_[i]);
-		}
-		const int bx0 = std::max(cx0, static_cast<int>(std::floor(minX - reach)));
-		const int by0 = std::max(cy0, static_cast<int>(std::floor(minY - reach)));
-		const int bx1 = std::min(cx1, static_cast<int>(std::ceil(maxX + reach)));
-		const int by1 = std::min(cy1, static_cast<int>(std::ceil(maxY + reach)));
-		if (bx0 > bx1 || by0 > by1) return;
-		const int bw = bx1 - bx0 + 1;
-		const int bh = by1 - by0 + 1;
-		thread_local std::vector<std::uint8_t> coverage;
-		thread_local std::vector<int> rowSpan;
-		coverage.assign(static_cast<std::size_t>(bw) * static_cast<std::size_t>(bh), 0);
-		rowSpan.assign(static_cast<std::size_t>(bh) * 2, 0);
-		for (int r = 0; r < bh; r++) {
-			rowSpan[static_cast<std::size_t>(r) * 2] = bw;
-			rowSpan[static_cast<std::size_t>(r) * 2 + 1] = -1;
-		}
-		auto capsule = [&](double x0, double y0, double x1, double y1) {
-			const double dx = x1 - x0;
-			const double dy = y1 - y0;
-			const double len2 = dx * dx + dy * dy;
-			const int sx0 = std::max(bx0, static_cast<int>(std::floor(std::min(x0, x1) - reach)));
-			const int sx1 = std::min(bx1, static_cast<int>(std::ceil(std::max(x0, x1) + reach)));
-			const int sy0 = std::max(by0, static_cast<int>(std::floor(std::min(y0, y1) - reach)));
-			const int sy1 = std::min(by1, static_cast<int>(std::ceil(std::max(y0, y1) + reach)));
-			for (int py = sy0; py <= sy1; py++) {
-				const double cy = py + 0.5;
-				std::uint8_t *row = &coverage[static_cast<std::size_t>(py - by0) * static_cast<std::size_t>(bw)];
-				int lo = bw, hi = -1;
-				for (int px = sx0; px <= sx1; px++) {
-					const double cx = px + 0.5;
-					double t = len2 > 1e-12 ? ((cx - x0) * dx + (cy - y0) * dy) / len2 : 0.0;
-					t = std::max(0.0, std::min(1.0, t));
-					const double ex = cx - (x0 + t * dx);
-					const double ey = cy - (y0 + t * dy);
-					const double c = half + 0.5 - std::sqrt(ex * ex + ey * ey);
-					if (c <= 0.0) continue;
-					const auto v = static_cast<std::uint8_t>(c >= 1.0 ? 255 : static_cast<int>(c * 255.0 + 0.5));
-					std::uint8_t &cell = row[px - bx0];
-					if (v > cell) cell = v;
-					lo = std::min(lo, px - bx0);
-					hi = std::max(hi, px - bx0);
-				}
-				if (hi >= lo) {
-					int &rlo = rowSpan[static_cast<std::size_t>(py - by0) * 2];
-					int &rhi = rowSpan[static_cast<std::size_t>(py - by0) * 2 + 1];
-					rlo = std::min(rlo, lo);
-					rhi = std::max(rhi, hi);
-				}
-			}
-		};
-		const std::size_t nStartsAa = state_->pathStarts_.size();
-		for (std::size_t s = 0; s < nStartsAa; s++) {
-			const std::size_t a = static_cast<std::size_t>(state_->pathStarts_[s]);
-			const std::size_t b = (s + 1 < nStartsAa) ? static_cast<std::size_t>(state_->pathStarts_[s + 1]) : n;
-			if (b - a < 2) continue;
-			const std::size_t lastSeg = state_->pathClosed_ ? b : b - 1;
-			for (std::size_t i = a; i < lastSeg; i++) {
-				const std::size_t j = (i + 1 < b) ? i + 1 : a;
-				capsule(state_->pathX_[i], state_->pathY_[i], state_->pathX_[j], state_->pathY_[j]);
-			}
-		}
-		for (int r = 0; r < bh; r++) {
-			const int lo = rowSpan[static_cast<std::size_t>(r) * 2];
-			const int hi = rowSpan[static_cast<std::size_t>(r) * 2 + 1];
-			if (hi < lo) continue;
-			surface->blendCoverageRow(by0 + r, bx0 + lo, hi - lo + 1,
-			                          &coverage[static_cast<std::size_t>(r) * static_cast<std::size_t>(bw) + static_cast<std::size_t>(lo)],
-			                          state_->strokeStyle_);
-		}
-		markDrawDirty();
-		return;
-	}
-#endif
-	auto emitQuad = [&](double x0, double y0, double x1, double y1) {
-		const double dx = x1 - x0;
-		const double dy = y1 - y0;
-		const double len = std::sqrt(dx * dx + dy * dy);
-		if (len < 1e-6) return;
-		const double px = -dy / len * half;
-		const double py = dx / len * half;
-		const int ax0 = rounded(x0 + px), ay0 = rounded(y0 + py);
-		const int ax1 = rounded(x0 - px), ay1 = rounded(y0 - py);
-		const int bx0 = rounded(x1 + px), by0 = rounded(y1 + py);
-		const int bx1 = rounded(x1 - px), by1 = rounded(y1 - py);
-		if (rec) {
-			appendPresentFillTriangle(ax0, ay0, ax1, ay1, bx1, by1, state_->strokeStyle_);
-			appendPresentFillTriangle(ax0, ay0, bx1, by1, bx0, by0, state_->strokeStyle_);
-		} else {
-			surface->fillTriangle(ax0, ay0, ax1, ay1, bx1, by1, state_->strokeStyle_);
-			surface->fillTriangle(ax0, ay0, bx1, by1, bx0, by0, state_->strokeStyle_);
-		}
-	};
-	const std::size_t nStarts = state_->pathStarts_.size();
-	for (std::size_t s = 0; s < nStarts; s++) {
-		const std::size_t a = static_cast<std::size_t>(state_->pathStarts_[s]);
-		const std::size_t b = (s + 1 < nStarts) ? static_cast<std::size_t>(state_->pathStarts_[s + 1]) : n;
-		if (b - a < 2) continue;
-		const std::size_t lastSeg = state_->pathClosed_ ? b : b - 1;
-		if (!dashed || dashPeriod <= 0.0) {
-			for (std::size_t i = a; i < lastSeg; i++) {
-				const std::size_t j = (i + 1 < b) ? i + 1 : a;  // wrap when closed
-				emitQuad(state_->pathX_[i], state_->pathY_[i], state_->pathX_[j], state_->pathY_[j]);
-			}
-			if (half >= 1.0) {
-				const int r = rounded(half);
-				for (std::size_t i = a; i < b; i++) {
-					const int cx = rounded(state_->pathX_[i]);
-					const int cy = rounded(state_->pathY_[i]);
-					if (rec) appendPresentFillCircle(cx, cy, r, state_->strokeStyle_);
-					else surface->fillCircle(cx, cy, r, state_->strokeStyle_);
-				}
-			}
-		} else {
-			double offset = std::fmod(state_->lineDashOffset_ * tScale, dashPeriod);
-			if (offset < 0.0) offset += dashPeriod;
-			std::size_t dashIdx = 0;
-			double dashRem = state_->lineDash_[0] * tScale;
-			while (offset >= dashRem && dashRem >= 0.0) {
-				offset -= dashRem;
-				dashIdx = (dashIdx + 1) % state_->lineDash_.size();
-				dashRem = state_->lineDash_[dashIdx] * tScale;
-			}
-			dashRem -= offset;
-			for (std::size_t i = a; i < lastSeg; i++) {
-				const std::size_t j = (i + 1 < b) ? i + 1 : a;
-				const double sx = state_->pathX_[i], sy = state_->pathY_[i];
-				const double dx = state_->pathX_[j] - sx, dy = state_->pathY_[j] - sy;
-				const double segLen = std::sqrt(dx * dx + dy * dy);
-				if (segLen < 1e-6) continue;
-				double pos = 0.0;
-				while (pos < segLen - 1e-6) {
-					const double step = std::min(dashRem, segLen - pos);
-					if ((dashIdx % 2) == 0 && step > 1e-6) {
-						const double t0 = pos / segLen;
-						const double t1 = (pos + step) / segLen;
-						emitQuad(sx + dx * t0, sy + dy * t0, sx + dx * t1, sy + dy * t1);
-					}
-					pos += step;
-					dashRem -= step;
-					if (dashRem <= 1e-6) {
-						dashIdx = (dashIdx + 1) % state_->lineDash_.size();
-						dashRem = state_->lineDash_[dashIdx] * tScale;
-					}
-				}
-			}
-		}
-	}
-	if (!rec) markDrawDirty();
-}
-
 void CanvasRenderingContext2D::fillText(const std::string &text, int x, int y)
 {
+	if (state_->paint.effects()) { fillText(text,double(x),double(y)); return; }
 	prepareBitmapOnlyDraw();
+	// HTML Canvas default textBaseline is "alphabetic", whereas surface->drawText
+	// and the recorded FillText command (replayed and presented with drawText)
+	// take the top of the glyph box. Shift up by the font's ascender.
+	int ascender = 0;
+	if (state_->fontFamilyId_ >= 0) {
+		const auto raster = gea::framework::graphics::FontRegistry::rasterizedFamily(state_->fontFamilyId_, state_->fontSizePx_);
+		ascender = raster.valid() && raster.ascender() > 0 ? raster.ascender() : rounded(state_->fontSizePx_ * 0.8);
+	} else {
+		ascender = rounded(12.0 * state_->fontScale_);
+	}
+	const int top = y - ascender;
 	if (recordingPresentBatch()) {
 		const std::int64_t started = nowUs();
 		gCanvasPerfStats.fillTextCalls++;
-		appendPresentFillText(text, x, y, state_->fillStyle_);
+		appendPresentFillText(text, x, top, state_->fillStyle_);
 		gCanvasPerfStats.fillTextUs += nowUs() - started;
 		return;
 	}
@@ -3928,16 +2453,10 @@ void CanvasRenderingContext2D::fillText(const std::string &text, int x, int y)
 	gCanvasPerfStats.fillTextCalls++;
 	applyDrawState(*surface);
 	surface->setGlobalAlpha(combineCanvasAlpha(state_->globalAlpha_, state_->fillAlpha_));
-	// HTML Canvas default textBaseline is "alphabetic", whereas surface->drawText
-	// expects the top of the glyph box. Shift up by the font's ascender.
-	if (state_->fontFamilyId_ >= 0) {
-		const auto raster = gea::framework::graphics::FontRegistry::rasterizedFamily(state_->fontFamilyId_, state_->fontSizePx_);
-		const int ascender = raster.valid() && raster.ascender() > 0 ? raster.ascender() : rounded(state_->fontSizePx_ * 0.8);
-		surface->drawTextFontFamily(text.c_str(), x, y - ascender, state_->fillStyle_, state_->fontFamilyId_, state_->fontSizePx_);
-	} else {
-		const int ascender = rounded(12.0 * state_->fontScale_);
-		surface->drawText(text.c_str(), x, y - ascender, state_->fillStyle_, state_->fontScale_);
-	}
+	if (state_->fontFamilyId_ >= 0)
+		surface->drawTextFontFamily(text.c_str(), x, top, state_->fillStyle_, state_->fontFamilyId_, state_->fontSizePx_);
+	else
+		surface->drawText(text.c_str(), x, top, state_->fillStyle_, state_->fontScale_);
 	gCanvasPerfStats.fillTextUs += nowUs() - started;
 	markDrawDirty();
 }
@@ -3945,6 +2464,23 @@ void CanvasRenderingContext2D::fillText(const std::string &text, int x, int y)
 void CanvasRenderingContext2D::fillText(const std::string &text, double x, double y)
 {
 	prepareBitmapOnlyDraw();
+	if (state_->paint.effects() && !text.empty()) {
+		using namespace gea::framework::graphics;
+		const int pad=state_->fontSizePx_;
+		const int width=std::max(1,rounded(measureText(text).width)+2*pad),height=3*pad;
+		std::vector<pixel::native_t> mask(std::size_t(width)*height,0);
+		Canvas glyphs;
+		glyphs.bindPixels(mask.data(),width,height);
+		const auto white=pixel::nativeColor(255,255,255);
+		int ascender=rounded(12.0*state_->fontScale_);
+		if (state_->fontFamilyId_>=0) {
+			const auto raster=FontRegistry::rasterizedFamily(state_->fontFamilyId_,pad);
+			ascender=raster.valid() && raster.ascender()>0 ? raster.ascender() : rounded(pad*.8);
+			glyphs.drawTextFontFamily(text.c_str(),pad,pad,white,state_->fontFamilyId_,pad);
+		} else glyphs.drawText(text.c_str(),pad,pad,white,state_->fontScale_);
+		paintBitmap({mask.data(),nullptr,width,height,x-pad,y-ascender-pad,double(width),double(height),true});
+		return;
+	}
 	if (state_->hasTransform_) {
 		const double *m = state_->transform_;
 		const int tx = rounded(m[0] * x + m[2] * y + m[4]);
@@ -3999,6 +2535,11 @@ static bool backdropAlreadyDrawn(gea::framework::graphics::Canvas &surface, int 
 
 void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy)
 {
+	if (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over) {
+		auto &images = gea::framework::graphics::ImageStore::instance();
+		drawImageTransformed(imageId,dx,dy,images.width(imageId),images.height(imageId));
+		return;
+	}
 	prepareBitmapOnlyDraw();
 	auto &images = gea::framework::graphics::ImageStore::instance();
 	const int srcW = images.width(imageId);
@@ -4046,6 +2587,11 @@ void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy)
 
 void CanvasRenderingContext2D::drawImage(int imageId, double dx, double dy)
 {
+	if (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over) {
+		auto &images = gea::framework::graphics::ImageStore::instance();
+		drawImageTransformed(imageId,dx,dy,images.width(imageId),images.height(imageId));
+		return;
+	}
 	prepareBitmapOnlyDraw();
 	if (state_->hasTransform_) {
 		auto &images = gea::framework::graphics::ImageStore::instance();
@@ -4071,7 +2617,7 @@ void CanvasRenderingContext2D::drawImage(int imageId, double dx, double dy)
 
 // drawImage under a rotation, skew or mirroring: an inverse-mapped
 // nearest-neighbour blit of the whole image into the user-space box.
-void CanvasRenderingContext2D::drawImageTransformed(int imageId, double dx, double dy, double dw, double dh)
+void CanvasRenderingContext2D::drawImageTransformed(int imageId, double dx, double dy, double dw, double dh, bool circle)
 {
 	prepareBitmapOnlyDraw();
 	gTotalDrawImage++;
@@ -4081,17 +2627,47 @@ void CanvasRenderingContext2D::drawImageTransformed(int imageId, double dx, doub
 	const gea::framework::graphics::pixel::native_t *pixels = images.currentPixels(imageId);
 	if (!pixels || srcW <= 0 || srcH <= 0) { gTotalDrawImageNullPixels++; return; }
 	const std::uint8_t *alpha = images.currentAlpha(imageId);
+	if (!circle && (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over)) {
+		paintBitmap({pixels,alpha,srcW,srcH,dx,dy,dw,dh});
+		return;
+	}
 	auto *surface = drawingCanvas();
 	if (!surface) return;
 	const std::int64_t started = nowUs();
 	gCanvasPerfStats.drawImageCalls++;
 	applyDrawState(*surface);
-	drawTransformedImage(*surface, state_->transform_, dx, dy, dw, dh, srcW, srcH,
-	                     [&](int sx, int sy, gea::framework::graphics::pixel::native_t &color, std::uint8_t &a) {
-		const std::size_t index = static_cast<std::size_t>(sy) * static_cast<std::size_t>(srcW) + static_cast<std::size_t>(sx);
-		color = pixels[index];
-		a = alpha ? alpha[index] : 255;
-	});
+	if (!circle) {
+		drawTransformedImage(*surface, state_->transform_, dx, dy, dw, dh, srcW, srcH,
+		                     [&](int sx, int sy, gea::framework::graphics::pixel::native_t &color, std::uint8_t &a) {
+			const std::size_t index = static_cast<std::size_t>(sy) * static_cast<std::size_t>(srcW) + static_cast<std::size_t>(sx);
+			color = pixels[index];
+			a = alpha ? alpha[index] : 255;
+		});
+	} else {
+		// drawImageCircle: the disc inscribed in the box. Sample a virtual source
+		// at device resolution so the disc's edge is as fine as the screen, not
+		// as coarse as the image's pixels; each virtual pixel reads the image
+		// pixel under it.
+		const double *m = state_->transform_;
+		const double k = std::max(std::hypot(m[0], m[1]), std::hypot(m[2], m[3]));
+		const int vw = std::max(1, static_cast<int>(std::ceil(std::fabs(dw) * k)));
+		const int vh = std::max(1, static_cast<int>(std::ceil(std::fabs(dh) * k)));
+		const double cx = vw * 0.5, cy = vh * 0.5;
+		const double r = std::min(vw, vh) * 0.5;
+		drawTransformedImage(*surface, m, dx, dy, dw, dh, vw, vh,
+		                     [&](int vx, int vy, gea::framework::graphics::pixel::native_t &color, std::uint8_t &a) {
+			const double ox = vx + 0.5 - cx, oy = vy + 0.5 - cy;
+			if (ox * ox + oy * oy > r * r) {
+				a = 0;
+				return;
+			}
+			const int sx = std::min(srcW - 1, static_cast<int>(static_cast<long long>(vx) * srcW / vw));
+			const int sy = std::min(srcH - 1, static_cast<int>(static_cast<long long>(vy) * srcH / vh));
+			const std::size_t index = static_cast<std::size_t>(sy) * static_cast<std::size_t>(srcW) + static_cast<std::size_t>(sx);
+			color = pixels[index];
+			a = alpha ? alpha[index] : 255;
+		});
+	}
 	gCanvasPerfStats.drawImageUs += nowUs() - started;
 	markDrawDirty();
 }
@@ -4104,8 +2680,7 @@ void CanvasRenderingContext2D::drawCanvasTransformed(NodeHandle sourceCanvas, do
 {
 	prepareBitmapOnlyDraw();
 	if (!sourceCanvas.valid()) return;
-	materializeRetainedCanvas(sourceCanvas.id());
-	const auto *src = Tree::instance().canvas(sourceCanvas.id());
+	const auto *src = sourceCanvasSurface(sourceCanvas.id());
 	if (!src || !src->pixels() || src->width() <= 0 || src->height() <= 0) return;
 	if (sw < 0.0) {
 		sx = 0.0;
@@ -4129,6 +2704,10 @@ void CanvasRenderingContext2D::drawCanvasTransformed(NodeHandle sourceCanvas, do
 		for (int col = 0; col < isw; ++col)
 			sub[static_cast<std::size_t>(row) * static_cast<std::size_t>(isw) + static_cast<std::size_t>(col)] =
 			    src->readPixelNative(isx + col, isy + row);
+	if (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over) {
+		paintBitmap({sub.data(),nullptr,isw,ish,dx,dy,dw,dh});
+		return;
+	}
 	applyDrawState(*surface);
 	drawTransformedImage(*surface, state_->transform_, dx, dy, dw, dh, isw, ish,
 	                     [&](int px, int py, gea::framework::graphics::pixel::native_t &color, std::uint8_t &a) {
@@ -4185,6 +2764,10 @@ void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy, int dw, int
 }
 void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy, int dw, int dh)
 {
+	if (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over) {
+		drawImageTransformed(imageId,dx,dy,dw,dh);
+		return;
+	}
 	prepareBitmapOnlyDraw();
 	gTotalDrawImage++;
 	auto &images = gea::framework::graphics::ImageStore::instance();
@@ -4211,6 +2794,10 @@ void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy, int dw, in
 
 void CanvasRenderingContext2D::drawImage(int imageId, double dx, double dy, double dw, double dh)
 {
+	if (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over) {
+		drawImageTransformed(imageId,dx,dy,dw,dh);
+		return;
+	}
 	prepareBitmapOnlyDraw();
 	if (state_->hasTransform_ && transformNeedsResample(state_->transform_)) {
 		drawImageTransformed(imageId, dx, dy, dw, dh);
@@ -4231,10 +2818,13 @@ void CanvasRenderingContext2D::drawImage(int imageId, double dx, double dy, doub
 
 void CanvasRenderingContext2D::drawImage(NodeHandle sourceCanvas, int dx, int dy)
 {
+	if (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over) {
+		drawCanvasTransformed(sourceCanvas,0,0,-1,-1,dx,dy,-1,-1);
+		return;
+	}
 	prepareBitmapOnlyDraw();
 	if (!sourceCanvas.valid()) return;
-	materializeRetainedCanvas(sourceCanvas.id());
-	const auto *src = Tree::instance().canvas(sourceCanvas.id());
+	const auto *src = sourceCanvasSurface(sourceCanvas.id());
 	if (!src || !src->pixels() || src->width() <= 0 || src->height() <= 0) return;
 	auto *surface = drawingCanvas();
 	if (!surface) return;
@@ -4245,6 +2835,10 @@ void CanvasRenderingContext2D::drawImage(NodeHandle sourceCanvas, int dx, int dy
 
 void CanvasRenderingContext2D::drawImage(NodeHandle sourceCanvas, double dx, double dy)
 {
+	if (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over) {
+		drawCanvasTransformed(sourceCanvas,0,0,-1,-1,dx,dy,-1,-1);
+		return;
+	}
 	prepareBitmapOnlyDraw();
 	if (state_->hasTransform_ && transformNeedsResample(state_->transform_)) {
 		drawCanvasTransformed(sourceCanvas, 0.0, 0.0, -1.0, -1.0, dx, dy, -1.0, -1.0);
@@ -4258,8 +2852,7 @@ void CanvasRenderingContext2D::drawImage(NodeHandle sourceCanvas, double dx, dou
 		const double sy = std::hypot(m[2], m[3]);
 		if (std::fabs(sx - 1.0) > 1e-3 || std::fabs(sy - 1.0) > 1e-3) {
 			if (!sourceCanvas.valid()) return;
-			materializeRetainedCanvas(sourceCanvas.id());
-			const auto *src = Tree::instance().canvas(sourceCanvas.id());
+			const auto *src = sourceCanvasSurface(sourceCanvas.id());
 			if (!src || src->width() <= 0 || src->height() <= 0) return;
 			drawImage(sourceCanvas, rounded(x0), rounded(y0),
 			          rounded(src->width() * sx), rounded(src->height() * sy));
@@ -4273,10 +2866,13 @@ void CanvasRenderingContext2D::drawImage(NodeHandle sourceCanvas, double dx, dou
 
 void CanvasRenderingContext2D::drawImage(NodeHandle sourceCanvas, int dx, int dy, int dw, int dh)
 {
+	if (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over) {
+		drawCanvasTransformed(sourceCanvas,0,0,-1,-1,dx,dy,dw,dh);
+		return;
+	}
 	prepareBitmapOnlyDraw();
 	if (!sourceCanvas.valid() || dw <= 0 || dh <= 0) return;
-	materializeRetainedCanvas(sourceCanvas.id());
-	const auto *src = Tree::instance().canvas(sourceCanvas.id());
+	const auto *src = sourceCanvasSurface(sourceCanvas.id());
 	if (!src || !src->pixels() || src->width() <= 0 || src->height() <= 0) return;
 	auto *surface = drawingCanvas();
 	if (!surface) return;
@@ -4287,6 +2883,10 @@ void CanvasRenderingContext2D::drawImage(NodeHandle sourceCanvas, int dx, int dy
 
 void CanvasRenderingContext2D::drawImage(NodeHandle sourceCanvas, double dx, double dy, double dw, double dh)
 {
+	if (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over) {
+		drawCanvasTransformed(sourceCanvas,0,0,-1,-1,dx,dy,dw,dh);
+		return;
+	}
 	prepareBitmapOnlyDraw();
 	if (state_->hasTransform_ && transformNeedsResample(state_->transform_)) {
 		if (dw > 0.0 && dh > 0.0) drawCanvasTransformed(sourceCanvas, 0.0, 0.0, -1.0, -1.0, dx, dy, dw, dh);
@@ -4310,12 +2910,11 @@ void CanvasRenderingContext2D::drawImage(NodeHandle sourceCanvas, double sx, dou
 {
 	prepareBitmapOnlyDraw();
 	if (!sourceCanvas.valid() || sw <= 0.0 || sh <= 0.0 || dw <= 0.0 || dh <= 0.0) return;
-	if (state_->hasTransform_ && transformNeedsResample(state_->transform_)) {
+	if (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over || (state_->hasTransform_ && transformNeedsResample(state_->transform_))) {
 		drawCanvasTransformed(sourceCanvas, sx, sy, sw, sh, dx, dy, dw, dh);
 		return;
 	}
-	materializeRetainedCanvas(sourceCanvas.id());
-	const auto *src = Tree::instance().canvas(sourceCanvas.id());
+	const auto *src = sourceCanvasSurface(sourceCanvas.id());
 	if (!src || !src->pixels() || src->width() <= 0 || src->height() <= 0) return;
 	auto *surface = drawingCanvas();
 	if (!surface || !surface->pixels()) return;
@@ -4407,6 +3006,20 @@ void CanvasRenderingContext2D::drawImageCircle(int imageId, int dx, int dy, int 
 void CanvasRenderingContext2D::drawImageCircle(int imageId, double dx, double dy, double dw, double dh)
 {
 	prepareBitmapOnlyDraw();
+	if (state_->hasTransform_ && transformNeedsResample(state_->transform_)) {
+		drawImageTransformed(imageId, dx, dy, dw, dh, true);
+		return;
+	}
+	if (state_->hasTransform_) {
+		const double *m = state_->transform_;
+		const double x0 = m[0] * dx + m[2] * dy + m[4];
+		const double y0 = m[1] * dx + m[3] * dy + m[5];
+		const double x1 = m[0] * (dx + dw) + m[2] * (dy + dh) + m[4];
+		const double y1 = m[1] * (dx + dw) + m[3] * (dy + dh) + m[5];
+		drawImageCircle(imageId, rounded(std::min(x0, x1)), rounded(std::min(y0, y1)),
+		                rounded(std::fabs(x1 - x0)), rounded(std::fabs(y1 - y0)));
+		return;
+	}
 	drawImageCircle(imageId, rounded(dx), rounded(dy), rounded(dw), rounded(dh));
 }
 
@@ -4539,9 +3152,9 @@ void CanvasRenderingContext2D::popClip()
 void CanvasRenderingContext2D::flush()
 {
 	if (gBackdropPrefix.active) endBackdropPrefix();
-	if (nodeId_ < 0) return;
+	if (!GEA_CANVAS_SCREEN_ONLY && nodeId_ < 0) return;
 	if (auto *surface = canvas()) dropAppClips(surface);
-	if (!Tree::instance().isDisplayBackedCanvas(nodeId_)) {
+	if (!displayBackedSurface(nodeId_)) {
 		markDirty();
 		return;
 	}
@@ -4550,12 +3163,17 @@ void CanvasRenderingContext2D::flush()
 
 void CanvasRenderingContext2D::prepareBitmapOnlyDraw()
 {
-	if (state_->presentRecording_ && nodeId_ >= 0 && !Tree::instance().isDisplayBackedCanvas(nodeId_))
+	if (state_->presentRecording_ && nodeId_ >= 0 && !displayBackedSurface(nodeId_))
 		(void)drawingCanvas();
 }
 
 bool CanvasRenderingContext2D::retainNumericBatch()
 {
+#if GEA_CANVAS_SCREEN_ONLY
+	// The screen presents its batches directly; nothing is retained for a tree replay.
+	return false;
+}
+#else
 	if (nodeId_ < 0 || state_->presentCommandCount_ == 0)
 		return false;
 	const auto &node = Tree::instance().node(nodeId_);
@@ -4626,6 +3244,7 @@ bool CanvasRenderingContext2D::retainNumericBatch()
 	state_->retainedHeight_ = node.layout.height;
 	return true;
 }
+#endif
 
 void CanvasRenderingContext2D::beginBatch()
 {
@@ -4640,20 +3259,17 @@ void CanvasRenderingContext2D::beginBatch()
 	// display canvas: command-recorded batches do not need a framebuffer until
 	// they fall back to replay. This avoids expensive target-side preservation
 	// on double-buffered panels.
-	if (nodeId_ >= 0 && Tree::instance().markDisplayBackedCanvas(nodeId_))
-	{
-		state_->presentRecording_ = true;
-		state_->batchCanvas_ = nullptr;
-	}
-	else
+#if !GEA_CANVAS_SCREEN_ONLY
+	if (nodeId_ >= 0 && !Tree::instance().markDisplayBackedCanvas(nodeId_))
 	{
 		// An old display-backed slot must leave that mode after eligibility changes.
 		// Owned/retained slots need no pixels until an operation demands fallback.
-		if (nodeId_ >= 0 && Tree::instance().isDisplayBackedCanvas(nodeId_))
+		if (Tree::instance().isDisplayBackedCanvas(nodeId_))
 			Tree::instance().ensureCanvas(nodeId_);
-		state_->presentRecording_ = true;
-		state_->batchCanvas_ = nullptr;
 	}
+#endif
+	state_->presentRecording_ = true;
+	state_->batchCanvas_ = nullptr;
 	// A mask clip still pushed from before applies to draws on the bitmap
 	// (markDrawDirty); recorded commands would replay past it.
 	if (gAppClipMaskCount > 0)
@@ -4670,19 +3286,19 @@ void CanvasRenderingContext2D::endBatch()
 	if (state_->batchDepth_ > 0)
 		return;
 	state_->batchCanvas_ = nullptr;
-	if (state_->batchDirty_ && nodeId_ >= 0)
+	if (state_->batchDirty_ && (GEA_CANVAS_SCREEN_ONLY || nodeId_ >= 0))
 	{
-		if (Tree::instance().isDisplayBackedCanvas(nodeId_))
+		if (displayBackedSurface(nodeId_))
 		{
 			const std::int64_t started = nowUs();
 			gCanvasPerfStats.batchFlushCalls++;
 			bool presented = false;
 			if (state_->presentRecording_)
 				presented = presentBatch();
+#if !GEA_CANVAS_SCREEN_ONLY
 			if (presented)
-			{
 				Tree::instance().clearNodeDisplayCommandDirty(nodeId_);
-			}
+#endif
 			if (!presented)
 			{
 				// Replay+flush paints the OFF-SCREEN composed buffer over the
@@ -4701,6 +3317,7 @@ void CanvasRenderingContext2D::endBatch()
 			}
 			gCanvasPerfStats.batchFlushUs += nowUs() - started;
 		}
+#if !GEA_CANVAS_SCREEN_ONLY
 		else
 		{
 			const bool retained = state_->presentRecording_ && retainNumericBatch();
@@ -4719,12 +3336,16 @@ void CanvasRenderingContext2D::endBatch()
 				Tree::instance().markCanvasDirty(nodeId_);
 			}
 		}
+#endif
 	}
 	resetPresentCommands();
 	state_->presentRecording_ = false;
 	state_->batchDirty_ = false;
 }
 
+#if GEA_CANVAS_SCREEN_ONLY
+void CanvasRenderer::record(const Node &) {}
+#else
 void CanvasRenderer::record(const Node &node)
 {
 	const Node *nodes = Tree::instance().nodes();
@@ -4798,7 +3419,7 @@ void CanvasRenderer::record(const Node &node)
 	// GRAY2), so flag it for the blit to unpack.
 	cmd->blit.sourcePacked = GEA_PIXEL_STORAGE_PACKED ? 1 : 0;
 }
-
 #endif
+
 
 } // namespace gea::embedded::ui

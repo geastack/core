@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Builds and runs test_canvas_transform_clip_main.cpp twice: against the
+// Builds and runs test_canvas_transform_clip_main.cpp in RGB565 and RGBA8888: against the
 // element-tree canvas, and with GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT=1 (the
 // direct display context of canvas-mode apps). Each build has its own
 // directory: the defines change every engine object.
@@ -13,6 +13,7 @@ const root = join(here, '..', '..', '..')
 const main = join(here, 'test_canvas_transform_clip_main.cpp')
 
 const variants = [
+  { name: 'canvas-transform-clip-rgba', defines: ['-DGEA_EMBEDDED_PIXEL_FORMAT=1'] },
   { name: 'canvas-transform-clip', defines: [] },
   { name: 'canvas-transform-clip-direct', defines: ['-DGEA_EMBEDDED_DIRECT_CANVAS_CONTEXT=1'] },
 ]

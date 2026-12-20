@@ -1727,6 +1727,18 @@ inline auto canvasCreateImageData(gea::embedded::ui::CanvasRenderingContext2D &,
   return out;
 }
 
+template<class X, class Y, class W, class H>
+inline auto canvasGetImageData(gea::embedded::ui::CanvasRenderingContext2D &ctx, X x, Y y, W w, H h) {
+  const int width = static_cast<int>(w), height = static_cast<int>(h);
+  auto image = canvasCreateImageData(ctx, static_cast<W>(width), height);
+  if (image.data) {
+    static_assert(sizeof(typename decltype(image)::byte) == 1);
+    ctx.readImageData(static_cast<int>(x), static_cast<int>(y), width, height,
+                      reinterpret_cast<std::uint8_t *>((*image.data).data()));
+  }
+  return image;
+}
+
 template<class D, class I, class R, class G, class B>
 inline void canvasStoreOpaque(gea::embedded::ui::CanvasRenderingContext2D &, const CanvasImageDataT<D>& image, I i, R r, G g, B b) {
   using Byte = typename CanvasImageDataT<D>::byte;
@@ -2118,7 +2130,8 @@ export function directCanvasInteropSource(
     "",
     "template <typename Value>",
     "inline const Value &canvasSetFillStyle(gea::embedded::ui::CanvasRenderingContext2D &ctx, const Value &value) {",
-    "  if constexpr (canvasColorValue<Value>) ctx.setFillStyleRgb565(canvasRgb565(value));",
+    "  if constexpr (std::is_same_v<Value, gea::embedded::ui::CanvasGradient>) ctx.setFillStyle(value);",
+    "  else if constexpr (canvasColorValue<Value>) ctx.setFillStyleRgb565(canvasRgb565(value));",
     "  else ctx.setFillStyle(canvasString(value));",
     "  return value;",
     "}",
@@ -2130,7 +2143,8 @@ export function directCanvasInteropSource(
     "",
     "template <typename Value>",
     "inline const Value &canvasSetStrokeStyle(gea::embedded::ui::CanvasRenderingContext2D &ctx, const Value &value) {",
-    "  if constexpr (canvasColorValue<Value>) ctx.setStrokeStyleRgb565(canvasRgb565(value));",
+    "  if constexpr (std::is_same_v<Value, gea::embedded::ui::CanvasGradient>) ctx.setStrokeStyle(value);",
+    "  else if constexpr (canvasColorValue<Value>) ctx.setStrokeStyleRgb565(canvasRgb565(value));",
     "  else ctx.setStrokeStyle(canvasString(value));",
     "  return value;",
     "}",
@@ -2882,7 +2896,8 @@ function canvasInteropSource(usesCanvas: boolean, directCanvas: boolean): string
           "",
           "template <typename Value>",
           "inline gea_cpp_value canvasSetFillStyle(gea::embedded::ui::CanvasRenderingContext2D &ctx, const Value &value) {",
-          "  if constexpr (canvasColorValue<Value>) ctx.setFillStyleRgb565(canvasRgb565(value));",
+          "  if constexpr (std::is_same_v<Value, gea::embedded::ui::CanvasGradient>) ctx.setFillStyle(value);",
+          "  else if constexpr (canvasColorValue<Value>) ctx.setFillStyleRgb565(canvasRgb565(value));",
           "  else ctx.setFillStyle(canvasString(value));",
           "  return canvasAssignedValue(value);",
           "}",
@@ -2900,7 +2915,8 @@ function canvasInteropSource(usesCanvas: boolean, directCanvas: boolean): string
           "",
           "template <typename Value>",
           "inline gea_cpp_value canvasSetStrokeStyle(gea::embedded::ui::CanvasRenderingContext2D &ctx, const Value &value) {",
-          "  if constexpr (canvasColorValue<Value>) ctx.setStrokeStyleRgb565(canvasRgb565(value));",
+          "  if constexpr (std::is_same_v<Value, gea::embedded::ui::CanvasGradient>) ctx.setStrokeStyle(value);",
+          "  else if constexpr (canvasColorValue<Value>) ctx.setStrokeStyleRgb565(canvasRgb565(value));",
           "  else ctx.setStrokeStyle(canvasString(value));",
           "  return canvasAssignedValue(value);",
           "}",
