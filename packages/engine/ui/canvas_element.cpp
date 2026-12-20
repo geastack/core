@@ -432,6 +432,12 @@ static int backdropOverlay(int x, int y, int w, int h,
 
 namespace gea::embedded::ui {
 
+// Set while a retained snapshot replays into an offscreen canvas (tree_render's
+// SnapshotRasterScope). Defined here, not beside that scope, because the
+// display backend reads it in every build and a canvas-only app links this
+// file but not the UI tree.
+bool gSnapshotRasterActive = false;
+
 namespace {
 
 // One state per canvas node: every context for a node is a handle onto it.

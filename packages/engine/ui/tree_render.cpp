@@ -1812,8 +1812,6 @@ namespace gea::embedded::ui
 	}
 #endif
 
-	bool gSnapshotRasterActive = false;
-
 	bool renderRetainedSnapshotRgb565(std::uint16_t *dst, int width, int height)
 	{
 		if (!dst || width <= 0 || height <= 0)

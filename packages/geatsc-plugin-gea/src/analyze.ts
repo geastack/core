@@ -74,6 +74,7 @@ export function analyzeSourceHostBindings(entry: string): HostBindingAnalysisPat
     features.add(`node-class-storage-v1-${classCapacity}`)
   }
   features.add('runtime-analysis-v1')
+  if (!discovery.unknown) features.add(deviceIoAnalysisVersion)
   if (inferCanvasOnly(literalSources, discovery.unknown || discovery.runtimeUnknown)) features.add('runtime-canvas-only')
   variables.finish()
   css.finish()
@@ -126,6 +127,10 @@ const importBindingNames = new Map<string, string>([
   ['listCacheFiles', 'storage'],
   ['Camera', 'camera'],
   ['CameraView', 'camera'],
+  // The app-facing I2C bus and deep sleep (host/device_io.h): the firmware
+  // links the device I/O host only for apps that use one of them.
+  ['I2C', 'i2c'],
+  ['Power', 'power'],
 ])
 
 const embeddedHostNamePrefixes: Array<[prefix: string, binding: string]> = [
@@ -138,9 +143,15 @@ const embeddedHostNamePrefixes: Array<[prefix: string, binding: string]> = [
   ['__gea_Camera', 'camera'],
   ['__gea_PhoneLink', 'ble'],
   ['__gea_Files', 'storage'],
+  ['__gea_I2C', 'i2c'],
+  ['__gea_DevicePower', 'power'],
 ]
 
-const namespaceImportBindings = ['apps', 'audio', 'ble', 'camera', 'display', 'image', 'imu', 'memory', 'storage', 'wifi']
+const namespaceImportBindings = ['apps', 'audio', 'ble', 'camera', 'display', 'i2c', 'image', 'imu', 'memory', 'power', 'storage', 'wifi']
+// Absence of the i2c and power bindings proves the app reaches no device I/O
+// only when this marker is present and every source was seen; older analyzers
+// and opaque programs keep the device I/O host linked.
+export const deviceIoAnalysisVersion = 'device-io-analysis-v1'
 // Property access (`document.` / `document[`), plus VALUE positions: an
 // interface cast (`document as unknown as EventSourceLike` — sky-hop-canvas
 // bindInput's whole DOM usage) and argument/assignment positions. Without the
@@ -166,6 +177,8 @@ function addBindingsForGeaEmbeddedImports(text: string, bindings: Set<string>): 
       if (binding) bindings.add(binding)
     }
   }
+  // The ECMA-419 spelling of the same bus.
+  if (/\bfrom\s+['"]embedded:io\/i2c['"]/.test(text)) bindings.add('i2c')
 }
 
 // `fetch(...)` and `new WebSocket(...)` are globals, never imports, so the
@@ -423,6 +436,8 @@ function discoverSourceFiles(entry: string): { files: string[]; unknown: boolean
       // Framework host imports do not inject renderer instructions. Other
       // external code may supply styles/components we cannot inspect here.
       if (/^(?:gea-embedded|@geastack\/(?:core|engine)|@geajs\/core)(?:\/|$)/.test(specifier)) continue
+      // The ECMA-419 I2C module is the same host binding as `I2C`.
+      if (specifier === 'embedded:io/i2c') continue
       const aliased = aliasedModule(aliases, specifier)
       const dependency = aliased ?? (specifier.startsWith('.') ? resolveRelativeModule(resolved, specifier) : resolvePackageModule(resolved, specifier))
       if (dependency) visit(dependency)

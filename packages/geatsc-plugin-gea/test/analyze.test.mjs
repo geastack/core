@@ -8,7 +8,7 @@ import { analyzeSourceHostBindings as analyzeAllFeatures } from '../dist/analyze
 // CSS elimination has separate end-to-end assertions below.
 function analyzeSourceHostBindings(entry) {
   const result = analyzeAllFeatures(entry)
-  return { ...result, features: result.features.filter(feature => !feature.startsWith('css-') && !feature.startsWith('node-') && !feature.startsWith('renderer-occlusion-') && !feature.startsWith('runtime-')) }
+  return { ...result, features: result.features.filter(feature => !feature.startsWith('css-') && !feature.startsWith('node-') && !feature.startsWith('renderer-occlusion-') && !feature.startsWith('runtime-') && feature !== 'device-io-analysis-v1') }
 }
 
 function app(t, files) {
@@ -1435,6 +1435,20 @@ test('gea.moduleAliases redirect the scan to the module the build compiles', (t)
     'silent-audio.ts': "export function createContext() { return new WebSocket('ws://device.local/stream') }\n",
   })
   assert.deepEqual(analyzeSourceHostBindings(entry).bindings, ['websocket'])
+})
+
+test('device I/O is linked only for apps that use I2C or Power', t => {
+  const plain = analyzeAllFeatures(app(t, {'index.tsx': "import { Display } from '@geastack/core'\nDisplay.width"}))
+  assert.equal(plain.features.includes('device-io-analysis-v1'), true)
+  assert.equal(plain.bindings.includes('i2c') || plain.bindings.includes('power'), false)
+  const named = analyzeAllFeatures(app(t, {'index.tsx': "import { I2C, Power } from '@geastack/core'\nnew I2C({ data: 1, clock: 2, hz: 100000, address: 3 })\nPower.sleep(1)"}))
+  assert.deepEqual(named.bindings.filter(binding => binding === 'i2c' || binding === 'power'), ['i2c', 'power'])
+  assert.equal(named.features.includes('device-io-analysis-v1'), true)
+  const ecma = analyzeAllFeatures(app(t, {'index.tsx': "import I2C from 'embedded:io/i2c'\nnew I2C({ data: 1, clock: 2, hz: 100000, address: 3 })"}))
+  assert.equal(ecma.bindings.includes('i2c'), true)
+  assert.equal(ecma.features.includes('device-io-analysis-v1'), true)
+  const opaque = analyzeAllFeatures(app(t, {'index.tsx': "import x from './missing.js'\nx()"}))
+  assert.equal(opaque.features.includes('device-io-analysis-v1'), false)
 })
 
 for (const [label, code, expected] of [
