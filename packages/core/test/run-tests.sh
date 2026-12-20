@@ -103,7 +103,7 @@ for path in "$TEST_DIR"/run-*.sh; do
   bash "$path"
 done
 
-for path in "$TEST_DIR"/run-*.mts; do
+for path in "$TEST_DIR"/run-*.mjs; do
   [ -e "$path" ] || continue
   echo "==> ${path##*/}"
   node "$path"

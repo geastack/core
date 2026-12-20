@@ -12,7 +12,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const root = join(here, '..', '..', '..')
 const main = join(here, 'test_canvas_transform_clip_main.cpp')
 
-const variants: ReadonlyArray<{ name: string; defines: readonly string[] }> = [
+const variants = [
   { name: 'canvas-transform-clip', defines: [] },
   { name: 'canvas-transform-clip-direct', defines: ['-DGEA_EMBEDDED_DIRECT_CANVAS_CONTEXT=1'] },
 ]
