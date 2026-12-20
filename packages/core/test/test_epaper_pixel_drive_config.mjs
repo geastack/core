@@ -1,7 +1,9 @@
 // Display.setEpaperRefreshConfig({ pixelDrive, pixelDriveCleanScans,
 // pixelDriveHardCapScans }) through the production facade: set values reach the
 // backend, omitted fields make no call or pass -1, so the board keeps its
-// previous setting. Also guards the native test host, which
+// previous setting. The cleaning thresholds run through host/display.cpp's real
+// double-to-int conversion under UBSan: NaN, infinities and negatives pass -1,
+// fractions round up, huge values clamp. Also guards the native test host, which
 // replaces host/display.cpp and must define every e-paper backend method.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -13,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const facade = read('../../host/include/host/display.h')
 const backends = read('../../host/include/host/backends.h')
+const backend = read('../../host/host/display.cpp')
 const testHost = read('./native_test_host.cpp')
 
 function slice(source, begin, end) {
@@ -31,9 +34,12 @@ for (const method of epaperMethods) {
 
 const program = `
 #include <cassert>
+#include <climits>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <vector>
 namespace gea::framework::display {
@@ -46,14 +52,22 @@ struct DisplayBackend {
   static void setEpaperFullOnCover(bool) {}
   static void setEpaperPixelDrive(bool enabled) { ++pixelDriveCalls; pixelDrive = enabled; }
   static inline int cleaningCalls = 0;
-  static inline double cleanScans = -2;
-  static inline double hardCapScans = -2;
-  static void setEpaperPixelDriveCleaning(double clean, double hardCap) {
-    ++cleaningCalls;
-    cleanScans = clean;
-    hardCapScans = hardCap;
-  }
+  static inline int cleanScans = -2;
+  static inline int hardCapScans = -2;
+  static void setEpaperPixelDriveCleaning(double cleanScans, double hardCapScans);
 };
+}  // namespace gea::framework::display
+extern "C" void gea_epaper_set_pixel_drive_cleaning(int cleanScans, int hardCapScans) {
+  using gea::framework::display::DisplayBackend;
+  ++DisplayBackend::cleaningCalls;
+  DisplayBackend::cleanScans = cleanScans;
+  DisplayBackend::hardCapScans = hardCapScans;
+}
+namespace gea::framework::display {
+namespace {
+${slice(backend, 'int scanThreshold(double scans)', '\n}\n')}
+}  // namespace
+${slice(backend, 'void DisplayBackend::setEpaperPixelDriveCleaning(double', '\n}\n')}
 }  // namespace gea::framework::display
 namespace gea::host {
 namespace detail {
@@ -69,6 +83,8 @@ ${slice(facade, '  template <typename ConfigArg>\n  void setEpaperRefreshConfig'
 using gea::framework::display::DisplayBackend;
 using Flag = std::optional<bool>;
 using Count = std::optional<double>;
+constexpr double NaN = std::numeric_limits<double>::quiet_NaN();
+constexpr double Inf = std::numeric_limits<double>::infinity();
 
 struct Empty {};
 struct Typed { Flag pixelDrive; Count pixelDriveCleanScans; Count pixelDriveHardCapScans; };
@@ -92,7 +108,7 @@ struct Record {
   }
 };
 
-void expect(int driveCalls, bool drive, int cleaningCalls, double clean, double hardCap) {
+void expect(int driveCalls, bool drive, int cleaningCalls, int clean, int hardCap) {
   assert(DisplayBackend::pixelDriveCalls == driveCalls && DisplayBackend::pixelDrive == drive);
   assert(DisplayBackend::cleaningCalls == cleaningCalls);
   assert(DisplayBackend::cleanScans == clean && DisplayBackend::hardCapScans == hardCap);
@@ -116,6 +132,19 @@ void exercise(Make make) {
   expect(2, false, 3, 600, 3600);
   display.setEpaperRefreshConfig(make({{}, {}, {}}));
   expect(2, false, 3, 600, 3600);
+  // Each threshold is converted on its own: a valid sibling does not let NaN through.
+  display.setEpaperRefreshConfig(make({{}, NaN, 600}));
+  expect(2, false, 4, -1, 600);
+  display.setEpaperRefreshConfig(make({{}, 1e12, 2147483647.5}));
+  expect(2, false, 5, INT_MAX, INT_MAX);
+  display.setEpaperRefreshConfig(make({{}, 1.5, 0.25}));
+  expect(2, false, 6, 2, 1);
+  display.setEpaperRefreshConfig(make({{}, Inf, -Inf}));
+  expect(2, false, 7, -1, -1);
+  display.setEpaperRefreshConfig(make({{}, -1, 0}));
+  expect(2, false, 8, -1, 0);
+  display.setEpaperRefreshConfig(make({{}, -3, NaN}));
+  expect(2, false, 8, -1, 0);
 }
 
 int main() {
@@ -135,7 +164,7 @@ mkdirSync(build, { recursive: true })
 const windows = process.platform === 'win32'
 const binary = path.join(build, `epaper-pixel-drive-config${windows ? '.exe' : ''}`)
 const compiled = spawnSync(process.env.CXX || (windows ? 'clang++' : 'c++'), [
-  '-std=c++20', '-O2', '-g', '-fsanitize=address,undefined', '-x', 'c++', '-', '-o', binary,
+  '-std=c++20', '-O2', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-x', 'c++', '-', '-o', binary,
 ], { input: program, encoding: 'utf8', env: { ...process.env, TMPDIR: build } })
 assert.ifError(compiled.error)
 assert.equal(compiled.status, 0, compiled.stderr)

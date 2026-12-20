@@ -362,7 +362,8 @@ declare const __gea_Display: {
     pixelDrive?: boolean
     // Pixel drive's cleaning flash: after pixelDriveCleanScans scans once the
     // screen is idle, and after pixelDriveHardCapScans even mid-animation.
-    // 0 turns either trigger off. Omit to leave unchanged.
+    // 0 turns either trigger off. Omit to leave unchanged. Whole scans: a
+    // fraction rounds up, a negative or non-finite value is ignored.
     pixelDriveCleanScans?: number
     pixelDriveHardCapScans?: number
   }): void
