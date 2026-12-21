@@ -89,7 +89,12 @@ void verifyArcClip(const char *label)
 	std::printf("  %s arc clip\n", label);
 	expectPixel("arc clip centre", 50, 50, kGreen);
 	expectPixel("arc clip near the edge", 50, 32, kGreen);
-	expectPixel("arc clip inside the box, outside the disc", 35, 35, kBlack);
+	// (35,35) straddles the boundary. Chrome returns green 19 here.
+	expectPixel("arc clip inside the box, outside the disc", 34, 35, kBlack);
+	if (gRead(35,35) == kBlack || gRead(35,35) == kGreen) {
+		std::fprintf(stderr,"FAIL expected partial coverage at the arc clip edge\n");
+		++gFailures;
+	}
 	expectPixel("arc clip inside the box, outside the disc", 66, 66, kBlack);
 	expectPixel("arc clip outside the box", 10, 50, kBlack);
 	expectPixel("restore() popped the arc clip", 2, 2, kBlue);
@@ -391,8 +396,7 @@ void directTransformChecks(CanvasRenderingContext2D &ctx, int size, bool batched
 	end();
 	std::printf("  %s translated + scaled fillText\n", label);
 	expectTextBox("scaled fillText", 30, 20, 46, 52, kWhite, size);
-	// rotate(90deg) about (50,50): the anchor moves, the glyphs stay upright
-	// (as on element-tree canvases): cell [50,58) x [38,54).
+	// rotate(90deg) about (50,50): rotate the entire [0,8) x [-12,4) cell.
 	begin();
 	background(ctx, kBlack, size);
 	ctx.save();
@@ -403,9 +407,9 @@ void directTransformChecks(CanvasRenderingContext2D &ctx, int size, bool batched
 	ctx.restore();
 	end();
 	std::printf("  %s rotated fillText\n", label);
-	expectTextBox("rotated fillText", 50, 38, 58, 54, kWhite, size);
-	// Rotated, inside an arc clip of radius 10 at (50,50): text cells from x 40
-	// to 72 (four cells at scale 1 from anchor (40,50)), kept only in the disc.
+	expectTextBox("rotated fillText", 46, 50, 62, 58, kWhite, size);
+	// Rotated, inside an arc clip of radius 10 at (50,50): four cells extend down
+	// from (40,50) to y=82. Keep only the portion inside the disc.
 	begin();
 	background(ctx, kBlack, size);
 	ctx.save();
@@ -440,7 +444,7 @@ void directTransformChecks(CanvasRenderingContext2D &ctx, int size, bool batched
 	ctx.fillText("HHHH", 0.0, 0.0);
 	ctx.restore();
 	end();
-	expectCount("unclipped fillText beyond the disc", countColor(64, 38, 72, 54, kWhite), true);
+	expectCount("unclipped fillText beyond the disc", countColor(36, 66, 52, 74, kWhite), true);
 
 	if (!batched) return;
 

@@ -2320,6 +2320,8 @@ export function createGeaHostShims(): HostShimDefinitions {
         // resolve against the retained tree — matching the gea_cpp_value record
         // protocol (nodeValue) used when a node is value-bridged instead of typed.
         nativeMemberPropertyGetters: {
+          textAlign: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).textAlign()", returnType: "std::string" }],
+          textBaseline: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).textBaseline()", returnType: "std::string" }],
           shadowColor: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).shadowColor()", returnType: "std::string" }],
           globalCompositeOperation: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).globalCompositeOperation()", returnType: "std::string" }],
           lineCap: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).lineCap()", returnType: "std::string" }],
@@ -3371,6 +3373,8 @@ export function createGeaHostShims(): HostShimDefinitions {
           ],
         },
         nativeMemberPropertySetters: {
+          textAlign: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "gea_ir::canvasSetTextAlign({receiver}, {value})", returnType: "void" }],
+          textBaseline: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "gea_ir::canvasSetTextBaseline({receiver}, {value})", returnType: "void" }],
           lineWidth: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "gea_ir::canvasSetLineWidth({receiver}, {value})", returnType: "void" }],
           globalAlpha: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "gea_ir::canvasSetGlobalAlpha({receiver}, {value})", returnType: "void" }],
           lineDashOffset: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setLineDashOffset({value})", returnType: "void" }],
@@ -3620,6 +3624,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           translate: "($receiver).translate($args)",
           rotate: "($receiver).rotate($args)",
           setLineDash: "($receiver).setLineDash($args)",
+          getLineDash: "($receiver).getLineDash()",
           fillText: "gea_ir::canvasFillText($receiver, $args)",
           drawImage: "gea_ir::canvasDrawImage($receiver, $args)",
           measureText: "gea_ir::canvasMeasureText($receiver, $args)",
@@ -3693,8 +3698,6 @@ export function createGeaHostShims(): HostShimDefinitions {
           fillStyle: "gea_ir::canvasSetFillStyle($receiver, $value)",
           strokeStyle: "gea_ir::canvasSetStrokeStyle($receiver, $value)",
           font: "gea_ir::canvasSetFont($receiver, $value)",
-          textBaseline: "gea_ir::canvasSetTextBaseline($receiver, $value)",
-          textAlign: "gea_ir::canvasSetTextAlign($receiver, $value)",
         },
         frameworkProtocols: [
           {

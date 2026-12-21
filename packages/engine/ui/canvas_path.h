@@ -3,9 +3,25 @@
 #include "svg_geometry.h"
 #include <array>
 #include <numeric>
+#include <optional>
 
 namespace gea::embedded::ui
 {
+
+// Generated hosts install their JS error bridge. Standalone native callers
+// can catch the same named error without depending on the compiler runtime.
+struct CanvasError {
+	const char *name;
+};
+inline void (*canvasErrorHandler)(const char *) = nullptr;
+inline void canvasError(const char *name)
+{
+	if (canvasErrorHandler)
+		canvasErrorHandler(name);
+#if defined(__cpp_exceptions)
+	throw CanvasError{name};
+#endif
+}
 
 // Current paths receive the transform at command time. A standalone Path2D
 // retains its own coordinates until it is drawn.
@@ -69,6 +85,49 @@ class Path2D
 			else
 				return float(v);
 		};
+		const auto conflict = [](const auto &a, const auto &b) {
+			auto value = [](const auto &v) -> std::optional<double> {
+				if constexpr (requires { v.has_value(); }) {
+					if (!v.has_value())
+						return {};
+					return double(*v);
+				} else
+					return double(v);
+			};
+			auto x = value(a), y = value(b);
+			if (x && y && *x != *y && !(std::isnan(*x) && std::isnan(*y)))
+				canvasError("TypeError");
+		};
+		if constexpr (requires {
+						  m->a;
+						  m->m11;
+					  })
+			conflict(m->a, m->m11);
+		if constexpr (requires {
+						  m->b;
+						  m->m12;
+					  })
+			conflict(m->b, m->m12);
+		if constexpr (requires {
+						  m->c;
+						  m->m21;
+					  })
+			conflict(m->c, m->m21);
+		if constexpr (requires {
+						  m->d;
+						  m->m22;
+					  })
+			conflict(m->d, m->m22);
+		if constexpr (requires {
+						  m->e;
+						  m->m41;
+					  })
+			conflict(m->e, m->m41);
+		if constexpr (requires {
+						  m->f;
+						  m->m42;
+					  })
+			conflict(m->f, m->m42);
 		svg::Matrix out;
 		if constexpr (requires { m->m11; })
 			out.a = read(m->m11, out.a);
@@ -162,8 +221,10 @@ class Path2D
 	}
 	void ellipse(double x, double y, double rx, double ry, double rotation, double start, double end, bool ccw = false)
 	{
-		if (!finite({x, y, rx, ry, rotation, start, end}) || rx < 0 || ry < 0)
+		if (!finite({x, y, rx, ry, rotation, start, end}))
 			return;
+		if (rx < 0 || ry < 0)
+			return canvasError("IndexSizeError");
 		double sweep = end - start;
 		if ((ccw ? -sweep : sweep) >= tau)
 			sweep = ccw ? -tau : tau;
@@ -194,8 +255,10 @@ class Path2D
 	}
 	void arcTo(double x1, double y1, double x2, double y2, double r)
 	{
-		if (!finite({x1, y1, x2, y2, r}) || r < 0)
+		if (!finite({x1, y1, x2, y2, r}))
 			return;
+		if (r < 0)
+			return canvasError("IndexSizeError");
 		if (data->empty()) {
 			moveTo(x1, y1);
 			return;
@@ -261,7 +324,7 @@ class Path2D
 						  (*r)[0];
 					  }) {
 			if (r->size() > 4)
-				return;
+				return canvasError("RangeError");
 			for (std::size_t i = 0; i < r->size(); ++i)
 				radii.push_back(corner((*r)[i]));
 		} else if constexpr (requires {
@@ -272,11 +335,15 @@ class Path2D
 				radii.push_back(corner(v));
 		} else
 			radii.push_back(corner(r));
-		if (!finite({x, y, w, h}) || radii.empty() || radii.size() > 4)
+		if (!finite({x, y, w, h}))
 			return;
+		if (radii.empty() || radii.size() > 4)
+			return canvasError("RangeError");
 		for (auto v : radii)
-			if (v.x < 0 || v.y < 0 || !finite({v.x, v.y}))
+			if (!finite({v.x, v.y}))
 				return;
+			else if (v.x < 0 || v.y < 0)
+				return canvasError("RangeError");
 		auto a = radii[0], b = radii.size() > 1 ? radii[1] : a, c = radii.size() > 2 ? radii[2] : a,
 			 d = radii.size() > 3 ? radii[3] : b;
 		double k = 1;

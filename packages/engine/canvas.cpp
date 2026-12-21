@@ -1421,6 +1421,12 @@ void Canvas::writePixelNativeExact(int x, int y, pixel::native_t value)
 	if (x < clipStack_[clipDepth_].x0 || x > clipStack_[clipDepth_].x1 ||
 	    y < clipStack_[clipDepth_].y0 || y > clipStack_[clipDepth_].y1)
 		return;
+	replacePixelUnclipped(x,y,value);
+}
+
+void Canvas::replacePixelUnclipped(int x,int y,pixel::native_t value)
+{
+	if (!pixels_ || x < 0 || y < 0 || x >= width_ || y >= height_) return;
 #if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
 	if (landscapeRot_) {
 		rotSet(x, y, value);

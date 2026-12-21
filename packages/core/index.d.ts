@@ -2082,6 +2082,7 @@ export interface CanvasRenderingContext2D {
   translate(x: number, y: number): void
   rotate(radians: number): void
   setLineDash(segments: readonly number[]): void
+  getLineDash(): number[]
   fillText(text: string, x: number, y: number): void
   // Width in px of `text` in the context's CURRENT font.
   measureText(text: string): TextMetrics
@@ -2106,7 +2107,7 @@ export interface CanvasRenderingContext2D {
   drawImage(image: GeaCanvasElement, dx: number, dy: number): void
   drawImage(image: GeaCanvasElement, dx: number, dy: number, width: number, height: number): void
   drawImage(
-    image: GeaCanvasElement,
+    image: GeaCanvasElement | GeaEmbeddedImage,
     sx: number,
     sy: number,
     sw: number,

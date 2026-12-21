@@ -262,8 +262,19 @@ public:
 	void setGlobalAlpha(double alpha);
 	void setLineWidth(double width);
 	void setFont(const std::string &font);
-	void setTextBaseline(const std::string &) {}
-	void setTextAlign(const std::string &) {}
+	std::string textBaseline() const { return state_->paint.baseline; }
+	std::string textAlign() const { return state_->paint.align; }
+	const std::vector<double> &getLineDash() const { return state_->lineDash_; }
+	void setTextBaseline(const std::string &v)
+	{
+		if (v == "top" || v == "bottom" || v == "middle" || v == "alphabetic" || v == "hanging" || v == "ideographic")
+			state_->paint.baseline = v;
+	}
+	void setTextAlign(const std::string &v)
+	{
+		if (v == "start" || v == "end" || v == "left" || v == "right" || v == "center")
+			state_->paint.align = v;
+	}
 	void clear();
 	void clearRect(int x, int y, int w, int h);
 	void clearRect(double x, double y, double w, double h);
@@ -427,6 +438,9 @@ public:
 	// of a larger buffer -- putImageData's dirty rectangle -- without a copy.
 	// Like putImageData, it ignores globalAlpha.
 	void drawPixelRows(const gea::framework::graphics::pixel::native_t *pixels, int stride, int width, int height, int dx, int dy);
+	void drawImage(int imageId, double sx, double sy, double sw, double sh, double dx, double dy, double dw, double dh);
+	void putPixels(const gea::framework::graphics::pixel::native_t *pixels, int width, int height, int dx, int dy,
+				   int rx, int ry, int rw, int rh);
 	void drawImage(int imageId, double dx, double dy);
 	void drawImage(int imageId, int dx, int dy, int dw, int dh);
 	void drawImage(int imageId, double dx, double dy, double dw, double dh);
@@ -437,9 +451,7 @@ public:
 	// without carrying an alpha plane: the blit simply skips the pixels outside
 	// the shape. Square opaque tiles would otherwise paint their corners over
 	// whatever they overlap.
-	// Width in pixels of `text` in the context's CURRENT font, so callers can
-	// centre or right-align. textAlign is a no-op on this canvas and there was
-	// no measureText, which left callers hand-tuning a width factor per string.
+	// Advance width in the current font, independent of the alignment anchor.
 	CanvasTextMetrics measureText(const std::string &text);
 	// Offset from fillText's y anchor to the vertical centre of the text's ink.
 	double measureTextInkCenter(const std::string &text);
