@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The compiled DOM canvas uses the same NodeHandle and dom::Canvas2D as the Node DOM.
-// The embedded CanvasRenderingContext2D API remains available for direct device drawing.
+// DOM handles draw into the same node bitmap and CanvasRenderingContext2D as
+// direct embedded callers. Keep DOM object identity and saved options here.
 declare function geaDomCanvasNew(): number
 declare function geaDomCanvasFind(name: string): number
 declare function geaDomCanvasDimension(id: number, width: boolean): number
@@ -9,9 +9,30 @@ declare function geaDomCanvasSetFillStyle(id: number, value: string): void
 declare function geaDomCanvasSetStrokeStyle(id: number, value: string): void
 declare function geaDomCanvasFillStyle(id: number): string
 declare function geaDomCanvasStrokeStyle(id: number): string
-// Gradient stops are copied into native paint storage.
+declare class GeaDomPath {
+  private constructor()
+}
+declare class GeaDomGradient {
+  private constructor()
+}
+
+declare function geaDomCanvasPath(svg: string): GeaDomPath
 /** @gea-host-no-property-writes */
-declare function geaDomCanvasSetGradient(id: number, stroke: boolean, kind: number, parameters: Float64Array, offsets: number[], colors: string[]): void
+declare function geaDomCanvasGradient(kind: number, parameters: Float64Array): GeaDomGradient
+// Adds a stop in the engine's shared paint storage. The JavaScript wrapper
+// and its properties remain unchanged.
+/** @gea-host-no-property-writes */
+declare function geaDomCanvasColorStop(gradient: GeaDomGradient, offset: number, color: string): void
+/** @gea-host-no-property-writes */
+declare function geaDomCanvasSetGradient(id: number, stroke: boolean, gradient: GeaDomGradient): void
+declare function geaDomCanvasSetShadowColor(id: number, value: string): void
+declare function geaDomCanvasShadowColor(id: number): string
+declare function geaDomCanvasSetShadowBlur(id: number, value: number): void
+declare function geaDomCanvasShadowBlur(id: number): number
+declare function geaDomCanvasSetShadowOffsetX(id: number, value: number): void
+declare function geaDomCanvasShadowOffsetX(id: number): number
+declare function geaDomCanvasSetShadowOffsetY(id: number, value: number): void
+declare function geaDomCanvasShadowOffsetY(id: number): number
 declare function geaDomCanvasSetFont(id: number, value: string): void
 declare function geaDomCanvasFont(id: number): string
 declare function geaDomCanvasSetTextAlign(id: number, value: string): void
@@ -28,8 +49,6 @@ declare function geaDomCanvasSetLineWidth(id: number, value: number): void
 declare function geaDomCanvasLineWidth(id: number): number
 declare function geaDomCanvasSetCompositeOperation(id: number, value: string): void
 declare function geaDomCanvasCompositeOperation(id: number): string
-declare function geaDomCanvasSetImageSmoothing(id: number, value: boolean): void
-declare function geaDomCanvasImageSmoothing(id: number): boolean
 declare function geaDomCanvasSave(id: number): void
 declare function geaDomCanvasRestore(id: number): void
 declare function geaDomCanvasTranslate(id: number, x: number, y: number): void
@@ -49,13 +68,21 @@ declare function geaDomCanvasClosePath(id: number): void
 declare function geaDomCanvasMoveTo(id: number, x: number, y: number): void
 declare function geaDomCanvasLineTo(id: number, x: number, y: number): void
 declare function geaDomCanvasRect(id: number, x: number, y: number, width: number, height: number): void
+declare function geaDomCanvasRoundRect(id: number, x: number, y: number, width: number, height: number, radius: number): void
 declare function geaDomCanvasArc(id: number, x: number, y: number, radius: number, start: number, end: number, ccw: boolean): void
+declare function geaDomCanvasArcTo(id: number, x1: number, y1: number, x2: number, y2: number, radius: number): void
 declare function geaDomCanvasEllipse(id: number, x: number, y: number, rx: number, ry: number, rotation: number, start: number, end: number, ccw: boolean): void
 declare function geaDomCanvasQuadraticCurveTo(id: number, cx: number, cy: number, x: number, y: number): void
 declare function geaDomCanvasBezierCurveTo(id: number, cx: number, cy: number, cx2: number, cy2: number, x: number, y: number): void
 declare function geaDomCanvasFill(id: number, evenOdd: boolean): void
 declare function geaDomCanvasStroke(id: number): void
 declare function geaDomCanvasClip(id: number, evenOdd: boolean): void
+/** @gea-host-no-property-writes */
+declare function geaDomCanvasFillPath(id: number, path: GeaDomPath, evenOdd: boolean): void
+/** @gea-host-no-property-writes */
+declare function geaDomCanvasStrokePath(id: number, path: GeaDomPath): void
+/** @gea-host-no-property-writes */
+declare function geaDomCanvasClipPath(id: number, path: GeaDomPath, evenOdd: boolean): void
 declare function geaDomCanvasFillText(id: number, text: string, x: number, y: number): void
 declare function geaDomCanvasStrokeText(id: number, text: string, x: number, y: number): void
 // Text metrics and pixel reads fill caller buffers. Pixel uploads only read their inputs.
@@ -66,7 +93,7 @@ declare function geaDomCanvasRead(id: number, x: number, y: number, width: numbe
 /** @gea-host-no-property-writes */
 declare function geaDomCanvasWrite(id: number, bytes: Uint8Array, width: number, height: number, x: number, y: number): boolean
 /** @gea-host-no-property-writes */
-declare function geaDomCanvasDraw(id: number, bytes: Uint8Array, width: number, height: number, x: number, y: number, dw: number, dh: number): boolean
+declare function geaDomCanvasDraw(id: number, bytes: Uint8Array, width: number, height: number, x: number, y: number, dw: number, dh: number, smooth: boolean): boolean
 
 export type DomCanvasTextAlign = 'start' | 'end' | 'left' | 'right' | 'center'
 export interface DomCanvasImageSource {
@@ -92,181 +119,55 @@ function bytesOf(data: Uint8Array | Uint8ClampedArray): Uint8Array {
   return new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
 }
 
+export class DomPath2D {
+  readonly path: GeaDomPath
+
+  constructor(svg = '') {
+    this.path = geaDomCanvasPath(svg)
+  }
+}
+
 export class DomCanvasGradient {
-  private readonly kind: number
-  private readonly parameters: Float64Array
-  private readonly colors: string[] = []
-  private readonly offsets: number[] = []
+  private readonly gradient: GeaDomGradient
 
   constructor(kind: number, values: number[]) {
-    this.kind = kind
-    this.parameters = new Float64Array(6)
-    this.parameters.set(values)
+    const parameters = new Float64Array(6)
+    parameters.set(values)
+    this.gradient = geaDomCanvasGradient(kind, parameters)
   }
 
   addColorStop(offset: number, color: string): void {
     if (!(offset >= 0 && offset <= 1)) throw new RangeError('Gradient stop outside the interval [0,1]')
-    this.offsets.push(offset)
-    this.colors.push(color)
+    geaDomCanvasColorStop(this.gradient, offset, color)
   }
 
-  // A gradient can gain stops after it is assigned, including across save/restore.
   bind(id: number, stroke: boolean): void {
-    geaDomCanvasSetGradient(id, stroke, this.kind, this.parameters, this.offsets, this.colors)
+    geaDomCanvasSetGradient(id, stroke, this.gradient)
   }
 }
 
 type Paint = string | DomCanvasGradient
 type FillRule = 'evenodd' | 'nonzero'
 
+// Core saves the paint itself. Keep only JS object identity and options
+// that aren't fields on the embedded drawing context.
 class ContextState {
   fill: DomCanvasGradient | null = null
   stroke: DomCanvasGradient | null = null
+  smoothing = true
   spacing = 0
-  shadowColor = 'rgba(0, 0, 0, 0)'
-  shadowBlur = 0
-  shadowOffsetX = 0
-  shadowOffsetY = 0
 
   clone(): ContextState {
     const next = new ContextState()
     next.fill = this.fill
     next.stroke = this.stroke
+    next.smoothing = this.smoothing
     next.spacing = this.spacing
-    next.shadowColor = this.shadowColor
-    next.shadowBlur = this.shadowBlur
-    next.shadowOffsetX = this.shadowOffsetX
-    next.shadowOffsetY = this.shadowOffsetY
     return next
   }
 }
 
-// Parsed paths keep their coordinates in user space until painted. Calls
-// building the context's own path instead capture the transform at the time
-// of each command, so drawing a separate Path2D never discards that path.
-class PathPart {
-  readonly op: string
-  readonly args: number[]
-  readonly matrix: Float64Array | null
-
-  constructor(op: string, args: number[], matrix: Float64Array | null) {
-    this.op = op
-    this.args = args
-    this.matrix = matrix
-  }
-
-  apply(id: number): void {
-    const m = this.matrix, v = this.args
-    if (m !== null) geaDomCanvasSetTransform(id, m[0], m[1], m[2], m[3], m[4], m[5])
-    switch (this.op) {
-      case 'M': geaDomCanvasMoveTo(id, v[0], v[1]); break
-      case 'L': geaDomCanvasLineTo(id, v[0], v[1]); break
-      case 'Q': geaDomCanvasQuadraticCurveTo(id, v[0], v[1], v[2], v[3]); break
-      case 'C': geaDomCanvasBezierCurveTo(id, v[0], v[1], v[2], v[3], v[4], v[5]); break
-      case 'Z': geaDomCanvasClosePath(id); break
-      case 'rect': geaDomCanvasRect(id, v[0], v[1], v[2], v[3]); break
-      case 'arc': geaDomCanvasArc(id, v[0], v[1], v[2], v[3], v[4], v[5] !== 0); break
-      case 'ellipse': geaDomCanvasEllipse(id, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7] !== 0); break
-    }
-  }
-}
-
-class PathReader {
-  private readonly value: string
-  private index = 0
-
-  constructor(value: string) { this.value = value }
-  next(): string {
-    while (this.index < this.value.length && ' ,\r\n\t'.includes(this.value[this.index])) this.index++
-    return this.index < this.value.length ? this.value[this.index] : ''
-  }
-  advance(): void { this.index++ }
-  number(): number {
-    this.next()
-    const start = this.index
-    if (this.value[this.index] === '-' || this.value[this.index] === '+') this.index++
-    this.digits()
-    if (this.value[this.index] === '.') {
-      this.index++
-      this.digits()
-    }
-    if (this.value[this.index] === 'e' || this.value[this.index] === 'E') {
-      this.index++
-      if (this.value[this.index] === '-' || this.value[this.index] === '+') this.index++
-      this.digits()
-    }
-    const n = Number(this.value.slice(start, this.index))
-    if (start === this.index || !Number.isFinite(n)) throw new Error('Invalid SVG coordinate')
-    return n
-  }
-  private digits(): void {
-    while (this.index < this.value.length && this.value.charCodeAt(this.index) >= 48 && this.value.charCodeAt(this.index) <= 57) this.index++
-  }
-}
-
-export class DomPath2D {
-  private readonly parts: PathPart[] = []
-
-  constructor(svg = '') {
-    const input = new PathReader(svg)
-    let op = '', x = 0, y = 0, sx = 0, sy = 0
-    while (input.next() !== '') {
-      const first = input.next()
-      if (!'0123456789+-.'.includes(first)) {
-        op = first
-        input.advance()
-      }
-      const code = op.toUpperCase()
-      const a = code === op ? 0 : x, b = code === op ? 0 : y
-      if (code === 'Z') {
-        this.parts.push(new PathPart('Z', [], null))
-        x = sx
-        y = sy
-        op = ''
-        continue
-      }
-      if (code === 'H') {
-        x = input.number() + a
-        this.parts.push(new PathPart('L', [x, y], null))
-        continue
-      }
-      if (code === 'V') {
-        y = input.number() + b
-        this.parts.push(new PathPart('L', [x, y], null))
-        continue
-      }
-      if (code !== 'M' && code !== 'L' && code !== 'Q' && code !== 'C') throw new Error('Unsupported SVG path command ' + op)
-      const args: number[] = []
-      const pairs = code === 'C' ? 3 : code === 'Q' ? 2 : 1
-      for (let i = 0; i < pairs; i++) {
-        x = input.number() + a
-        y = input.number() + b
-        args.push(x, y)
-      }
-      this.parts.push(new PathPart(code, args, null))
-      if (code === 'M') {
-        sx = x
-        sy = y
-        op = op === 'M' ? 'L' : 'l'
-      }
-    }
-  }
-  clear(): void { this.parts.length = 0 }
-  record(id: number, op: string, args: number[]): void {
-    const matrix = new Float64Array(6)
-    geaDomCanvasGetTransform(id, matrix)
-    this.parts.push(new PathPart(op, args, matrix))
-  }
-  apply(id: number): void {
-    geaDomCanvasBeginPath(id)
-    geaDomCanvasSave(id)
-    for (const part of this.parts) part.apply(id)
-    geaDomCanvasRestore(id)
-  }
-}
-
 export class DomCanvasRenderingContext2D {
-  private readonly path = new DomPath2D()
   readonly canvas: DomCanvas
   private readonly id: number
   private readonly stack: ContextState[] = []
@@ -280,7 +181,6 @@ export class DomCanvasRenderingContext2D {
   resetState(): void {
     this.state = new ContextState()
     this.stack.length = 0
-    this.path.clear()
   }
 
   get fillStyle(): Paint { return this.state.fill ?? geaDomCanvasFillStyle(this.id) }
@@ -288,14 +188,20 @@ export class DomCanvasRenderingContext2D {
     if (typeof value === 'string') {
       geaDomCanvasSetFillStyle(this.id, value)
       this.state.fill = null
-    } else this.state.fill = value
+    } else {
+      value.bind(this.id, false)
+      this.state.fill = value
+    }
   }
   get strokeStyle(): Paint { return this.state.stroke ?? geaDomCanvasStrokeStyle(this.id) }
   set strokeStyle(value: Paint) {
     if (typeof value === 'string') {
       geaDomCanvasSetStrokeStyle(this.id, value)
       this.state.stroke = null
-    } else this.state.stroke = value
+    } else {
+      value.bind(this.id, true)
+      this.state.stroke = value
+    }
   }
   get font(): string { return geaDomCanvasFont(this.id) }
   set font(value: string) { geaDomCanvasSetFont(this.id, value) }
@@ -313,21 +219,21 @@ export class DomCanvasRenderingContext2D {
   set globalAlpha(value: number) { geaDomCanvasSetGlobalAlpha(this.id, value) }
   get globalCompositeOperation(): string { return geaDomCanvasCompositeOperation(this.id) }
   set globalCompositeOperation(value: string) { geaDomCanvasSetCompositeOperation(this.id, value) }
-  get imageSmoothingEnabled(): boolean { return geaDomCanvasImageSmoothing(this.id) }
-  set imageSmoothingEnabled(value: boolean) { geaDomCanvasSetImageSmoothing(this.id, value) }
+  get imageSmoothingEnabled(): boolean { return this.state.smoothing }
+  set imageSmoothingEnabled(value: boolean) { this.state.smoothing = value }
   get letterSpacing(): string { return this.state.spacing + 'px' }
   set letterSpacing(value: string) {
     const pixels = Number(value.slice(0, -2))
     if (value.endsWith('px') && Number.isFinite(pixels)) this.state.spacing = pixels
   }
-  get shadowColor(): string { return this.state.shadowColor }
-  set shadowColor(value: string) { this.state.shadowColor = value }
-  get shadowBlur(): number { return this.state.shadowBlur }
-  set shadowBlur(value: number) { if (Number.isFinite(value) && value >= 0) this.state.shadowBlur = value }
-  get shadowOffsetX(): number { return this.state.shadowOffsetX }
-  set shadowOffsetX(value: number) { if (Number.isFinite(value)) this.state.shadowOffsetX = value }
-  get shadowOffsetY(): number { return this.state.shadowOffsetY }
-  set shadowOffsetY(value: number) { if (Number.isFinite(value)) this.state.shadowOffsetY = value }
+  get shadowColor(): string { return geaDomCanvasShadowColor(this.id) }
+  set shadowColor(value: string) { geaDomCanvasSetShadowColor(this.id, value) }
+  get shadowBlur(): number { return geaDomCanvasShadowBlur(this.id) }
+  set shadowBlur(value: number) { geaDomCanvasSetShadowBlur(this.id, value) }
+  get shadowOffsetX(): number { return geaDomCanvasShadowOffsetX(this.id) }
+  set shadowOffsetX(value: number) { geaDomCanvasSetShadowOffsetX(this.id, value) }
+  get shadowOffsetY(): number { return geaDomCanvasShadowOffsetY(this.id) }
+  set shadowOffsetY(value: number) { geaDomCanvasSetShadowOffsetY(this.id, value) }
 
   save(): void {
     geaDomCanvasSave(this.id)
@@ -347,73 +253,49 @@ export class DomCanvasRenderingContext2D {
   resetTransform(): void { geaDomCanvasResetTransform(this.id) }
   clearRect(x: number, y: number, width: number, height: number): void { geaDomCanvasClearRect(this.id, x,y,width,height) }
   fillRect(x: number, y: number, width: number, height: number): void {
-    this.requireUnshadowed()
-    this.state.fill?.bind(this.id, false)
     geaDomCanvasFillRect(this.id, x,y,width,height)
   }
   strokeRect(x: number, y: number, width: number, height: number): void {
-    this.requireUnshadowed()
-    this.state.stroke?.bind(this.id, true)
     geaDomCanvasStrokeRect(this.id, x,y,width,height)
   }
-  beginPath(): void { this.path.clear() }
-  closePath(): void { this.path.record(this.id, 'Z', []) }
-  moveTo(x: number, y: number): void { this.path.record(this.id, 'M', [x, y]) }
-  lineTo(x: number, y: number): void { this.path.record(this.id, 'L', [x, y]) }
-  rect(x: number, y: number, width: number, height: number): void { this.path.record(this.id, 'rect', [x, y, width, height]) }
+  beginPath(): void { geaDomCanvasBeginPath(this.id) }
+  closePath(): void { geaDomCanvasClosePath(this.id) }
+  moveTo(x: number, y: number): void { geaDomCanvasMoveTo(this.id, x, y) }
+  lineTo(x: number, y: number): void { geaDomCanvasLineTo(this.id, x, y) }
+  rect(x: number, y: number, width: number, height: number): void { geaDomCanvasRect(this.id, x, y, width, height) }
   arc(x: number, y: number, radius: number, start: number, end: number, ccw = false): void {
     if (radius < 0) throw new RangeError('Negative arc radius')
-    this.path.record(this.id, 'arc', [x, y, radius, start, end, ccw ? 1 : 0])
+    geaDomCanvasArc(this.id, x, y, radius, start, end, ccw)
+  }
+  arcTo(x1: number, y1: number, x2: number, y2: number, radius: number): void {
+    if (radius < 0) throw new RangeError('Negative arc radius')
+    geaDomCanvasArcTo(this.id, x1, y1, x2, y2, radius)
   }
   ellipse(x: number, y: number, rx: number, ry: number, rotation: number, start: number, end: number, ccw = false): void {
     if (rx < 0 || ry < 0) throw new RangeError('Negative ellipse radius')
-    this.path.record(this.id, 'ellipse', [x, y, rx, ry, rotation, start, end, ccw ? 1 : 0])
+    geaDomCanvasEllipse(this.id, x, y, rx, ry, rotation, start, end, ccw)
   }
-  quadraticCurveTo(cx: number, cy: number, x: number, y: number): void { this.path.record(this.id, 'Q', [cx, cy, x, y]) }
+  quadraticCurveTo(cx: number, cy: number, x: number, y: number): void {
+    geaDomCanvasQuadraticCurveTo(this.id, cx, cy, x, y)
+  }
   bezierCurveTo(cx: number, cy: number, cx2: number, cy2: number, x: number, y: number): void {
-    this.path.record(this.id, 'C', [cx, cy, cx2, cy2, x, y])
+    geaDomCanvasBezierCurveTo(this.id, cx, cy, cx2, cy2, x, y)
   }
   roundRect(x: number, y: number, width: number, height: number, radius = 0): void {
     if (radius < 0) throw new RangeError('Negative corner radius')
-    const r = Math.min(radius, Math.abs(width) / 2, Math.abs(height) / 2)
-    if (!r) { this.rect(x, y, width, height); return }
-    // The four quarter arcs join the straight edges in the current path.
-    const sx = Math.sign(width), sy = Math.sign(height), reverse = sx !== sy
-    this.moveTo(x + sx * r, y)
-    for (let i = 0; i < 4; i++) {
-      const first = i === 0 || i === 1, top = i === 0 || i === 3
-      const cx = x + (first ? width - sx * r : sx * r)
-      const cy = y + (top ? sy * r : height - sy * r)
-      const angle = Math.atan2(sy * Math.sin(i * Math.PI / 2), sx * Math.cos(i * Math.PI / 2))
-      this.arc(cx, cy, r, angle + (reverse ? Math.PI / 2 : -Math.PI / 2), angle, reverse)
-    }
-    this.closePath()
+    geaDomCanvasRoundRect(this.id, x, y, width, height, radius)
   }
   fill(path: DomPath2D | FillRule = 'nonzero', rule: FillRule = 'nonzero'): void {
-    this.requireUnshadowed()
-    this.state.fill?.bind(this.id, false)
-    if (typeof path === 'string') {
-      this.path.apply(this.id)
-      geaDomCanvasFill(this.id, path === 'evenodd')
-    } else {
-      path.apply(this.id)
-      geaDomCanvasFill(this.id, rule === 'evenodd')
-    }
+    if (typeof path === 'string') geaDomCanvasFill(this.id, path === 'evenodd')
+    else geaDomCanvasFillPath(this.id, path.path, rule === 'evenodd')
   }
-  stroke(path: DomPath2D = this.path): void {
-    this.requireUnshadowed()
-    this.state.stroke?.bind(this.id, true)
-    path.apply(this.id)
-    geaDomCanvasStroke(this.id)
+  stroke(path?: DomPath2D): void {
+    if (path === undefined) geaDomCanvasStroke(this.id)
+    else geaDomCanvasStrokePath(this.id, path.path)
   }
   clip(path: DomPath2D | FillRule = 'nonzero', rule: FillRule = 'nonzero'): void {
-    if (typeof path === 'string') {
-      this.path.apply(this.id)
-      geaDomCanvasClip(this.id, path === 'evenodd')
-    } else {
-      path.apply(this.id)
-      geaDomCanvasClip(this.id, rule === 'evenodd')
-    }
+    if (typeof path === 'string') geaDomCanvasClip(this.id, path === 'evenodd')
+    else geaDomCanvasClipPath(this.id, path.path, rule === 'evenodd')
   }
 
   createLinearGradient(x0: number, y0: number, x1: number, y1: number): DomCanvasGradient {
@@ -450,25 +332,20 @@ export class DomCanvasRenderingContext2D {
   }
 
   fillText(text: string, x: number, y: number, maxWidth = Infinity): void {
-    this.state.fill?.bind(this.id, false)
     this.drawText(text, x, y, maxWidth, false)
   }
   strokeText(text: string, x: number, y: number, maxWidth = Infinity): void {
-    this.state.stroke?.bind(this.id, true)
     this.drawText(text, x, y, maxWidth, true)
   }
   private drawText(text: string, x: number, y: number, maxWidth: number, stroke: boolean): void {
     if (!(maxWidth > 0) || text.length === 0) return
-    const shadow = this.hasShadow()
-    if (!shadow && this.state.spacing === 0 && maxWidth === Infinity) {
+    if (this.state.spacing === 0 && maxWidth === Infinity) {
       this.paintText(text, x, y, stroke)
       return
     }
     const metrics = this.measureText(text)
-    const scale = metrics.width > maxWidth ? maxWidth / metrics.width : 1
-    if (shadow) this.drawTextLayer(text, x, y, scale, metrics, stroke, true)
-    if (scale < 1) {
-      this.drawTextLayer(text, x, y, scale, metrics, stroke, false)
+    if (maxWidth < metrics.width) {
+      this.drawFittedText(text, x, y, maxWidth / metrics.width, metrics, stroke)
       return
     }
     if (this.state.spacing === 0) {
@@ -496,27 +373,17 @@ export class DomCanvasRenderingContext2D {
     }
   }
 
-  private hasShadow(): boolean {
-    return this.state.shadowColor !== 'rgba(0, 0, 0, 0)' &&
-      (this.state.shadowBlur > 0 || this.state.shadowOffsetX !== 0 || this.state.shadowOffsetY !== 0)
-  }
-  private requireUnshadowed(): void {
-    if (this.hasShadow()) throw new Error('DOM canvas supports shadows only on text')
-  }
-  private drawTextLayer(text: string, x: number, y: number, scale: number, metrics: DomTextMetrics, stroke: boolean, shadow: boolean): void {
-    // Canvas2D sizes glyphs by sqrt(abs(det(matrix))). Applying scaleX to
-    // that transform would also change the text height and exceed maxWidth.
-    // Instead fit the rasterized line horizontally, keeping the anchor fixed.
-    // This same padded line box gives shadows their device-space alpha mask.
+  // The host has no maxWidth parameter. Fit the rasterized line in user
+  // space, then let Core apply the active transform, clip and shadow once.
+  private drawFittedText(text: string, x: number, y: number, scale: number, metrics: DomTextMetrics, stroke: boolean): void {
     const m = new Float64Array(6)
     geaDomCanvasGetTransform(this.id, m)
     const k = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]))
     if (k === 0) return
-    const sigma = shadow ? this.shadowBlur / 2 : 0
-    const pad = Math.ceil((metrics.fontBoundingBoxAscent + metrics.fontBoundingBoxDescent) * k * 1.5 + sigma * 3) + 2
+    const pad = Math.ceil((metrics.fontBoundingBoxAscent + metrics.fontBoundingBoxDescent) * k * 1.5) + 2
     const w = Math.ceil(metrics.width * k) + pad * 2, h = pad * 2
-    if (shadowSurface === null) shadowSurface = new DomCanvas(w, h)
-    const layer = shadowSurface
+    if (textSurface === null) textSurface = new DomCanvas(w, h)
+    const layer = textSurface
     if (layer.width < w || layer.height < h) layer.resize(Math.max(w, layer.width), Math.max(h, layer.height))
     const ctx = layer.getContext('2d')
     ctx.clearRect(0, 0, w, h)
@@ -528,22 +395,18 @@ export class DomCanvasRenderingContext2D {
     ctx.scale(k, k)
     const anchor = metrics.actualBoundingBoxLeft
     if (stroke) {
-      ctx.strokeStyle = shadow ? this.shadowColor : this.strokeStyle
+      ctx.strokeStyle = this.strokeStyle
       ctx.strokeText(text, pad / k + anchor, pad / k)
     } else {
-      ctx.fillStyle = shadow ? this.shadowColor : this.fillStyle
+      ctx.fillStyle = this.fillStyle
       ctx.fillText(text, pad / k + anchor, pad / k)
     }
     ctx.restore()
     const mask = ctx.getImageData(0, 0, w, h)
-    if (sigma > 0) blurAlpha(mask, sigma)
-    const dx = m[0] * x + m[2] * y + m[4] + (shadow ? this.shadowOffsetX : 0) - (pad + anchor * k) * scale
-    const dy = m[1] * x + m[3] * y + m[5] + (shadow ? this.shadowOffsetY : 0) - pad
-    geaDomCanvasSave(this.id)
-    this.resetTransform()
-    const drawn = geaDomCanvasDraw(this.id, bytesOf(mask.data), w, h, dx, dy, w * scale, h)
-    geaDomCanvasRestore(this.id)
-    if (!drawn) throw new Error('Could not composite the text bitmap')
+    const dx = x - (pad / k + anchor) * scale, dy = y - pad / k
+    if (!this.drawBitmap(bytesOf(mask.data), w, h, dx, dy, w * scale / k, h / k)) {
+      throw new Error('Could not composite the text bitmap')
+    }
   }
 
   createImageData(width: number, height: number): DomImageData {
@@ -570,7 +433,6 @@ export class DomCanvasRenderingContext2D {
   drawImage(source: DomCanvasImageSource, sx: number, sy: number, sw: number, sh: number, dx: number, dy: number, dw: number, dh: number): void
   drawImage(source: DomCanvasImageSource, x: number, y: number, w = source.width, h = source.height,
     destX?: number, destY?: number, destW?: number, destH?: number): void {
-    this.requireUnshadowed()
     const width = source.width, height = source.height
     const pixels = bytesOf(source.data)
     if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 ||
@@ -604,7 +466,35 @@ export class DomCanvasRenderingContext2D {
     if (dw < 0) { dx += dw; dw = -dw }
     if (dh < 0) { dy += dh; dh = -dh }
     if (dw === 0 || dh === 0) return
-    if (!geaDomCanvasDraw(this.id, bytes, sw, sh, dx, dy, dw, dh)) throw new Error('Could not draw the image')
+    if (!this.drawBitmap(bytes, sw, sh, dx, dy, dw, dh)) throw new Error('Could not draw the image')
+  }
+
+  private drawBitmap(bytes: Uint8Array, sw: number, sh: number, dx: number, dy: number, dw: number, dh: number): boolean {
+    if (this.state.smoothing || this.globalCompositeOperation !== 'source-over') {
+      return geaDomCanvasDraw(this.id, bytes, sw, sh, dx, dy, dw, dh, this.state.smoothing)
+    }
+    // The source-over fast path always filters magnification. Use Core's
+    // unfiltered copy operation to place the texels in device space, then
+    // composite at 1:1 with the destination's clip, alpha and shadows.
+    const w = this.canvas.width, h = this.canvas.height
+    if (!w || !h) return true
+    if (copySurface === null) copySurface = new DomCanvas(w, h)
+    const layer = copySurface
+    if (layer.width !== w || layer.height !== h) layer.resize(w, h)
+    const ctx = layer.getContext('2d')
+    ctx.resetTransform()
+    ctx.clearRect(0, 0, w, h)
+    ctx.globalCompositeOperation = 'copy'
+    const m = new Float64Array(6)
+    geaDomCanvasGetTransform(this.id, m)
+    ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5])
+    if (!geaDomCanvasDraw(ctx.id, bytes, sw, sh, dx, dy, dw, dh, false)) return false
+    const image = bytesOf(layer.data)
+    geaDomCanvasSave(this.id)
+    this.resetTransform()
+    const drawn = geaDomCanvasDraw(this.id, image, w, h, 0, 0, w, h, true)
+    geaDomCanvasRestore(this.id)
+    return drawn
   }
 }
 
@@ -616,44 +506,6 @@ export interface DomTextMetrics {
   actualBoundingBoxDescent: number
   fontBoundingBoxAscent: number
   fontBoundingBoxDescent: number
-}
-
-function blurAlpha(mask: DomImageData, sigma: number): void {
-  const width = mask.width, height = mask.height, bytes = mask.data
-  let color = 0
-  while (color < bytes.length && bytes[color + 3] === 0) color += 4
-  if (color === bytes.length) return
-  const red = bytes[color], green = bytes[color + 1], blue = bytes[color + 2]
-  const radius = Math.ceil(3 * sigma)
-  const weights = new Float32Array(2 * radius + 1)
-  let sum = 0
-  for (let k = -radius; k <= radius; k++) {
-    weights[k + radius] = Math.exp(-0.5 * (k / sigma) ** 2)
-    sum += weights[k + radius]
-  }
-  const row = new Float32Array(width * height)
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      let alpha = 0
-      for (let k = Math.max(-x, -radius); k <= Math.min(radius, width - x - 1); k++) {
-        alpha += weights[k + radius] * bytes[(y * width + x + k) * 4 + 3]
-      }
-      row[y * width + x] = alpha / sum
-    }
-  }
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      let alpha = 0
-      for (let k = Math.max(-y, -radius); k <= Math.min(radius, height - y - 1); k++) {
-        alpha += weights[k + radius] * row[(y + k) * width + x]
-      }
-      const p = (y * width + x) * 4
-      bytes[p] = red
-      bytes[p + 1] = green
-      bytes[p + 2] = blue
-      bytes[p + 3] = Math.round(alpha / sum)
-    }
-  }
 }
 
 export class DomCanvas implements DomCanvasImageSource {
@@ -684,7 +536,8 @@ export class DomCanvas implements DomCanvasImageSource {
   }
 }
 
-let shadowSurface: DomCanvas | null = null
+let textSurface: DomCanvas | null = null
+let copySurface: DomCanvas | null = null
 const namedCanvases = new Map<number, DomCanvas>()
 
 export function domCanvasById(name: string): DomCanvas | null {

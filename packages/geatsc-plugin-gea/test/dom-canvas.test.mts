@@ -17,7 +17,8 @@ test('all host declarations have typed bindings, including the native typed-arra
     assert.ok(native)
     const preamble = hostPreambles.get(native)
     assert.ok(preamble)
-    assert.ok(preamble.includes('#include "ui/dom_extras.h"'))
+    assert.ok(preamble.includes('#include "ui/canvas_element.h"'))
+    assert.ok(preamble.every(line => !line.includes('dom_extras') && !line.includes('dom::Canvas2D')))
     assert.ok(preamble.some(line => line.includes(native + '(')))
     assert.equal(hostNativeArrayFunctions.has(native), params.includes('Array') || params.includes('[]'))
   }
@@ -56,22 +57,36 @@ function withHost(bindings: Record<string, (...args: never[]) => unknown>, run: 
 test('repeated HUD lookup keeps the same context and resize clears its state', () => {
   const dimensions = [20, 10]
   const gradients: string[][] = []
+  const saved: string[][] = []
+  let active: string[] = []
   const draws: number[] = []
   withHost({
     geaDomCanvasFind: (name: string) => name === 'hud' ? 77 : -1,
     geaDomCanvasDimension: (id: number, width: boolean) => { assert.equal(id, 77); return dimensions[width ? 0 : 1] },
-    geaDomCanvasResize: (id: number, w: number, h: number) => { assert.equal(id, 77); dimensions[0] = w; dimensions[1] = h },
-    geaDomCanvasSetGradient: (id: number, stroke: boolean, kind: number, params: Float64Array, offsets: number[], colors: string[]) => {
+    geaDomCanvasResize: (id: number, w: number, h: number) => { assert.equal(id, 77); dimensions[0] = w; dimensions[1] = h; active = [] },
+    geaDomCanvasGradient: (kind: number, params: Float64Array) => {
+      if (kind === 1) assert.deepEqual([...params], [0, 0, 20, 10, 0, 0])
+      else {
+        assert.equal(kind, 2)
+        assert.deepEqual([...params], [0, 0, 0, 0, 0, 10])
+      }
+      return []
+    },
+    geaDomCanvasColorStop: (colors: string[], offset: number, color: string) => {
+      assert.equal(offset, colors.length)
+      colors.push(color)
+    },
+    geaDomCanvasSetGradient: (id: number, stroke: boolean, colors: string[]) => {
       assert.equal(id, 77)
       assert.equal(stroke, false)
-      assert.equal(kind, 1)
-      assert.deepEqual([...params], [0, 0, 20, 10, 0, 0])
-      assert.equal(offsets.length, colors.length)
-      gradients.push([...colors])
+      active = colors
     },
-    geaDomCanvasFillRect: (id: number) => draws.push(id),
-    geaDomCanvasSave: (id: number) => assert.equal(id, 77),
-    geaDomCanvasRestore: (id: number) => assert.equal(id, 77)
+    geaDomCanvasFillRect: (id: number) => {
+      draws.push(id)
+      if (active.length > 0) gradients.push([...active])
+    },
+    geaDomCanvasSave: (id: number) => { assert.equal(id, 77); saved.push(active) },
+    geaDomCanvasRestore: (id: number) => { assert.equal(id, 77); active = saved.pop() ?? [] }
   }, () => {
     assert.equal(domCanvasById('missing'), null)
     const hud = domCanvasById('hud')
@@ -129,47 +144,98 @@ test('straight RGBA read/write shares the clamped byte view and source crops pre
   })
 })
 
-test('SVG subpaths replay with the active transform and preserve the current path', () => {
+test('drawing selects the saved sampling mode and resize restores smoothing', () => {
+  const draws: boolean[] = []
+  withHost({
+    geaDomCanvasCompositeOperation: () => 'multiply',
+    geaDomCanvasDraw: (id: number, _bytes: Uint8Array, _w: number, _h: number, _x: number, _y: number,
+      _dw: number, _dh: number, smooth: boolean) => {
+      assert.equal(id, 17)
+      draws.push(smooth)
+      return true
+    },
+    geaDomCanvasResize: (id: number) => assert.equal(id, 17),
+    geaDomCanvasSave: (id: number) => assert.equal(id, 17),
+    geaDomCanvasRestore: (id: number) => assert.equal(id, 17)
+  }, () => {
+    const canvas = new DomCanvas(4, 4, 17)
+    const ctx = canvas.getContext('2d')
+    const image = ctx.createImageData(1, 1)
+    ctx.imageSmoothingEnabled = false
+    ctx.save()
+    ctx.imageSmoothingEnabled = true
+    ctx.drawImage(image, 0, 0, 2, 2)
+    ctx.restore()
+    ctx.drawImage(image, 0, 0, 2, 2)
+    canvas.resize(4, 4)
+    ctx.drawImage(image, 0, 0, 2, 2)
+    assert.deepEqual(draws, [true, false, true])
+  })
+})
+
+test('standalone SVG paths pass native handles without replaying or discarding the current path', () => {
   const calls: string[] = []
+  const svg = 'M0 13H57Q76 24 57 36L0 36Z m4 -2c1 2 3 4 5 6v.5Z'
+  const nativePath = { svg }
   const trace = (op: string) => (id: number, ...args: number[]) => {
     assert.equal(id, 4)
     calls.push(op + args.join(','))
   }
   withHost({
-    geaDomCanvasGetTransform: (id: number, data: Float64Array) => { assert.equal(id, 4); data.set([1, 0, 0, 1, 3, 5]) },
-    geaDomCanvasSetTransform: trace('matrix'),
+    geaDomCanvasPath: (data: string) => { assert.equal(data, svg); calls.push('parse'); return nativePath },
     geaDomCanvasBeginPath: trace('begin'),
-    geaDomCanvasSave: trace('save'),
-    geaDomCanvasRestore: trace('restore'),
     geaDomCanvasMoveTo: trace('M'),
     geaDomCanvasLineTo: trace('L'),
-    geaDomCanvasQuadraticCurveTo: trace('Q'),
-    geaDomCanvasBezierCurveTo: trace('C'),
-    geaDomCanvasClosePath: trace('Z'),
+    geaDomCanvasArcTo: trace('arcTo'),
+    geaDomCanvasRoundRect: trace('roundRect'),
     geaDomCanvasStroke: trace('stroke'),
-    geaDomCanvasFill: (id: number, evenOdd: boolean) => { assert.equal(id, 4); calls.push(evenOdd ? 'even' : 'nonzero') }
+    geaDomCanvasFillPath: (id: number, path: object, evenOdd: boolean) => {
+      assert.equal(id, 4)
+      assert.equal(path, nativePath)
+      calls.push(evenOdd ? 'even' : 'nonzero')
+    },
+    geaDomCanvasClipPath: (id: number, path: object, evenOdd: boolean) => {
+      assert.equal(id, 4)
+      assert.equal(path, nativePath)
+      assert.equal(evenOdd, false)
+      calls.push('clip')
+    },
+    geaDomCanvasStrokePath: (id: number, path: object) => {
+      assert.equal(id, 4)
+      assert.equal(path, nativePath)
+      calls.push('standalone stroke')
+    }
   }, () => {
     const ctx = new DomCanvas(3, 2, 4).getContext('2d')
     ctx.beginPath()
     ctx.moveTo(6, 8)
     ctx.lineTo(7, 9)
-    ctx.fill(new DomPath2D('M0 13H57Q76 24 57 36L0 36Z m4 -2c1 2 3 4 5 6v.5Z'), 'evenodd')
+    const path = new DomPath2D(svg)
+    ctx.fill(path, 'evenodd')
+    ctx.stroke(path)
+    ctx.clip(path)
     ctx.stroke()
-    assert.deepEqual(calls, [
-      'begin', 'save', 'M0,13', 'L57,13', 'Q76,24,57,36', 'L0,36', 'Z',
-      'M4,11', 'C5,13,7,15,9,17', 'L9,17.5', 'Z', 'restore', 'even',
-      'begin', 'save', 'matrix1,0,0,1,3,5', 'M6,8', 'matrix1,0,0,1,3,5', 'L7,9', 'restore', 'stroke'
-    ])
-    assert.throws(() => new DomPath2D('M0 0L1'), /Invalid SVG coordinate/)
-    assert.throws(() => new DomPath2D('M0 0A'), /Unsupported SVG path command/)
+    assert.deepEqual(calls, ['begin', 'M6,8', 'L7,9', 'parse', 'even', 'standalone stroke', 'clip', 'stroke'])
+    calls.length = 0
+    ctx.beginPath()
+    ctx.moveTo(2, 1)
+    ctx.arcTo(6, 1, 6, 9, 2)
+    ctx.roundRect(2, 3, -8, 6, 10)
+    assert.throws(() => ctx.arcTo(1, 1, 2, 2, -1), RangeError)
+    assert.throws(() => ctx.roundRect(1, 1, 2, 2, -1), RangeError)
+    ctx.stroke()
+    assert.deepEqual(calls, ['begin', 'M2,1', 'arcTo6,1,6,9,2', 'roundRect2,3,-8,6,10', 'stroke'])
   })
 })
 
-test('text spacing, shadow blur and maxWidth use the measured device-space glyph mask', () => {
+test('text spacing preserves native shadows and maxWidth fits the measured glyphs', () => {
   const painted: string[] = []
   let w = 0, h = 0
-  let blurred = false, compressed = false
+  const shadows: number[] = []
+  let compressed = false
   withHost({
+    geaDomCanvasSetShadowColor: (id: number, value: string) => assert.deepEqual([id, value], [4, '#101010']),
+    geaDomCanvasSetShadowBlur: (id: number, value: number) => { assert.equal(id, 4); shadows.push(value) },
     geaDomCanvasNew: () => 11,
     geaDomCanvasResize: (_id: number, width: number, height: number) => { w = width; h = height },
     geaDomCanvasDimension: (_id: number, width: boolean) => width ? w : h,
@@ -198,18 +264,15 @@ test('text spacing, shadow blur and maxWidth use the measured device-space glyph
       return true
     },
     geaDomCanvasDraw: (id: number, bytes: Uint8Array, width: number, height: number, x: number, y: number, dw: number, dh: number) => {
-      if (blurred) {
-        const pad = height / 2
-        assert.deepEqual([id, x, y, dw, dh], [4, 5 - pad / 2, 10 - pad, width / 2, height])
-        assert.equal(dw - pad, 6)
-        compressed = true
-        return true
-      }
+      const pad = height / 2
       assert.deepEqual([id, width, height], [4, w, h])
+      assert.deepEqual([id, x, y, dw, dh], [4, 5 - pad / 2, 10 - pad, width / 2, height])
+      assert.equal(dw - pad, 6)
       const offset = (width + 1) * 4
       assert.equal(bytes[offset], 16)
-      assert.ok(bytes[offset + 3] < 255 && bytes[offset + 3] > bytes[offset + 7] && bytes[offset + 7] > 0)
-      blurred = true
+      assert.equal(bytes[offset + 3], 255)
+      assert.equal(bytes[offset + 7], 0)
+      compressed = true
       return true
     }
   }, () => {
@@ -219,11 +282,12 @@ test('text spacing, shadow blur and maxWidth use the measured device-space glyph
     ctx.shadowBlur = 2
     assert.equal(ctx.measureText('ab').width, 12)
     ctx.fillText('ab', 5, 10)
-    assert.equal(blurred, true)
-    assert.deepEqual(painted, ['11,a,0', '11,b,6', '4,a,0', '4,b,6'])
+    assert.deepEqual(shadows, [2])
+    assert.deepEqual(painted, ['4,a,0', '4,b,6'])
     ctx.shadowBlur = 0
     ctx.fillText('ab', 5, 10, 6)
     assert.equal(compressed, true)
-    assert.deepEqual(painted.slice(4), ['11,a,0', '11,b,6'])
+    assert.deepEqual(shadows, [2, 0])
+    assert.deepEqual(painted.slice(2), ['11,a,0', '11,b,6'])
   })
 })
