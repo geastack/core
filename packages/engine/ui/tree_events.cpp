@@ -71,7 +71,7 @@ void applyAudioAttribute(Tree &tree, int node, const char *name, const char *val
 // Index order mirrors NodeEventListeners' slots and is kept in sync by
 // setEventListener (on the empty->set transition) and NodeEventListeners::clear()
 // (which every removal path calls).
-constexpr int kEventTypeCount = 23;
+constexpr int kEventTypeCount = 24;
 #if GEA_UI_NODE_LISTENERS
 int g_listenerTypeCounts[kEventTypeCount] = {};
 EventListenerId g_nextEventListenerId = 1;

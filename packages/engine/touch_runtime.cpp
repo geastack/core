@@ -14,6 +14,8 @@
 #include <exception>
 
 #include <cstring>
+#include <chrono>
+#include <cstdlib>
 
 #if defined(GEA_EMBEDDED_COMPARISON_BENCHMARK) && GEA_EMBEDDED_COMPARISON_BENCHMARK
 // Optional target diagnostic: actual consumption, after move-cache coalescing.
@@ -249,6 +251,17 @@ public:
 			if (!dragged_ && !activeDefaultPrevented_ && activeTargetId_ >= 0) {
 				if (!keyboardDismissTap) dispatchPointer(PointerEventType::Click, activeTargetId_, lastX_, lastY_, false, 1, true, event.data);
 				if(dispatchTicket!=primaryTicket_ || retireInvalidPrimary(primaryEnding_))return true;
+			}
+			// dblclick follows the web: a pointerdown preventDefault() (a knob
+			// starting a drag) cancels neither click counting nor dblclick, so
+			// it is decided on every still release, not only clicking ones.
+			if (!dragged_ && activeTargetId_ >= 0 && !keyboardDismissTap) {
+				if (isSecondClick(activeTargetId_, lastX_, lastY_)) {
+					dispatchPointer(PointerEventType::DblClick, activeTargetId_, lastX_, lastY_, false, 1, true, event.data);
+					if(dispatchTicket!=primaryTicket_ || retireInvalidPrimary(primaryEnding_))return true;
+				}
+			}
+			if (!dragged_ && !activeDefaultPrevented_ && activeTargetId_ >= 0) {
 				// Focus management — set the active input if the tap
 				// landed on one (or the closest input ancestor); clear
 				// focus on taps outside any input.
@@ -511,6 +524,33 @@ private:
 	  event.changedTouches[0] = event.touches[0];
 	  gea::embedded::ui::Tree::instance().dispatchEvent(event);
 	  return event.defaultPrevented;
+  }
+
+  // The first click of a possible pair: where and when it landed. A second still
+  // release on the same element within kDoubleClickMs and kDoubleClickSlop px is a
+  // double click; the pair then resets, so a third click starts a new pair.
+  static constexpr long long kDoubleClickMs = 500;
+  static constexpr int kDoubleClickSlop = 8;
+  inline static int firstClickTarget_ = -1;
+  inline static int firstClickX_ = 0;
+  inline static int firstClickY_ = 0;
+  inline static std::chrono::steady_clock::time_point firstClickAt_{};
+
+  static bool isSecondClick(int targetId, int x, int y)
+  {
+	  const auto now = std::chrono::steady_clock::now();
+	  const long long sinceMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - firstClickAt_).count();
+	  const bool paired = firstClickTarget_ == targetId && sinceMs <= kDoubleClickMs &&
+	                      std::abs(x - firstClickX_) <= kDoubleClickSlop && std::abs(y - firstClickY_) <= kDoubleClickSlop;
+	  if (paired) {
+		  firstClickTarget_ = -1;
+		  return true;
+	  }
+	  firstClickTarget_ = targetId;
+	  firstClickX_ = x;
+	  firstClickY_ = y;
+	  firstClickAt_ = now;
+	  return false;
   }
 
   static TouchPoint makeTouchPoint(int targetId, int x, int y, int identifier = 1)

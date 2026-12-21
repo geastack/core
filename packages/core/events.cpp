@@ -69,6 +69,8 @@ const char *PointerEvent::typeName() const
 		return "wheel";
 	case PointerEventType::Close:
 		return "close";
+	case PointerEventType::DblClick:
+		return "dblclick";
 	}
 	return "";
 }

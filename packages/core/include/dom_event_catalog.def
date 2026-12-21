@@ -28,6 +28,7 @@ GEA_DOM_NODE_EVENT(play, 19)
 GEA_DOM_NODE_EVENT(pause, 20)
 GEA_DOM_NODE_EVENT(stop, 21)
 GEA_DOM_NODE_EVENT(marker, 22)
+GEA_DOM_NODE_EVENT(dblclick, 23)
 // Document-only extra names are also accepted by Window.
 GEA_DOM_DOCUMENT_EVENT(rotary)
 GEA_DOM_WINDOW_EVENT(blur)
