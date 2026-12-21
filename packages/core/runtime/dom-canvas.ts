@@ -9,6 +9,8 @@ declare function geaDomCanvasSetFillStyle(id: number, value: string): void
 declare function geaDomCanvasSetStrokeStyle(id: number, value: string): void
 declare function geaDomCanvasFillStyle(id: number): string
 declare function geaDomCanvasStrokeStyle(id: number): string
+// Gradient stops are copied into native paint storage.
+/** @gea-host-no-property-writes */
 declare function geaDomCanvasSetGradient(id: number, stroke: boolean, kind: number, parameters: Float64Array, offsets: number[], colors: string[]): void
 declare function geaDomCanvasSetFont(id: number, value: string): void
 declare function geaDomCanvasFont(id: number): string
@@ -35,6 +37,8 @@ declare function geaDomCanvasScale(id: number, x: number, y: number): void
 declare function geaDomCanvasRotate(id: number, radians: number): void
 declare function geaDomCanvasSetTransform(id: number, a: number, b: number, c: number, d: number, e: number, f: number): void
 declare function geaDomCanvasTransform(id: number, a: number, b: number, c: number, d: number, e: number, f: number): void
+// The native transform is copied into six caller-owned elements.
+/** @gea-host-typed-array-element-writes */
 declare function geaDomCanvasGetTransform(id: number, matrix: Float64Array): void
 declare function geaDomCanvasResetTransform(id: number): void
 declare function geaDomCanvasClearRect(id: number, x: number, y: number, width: number, height: number): void
@@ -54,9 +58,14 @@ declare function geaDomCanvasStroke(id: number): void
 declare function geaDomCanvasClip(id: number, evenOdd: boolean): void
 declare function geaDomCanvasFillText(id: number, text: string, x: number, y: number): void
 declare function geaDomCanvasStrokeText(id: number, text: string, x: number, y: number): void
+// Text metrics and pixel reads fill caller buffers. Pixel uploads only read their inputs.
+/** @gea-host-typed-array-element-writes */
 declare function geaDomCanvasMeasure(id: number, text: string, metrics: Float64Array): void
+/** @gea-host-typed-array-element-writes */
 declare function geaDomCanvasRead(id: number, x: number, y: number, width: number, height: number, bytes: Uint8Array): boolean
+/** @gea-host-no-property-writes */
 declare function geaDomCanvasWrite(id: number, bytes: Uint8Array, width: number, height: number, x: number, y: number): boolean
+/** @gea-host-no-property-writes */
 declare function geaDomCanvasDraw(id: number, bytes: Uint8Array, width: number, height: number, x: number, y: number, dw: number, dh: number): boolean
 
 export type DomCanvasTextAlign = 'start' | 'end' | 'left' | 'right' | 'center'
