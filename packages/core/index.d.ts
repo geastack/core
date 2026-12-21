@@ -956,6 +956,7 @@ export interface Document {
    * @gea-host-fresh-result-no-enumerable-own-properties
    * @gea-host-fresh-result-default-primitive-coercion
    * @gea-host-fresh-result-absent-property push
+   * @gea-host-no-property-writes
    */
   createElement(tag: 'audio'): HTMLAudioElement
   /**
