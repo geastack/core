@@ -824,6 +824,7 @@ export interface Element extends Node {
   /** Bounded native selector grammar; malformed/unsupported selectors refuse. */
   matches(selector: string): boolean
   closest<E extends Element = Element>(selector: string): E | null
+  /** @gea-host-no-property-writes */
   querySelector(selector: string): Element | null
   /** @gea-host-fresh-ordinary-result */
   querySelectorAll(selector: string): readonly Element[]
@@ -3870,6 +3871,7 @@ export declare function fetchUploadSent(id: number): number
 export declare function fetchUploadTotal(id: number): number
 
 declare global {
+  /** @gea-host-no-property-writes */
   function fetch(url: string, init?: FetchRequestInit): FetchResponse
   /** @gea-host-no-property-writes */
   function fetchAsync(url: string, init?: FetchRequestInit): number
