@@ -4,6 +4,8 @@
 }
 
 .rows {
+  position: relative;
+  overflow: scroll;
   width: 100vw;
   height: 400px;
 }

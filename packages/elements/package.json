@@ -26,10 +26,6 @@
       "types": "./components/CameraView.d.ts",
       "default": "./components/CameraView.tsx"
     },
-    "./components/VirtualList": {
-      "types": "./components/VirtualList.d.ts",
-      "default": "./components/VirtualList.tsx"
-    },
     "./package.json": "./package.json"
   },
   "files": [

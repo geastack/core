@@ -129,10 +129,8 @@ bool isSlotRepositionCandidate(const TreeState &state, int node, int scrollNode)
 	const Node &n = state.nodes[node];
 	if (n.parent != scrollNode) return false;
 	if (state.nodes[scrollNode].type != NodeType::VirtualList) return false;
-	// The list is the slot's containing block only when it is itself positioned
-	// (matches containingBlockForAbsoluteNode in the layout engine).
-	const auto parentPosition = state.nodes[scrollNode].computedStyle().position;
-	if (parentPosition != 1 && parentPosition != 2) return false;
+	// VirtualList itself establishes the containing block, even when static
+	// (see containingBlockForAbsoluteNode in layout.cpp).
 	if (n.computedStyle().position != 1) return false;
 	// Anchored via top/bottom (the windowed axis); refresh() recomputes y from
 	// these offsets directly.
@@ -620,6 +618,13 @@ int RootScrollOnlyRefresh::refreshNode(int root,
 		Node *n = &state.nodes[i];
 		if (!n->render.dirty || i == foundNode) continue;
 
+		// Both layout snapshots still have the old size until layout runs.
+		// A recycled row with a new explicit height needs its children laid
+		// out again, even if its previous and current boxes still agree.
+		if (n->parent == foundNode && state.nodes[foundNode].type == NodeType::VirtualList &&
+		    n->computedStyle().height != kUnset && n->computedStyle().height != n->layout.height)
+			return -1;
+
 		if (isSlotRepositionCandidate(state, i, foundNode)) {
 			if (*slotCount >= kMaxSlotRepositionNodes) return -1;
 			slotNodes[(*slotCount)++] = i;
@@ -712,6 +717,159 @@ void RootScrollOnlyRefresh::shiftDescendantLayoutX(int id, int dx)
 		shiftDescendantLayoutX(c, dx);
 	}
 }
+
+#if GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH
+extern unsigned gTreeRefreshSerial;
+
+// A slot rebind rebuilds the display list, even for stationary controls above
+// the list. Retain the exact header paint sequence, including owned text bytes
+// (the strings in a command are borrowed). If only text changed, repaint the
+// union of its old and new bounds. Unknown commands or overflow use full bands.
+struct HeaderDamage {
+	int top, bottom, left, right;
+};
+
+static HeaderDamage compareHeader(int height, int width, bool adjacent)
+{
+	struct Entry {
+		DisplayCommandType type;
+		std::uint8_t alpha;
+		int16_t x, y, w, h;
+		unsigned char payload[sizeof(DisplayCommand::text)];
+		char text[64];
+	};
+	GEA_EXT_BSS static Entry saved[32];
+	static int previousCount = -1;
+	static int previousHeight = 0;
+	const HeaderDamage full{0, height, 0, width};
+	HeaderDamage damage{height, 0, width, 0};
+	if (!height) {
+		previousCount = -1;
+		return damage;
+	}
+	bool same = adjacent && height == previousHeight && previousCount >= 0;
+	previousHeight = height;
+	int count = 0, skip = 0;
+	std::uint8_t alpha = 255;
+	auto &list = DisplayList::instance();
+	for (int i = 0; i < list.commandCount(); ++i) {
+		const auto &c = *list.commandAt(i);
+		// Record effective alpha on draws. A text run alone can emit two
+		// SetAlpha commands, neither of which paints any pixels.
+		if (c.type == DisplayCommandType::SetAlpha) { alpha = c.alpha.alpha; continue; }
+		if (skip) {
+			if (c.type == DisplayCommandType::PushClip) ++skip;
+			if (c.type == DisplayCommandType::PopClip) --skip;
+			continue;
+		}
+		if (c.type == DisplayCommandType::PushClip && c.clip.y >= height) {
+			skip = 1;
+			continue;
+		}
+		Entry next{};
+		next.type = c.type;
+		auto save = [&](const auto &data) {
+			static_assert(sizeof(data) <= sizeof(next.payload));
+			std::memcpy(next.payload, &data, sizeof(data));
+		};
+		if (c.type == DisplayCommandType::PushClip) save(c.clip);
+		else if (c.type != DisplayCommandType::PopClip) {
+			if (c.by >= height || c.by + c.bh <= 0) continue;
+			next.alpha = alpha;
+			next.x = c.bx; next.y = c.by; next.w = c.bw; next.h = c.bh;
+			if (c.textClipOwner >= 0 || c.textDecorationInk) { previousCount = -1; return full; }
+			if (c.type == DisplayCommandType::FillRect) save(c.fill);
+			else if (c.type == DisplayCommandType::FillRoundedRect) save(c.fillRoundedRect);
+			else if (c.type == DisplayCommandType::DrawText && c.text.text &&
+			         std::strlen(c.text.text) < sizeof(next.text)) {
+				auto text = c.text;
+				text.text = nullptr;
+				save(text);
+				std::strcpy(next.text, c.text.text);
+			} else { previousCount = -1; return full; }
+		}
+		if (count >= static_cast<int>(sizeof(saved) / sizeof(saved[0]))) { previousCount = -1; return full; }
+		auto &old = saved[count++];
+		if (same && std::memcmp(&old, &next, sizeof(next)) != 0) {
+			if (old.type != DisplayCommandType::DrawText || next.type != old.type) same = false;
+			else {
+				damage.top = std::min<int>(damage.top, std::min(old.y, next.y) - 2);
+				damage.bottom = std::max({damage.bottom, old.y + old.h + 2, next.y + next.h + 2});
+				damage.left = std::min<int>(damage.left, std::min(old.x, next.x) - 2);
+				damage.right = std::max({damage.right, old.x + old.w + 2, next.x + next.w + 2});
+			}
+		}
+		old = next;
+	}
+	same = same && count == previousCount;
+	previousCount = count;
+	return same ? damage : full;
+}
+
+// Compare the final display lists, including overlays and the thumb. Text,
+// clipped fills and other nonuniform rows are always sent. A recycled slot
+// changes command ids, so compare exact colors, never ids or hashes.
+int RootScrollOnlyRefresh::changedBands(int node, int width, int height, Band (&bands)[4])
+{
+	const auto &n = treeState().nodes[node];
+	if (!VirtualListRenderer::supportsBands(n, width, height))
+		return 0;
+	GEA_EXT_BSS static std::uint16_t rows[2][GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH];
+	GEA_EXT_BSS static std::uint16_t ink[2][GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH];
+	static unsigned serial = 0;
+	static int lastNode = -1, lastWidth = 0, lastHeight = 0;
+	auto *now = rows[gTreeRefreshSerial & 1];
+	const auto *previous = rows[(gTreeRefreshSerial & 1) ^ 1];
+	if (width > 65535 || !DisplayList::instance().solidScrollRows(width, height, now, ink[gTreeRefreshSerial & 1])) return 0;
+	const bool adjacent = serial + 1 == gTreeRefreshSerial && node == lastNode &&
+	                      width == lastWidth && height == lastHeight;
+	serial = gTreeRefreshSerial;
+	lastNode = node;
+	lastWidth = width;
+	lastHeight = height;
+	const auto header = compareHeader(n.layout.y, width, adjacent);
+	if (!adjacent) return 0;
+
+	// Keep the three widest gaps. At six or more windows the driver can
+	// coalesce everything into one full upload. Each new window drains DMA.
+	int count = 0;
+	if (header.bottom > header.top && header.right > 0 && header.left < width)
+		bands[count++] = {std::max(0, header.top), std::min<int>(n.layout.y, header.bottom) - 1, 0};
+	for (int y = n.layout.y; y < height; ++y) {
+		if (now[y] == previous[y] && !ink[0][y] && !ink[1][y]) continue;
+		if (count && y - bands[count - 1].last <= 12) {
+			bands[count - 1].last = y;
+			continue;
+		}
+		if (count == 4) {
+			int gap = y - bands[3].last, merge = 4;
+			for (int i = 1; i < 4; ++i) {
+				const int candidate = bands[i].first - bands[i - 1].last;
+				if (candidate < gap) { gap = candidate; merge = i; }
+			}
+			if (merge == 4) { bands[3].last = y; continue; }
+			bands[merge - 1].last = bands[merge].last;
+			for (int i = merge; i < 3; ++i) bands[i] = bands[i + 1];
+			--count;
+		}
+		bands[count++] = {y, y, 0};
+	}
+	// The panel transfer starts at column zero. Only omit a suffix if
+	// both frames have the same opaque background there. Align to a
+	// cache line for RGB565 DMA, keeping old as well as new text bounds.
+	for (int i = 0; i < count; ++i) {
+		bands[i].left = bands[i].last < n.layout.y ? std::max(0, header.left) & ~31 : 0;
+		int end = 0;
+		for (int y = bands[i].first; y <= bands[i].last; ++y) {
+			if (y < n.layout.y) { end = std::max(end, header.right); continue; }
+			if (now[y] != previous[y]) { end = width; break; }
+			end = std::max<int>(end, std::max(ink[0][y], ink[1][y]));
+		}
+		bands[i].right = std::min(width, (end + 31) & ~31) - 1;
+	}
+	return count;
+}
+#endif
 
 int RootScrollOnlyRefresh::refresh(int root, int width, int height)
 {
@@ -1273,6 +1431,33 @@ int RootScrollOnlyRefresh::refresh(int root, int width, int height)
 	GEA_REFRESH_PERF(perf.rootScrollExtraReplayUs += refreshPerfNowUs() - extraReplayStartUs);
 	DisplayList::instance().endRegionReplay();
 
+	auto finishScroll = [&]() {
+		const std::int64_t snapshotStartUs = refreshPerfNowUs();
+		LayoutSnapshot::captureNodes(gScrollFrameDirty.data(), static_cast<int>(gScrollFrameDirty.size()), scroll_node);
+		GEA_REFRESH_PERF(perf.rootScrollSnapshotUs += refreshPerfNowUs() - snapshotStartUs);
+#if GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH
+		// Snapshot before rebinding so a new child stays dirty for the next layout.
+		if (VirtualListRenderer::supportsBands(*n, width, height) && state.inputTickRequired)
+			VirtualListRenderer::updateWindow(scroll_node, true);
+#endif
+	};
+#if GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH
+	Band bands[4];
+	const int count = !horizontal && !kSelfFlushingScroll && !framebufferStale && blitScroll
+	                      ? changedBands(scroll_node, width, height, bands) : 0;
+	if (count) {
+		for (int i = 0; i < count; ++i)
+			damageRects[i] = {bands[i].left, bands[i].first, bands[i].right, bands[i].last};
+		// Pixels and damage are final. Use the time before scanout reaches
+		// the lower bands to prepare the next hidden row. Doing this after
+		// the blocking upload charges both creation and layout to the next tick.
+		finishScroll();
+		const std::int64_t start = refreshPerfNowUs();
+		gea::platform::display::Display::flushRects(damageRects, count);
+		GEA_REFRESH_PERF(perf.rootScrollFlushUs += refreshPerfNowUs() - start);
+		return 1;
+	}
+#endif
 	const std::int64_t flushStartUs = refreshPerfNowUs();
 	if (kSelfFlushingScroll && !damageOverflow) {
 		if (damageCount > 0)
@@ -1283,9 +1468,7 @@ int RootScrollOnlyRefresh::refresh(int root, int width, int height)
 	GEA_REFRESH_PERF(perf.rootScrollFlushUs += refreshPerfNowUs() - flushStartUs);
 	if (framebufferStale) noteFusedFramebufferCurrent();
 
-	const std::int64_t snapshotStartUs = refreshPerfNowUs();
-	LayoutSnapshot::captureNodes(gScrollFrameDirty.data(), static_cast<int>(gScrollFrameDirty.size()), scroll_node);
-	GEA_REFRESH_PERF(perf.rootScrollSnapshotUs += refreshPerfNowUs() - snapshotStartUs);
+	finishScroll();
 
 	return 1;
 }

@@ -347,6 +347,8 @@ void rootScrollImageHoldTick();
 		// Per viewport row: what a horizontal scroll leaves unchanged, or 0
 		// (DisplayCommandReplayer::scrollRowSignatures).
 		bool scrollRowSignatures(int vx, int vy, int vw, int vh, std::uint32_t *sig);
+		// Opaque base color and exclusive right edge of any overlying ink.
+		bool solidScrollRows(int width, int height, std::uint16_t *rows, std::uint16_t *ink);
 		void endRegionReplay();
 		// A list filtered by beginRegionReplay() is in force (replay() uses it for
 		// any clip inside the rect it was filtered for).
@@ -559,7 +561,8 @@ void rootScrollImageHoldTick();
 		// absolute descendant's containing block escapes the scope, or the
 		// scope's own dims changed as a result (its content no longer fits the
 		// same box, so ancestors need reflow after all).
-		bool layoutNodeScoped(int scope, int treeRoot);
+		// A hidden absolute row can change height without resizing its list.
+		bool layoutNodeScoped(int scope, int treeRoot, bool measuringHiddenRow = false);
 		void repositionChildren(int id);
 		// The box `id`'s children were last laid out for in this pass (layout.cpp).
 		bool childrenLaidFor(int id) const;
@@ -761,6 +764,16 @@ void rootScrollImageHoldTick();
 		static void configureAttribute(int node, const char *name, const char *value);
 		static int itemCount(int node);
 		static int virtualContentHeight(int node, int rowHeight);
+		static void updateWindow(int node, bool overscanOnly = false);
+#if GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH
+		static bool supportsBands(const Node &n, int width, int height)
+		{
+			const auto &box = n.layout;
+			return n.type == NodeType::VirtualList && box.x == 0 && box.width == width &&
+			       height <= GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH && box.y >= 0 &&
+			       box.y < height && box.height == height - box.y;
+		}
+#endif
 		// Last measured row height (first slot child's rendered CSS layout height),
 		// cached by virtualContentHeight(). Surfaced to the app as the element's
 		// `rowHeight` property so it positions slots from one source of truth.
@@ -768,7 +781,7 @@ void rootScrollImageHoldTick();
 		static int scrollTop(int node);
 		static int previousScrollTop(int node);
 		static int scrollMaxY(int node);
-		static bool setScrollTop(int node, int scrollTop);
+		static bool setScrollTop(int node, int scrollTop, bool momentum = false);
 		static void captureSnapshot(int node);
 	};
 

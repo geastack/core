@@ -1,27 +1,17 @@
-import { Store, type VirtualListElement } from '@geastack/core'
-import { VirtualList } from '@geastack/elements'
-
-// The @geastack/elements VirtualList used the way its README shows: the app
-// keeps scrollTop in a Store and copies the element's offset back on scroll.
-class RowsStore extends Store {
-  scrollTop = 0
+function messages() {
+  const items: number[] = []
+  for (let i = 0; i < 100; i++) items.push(i)
+  return items
 }
 
-const rows = new RowsStore()
+function Message(props: { index: number }) {
+  return <div style={{ height: props.index % 2 === 0 ? 30 : 50 }}><span class="row-label">{'Row ' + props.index}</span></div>
+}
 
 export function Rows() {
   return (
-    <VirtualList
-      id="rows"
-      class="rows"
-      itemCount={100}
-      itemHeight={40}
-      scrollTop={rows.scrollTop}
-      itemTemplate={(index) => <span class="row-label">{'Row ' + index}</span>}
-      onScroll={() => {
-        const list = document.getElementById('rows') as VirtualListElement | null
-        if (list) rows.scrollTop = list.scrollTop
-      }}
-    />
+    <virtual-list id="rows" class="rows" slotCount={26}>
+      {messages().map(item => <Message index={item} />)}
+    </virtual-list>
   )
 }

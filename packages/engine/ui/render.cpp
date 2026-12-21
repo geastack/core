@@ -11090,10 +11090,13 @@ int gLastScrollUiFrame = -1000;
 			// those fills in paint order; any other draw reaching the row, or a fill
 			// cut short of either edge, makes it 0. False when it cannot tell (a
 			// filter blur, a clip stack too deep).
-			static bool scrollRowSignatures(int vx, int vy, int vw, int vh, std::uint32_t *sig)
+			template <bool vertical = false, typename Row>
+			static bool scrollRowSignatures(int vx, int vy, int vw, int vh, Row *sig, std::uint16_t *ink = nullptr)
 			{
 				const int vx1 = vx + vw - 1, vy1 = vy + vh - 1;
-				for (int r = 0; r < vh; ++r) sig[r] = 2166136261u;
+				for (int r = 0; r < vh; ++r) sig[r] = vertical ? 0u : 2166136261u;
+				// Until an opaque fill establishes the base, the entire row is uncertain.
+				if constexpr (vertical) std::fill_n(ink, vh, vw);
 				constexpr int kDepth = 64;
 				int clipX0[kDepth], clipY0[kDepth], clipX1[kDepth], clipY1[kDepth];
 				int depth = 0, alpha = 255;
@@ -11140,6 +11143,24 @@ int gLastScrollUiFrame = -1000;
 					}
 					if (curX0 > curX1 || curY0 > curY1) continue;
 					if (c.bx > curX1 || c.by > curY1 || c.bx + c.bw - 1 < curX0 || c.by + c.bh - 1 < curY0) continue;
+					if constexpr (vertical) {
+						// Exact native colors survive command reordering on a slot
+						// rebind. Black is an ordinary RGB565 color.
+						if (c.type == DisplayCommandType::FillRect && alpha == 255 && c.textClipOwner < 0 &&
+						    curX0 == vx && curX1 == vx1 && c.fill.x <= vx && c.fill.x + c.fill.w - 1 >= vx1) {
+							const int last = std::min(curY1, c.fill.y + c.fill.h - 1);
+							for (int y = std::max<int>(curY0, c.fill.y); y <= last; ++y) {
+								sig[y - vy] = static_cast<std::uint16_t>(c.fill.color);
+								ink[y - vy] = 0;
+							}
+						} else {
+							const int right = std::min(curX1 + 1, c.bx + c.bw) - vx;
+							const int bottom = std::min(curY1, c.by + c.bh - 1);
+							for (int y = std::max<int>(curY0, c.by); y <= bottom; ++y)
+								ink[y - vy] = std::max<int>(ink[y - vy], right);
+						}
+						continue;
+					}
 					// Only a fill spanning the whole viewport width, with the clip
 					// leaving it whole, is the same at every offset.
 					const bool spans = curX0 <= vx && curX1 >= vx1;
@@ -15913,6 +15934,13 @@ int gLastScrollUiFrame = -1000;
 	{
 		lazyScrollFinish();
 		return DisplayCommandReplayer::scrollRowSignatures(vx, vy, vw, vh, sig);
+	}
+
+	bool DisplayList::solidScrollRows(int width, int height, std::uint16_t *rows, std::uint16_t *ink)
+	{
+		lazyScrollFinish();
+		if (commandOverflow() || staticBackdropActive() || GEA_PIXEL_FORMAT_IS_8888) return false;
+		return DisplayCommandReplayer::scrollRowSignatures<true>(0, 0, width, height, rows, ink);
 	}
 
 	bool DisplayList::beginRegionReplay()

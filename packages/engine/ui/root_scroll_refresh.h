@@ -18,6 +18,10 @@ public:
 	};
 
 	static int refresh(int root, int width, int height);
+#if GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH
+	struct Band { int first, last, right, left = 0; };
+	static int changedBands(int node, int width, int height, Band (&bands)[4]);
+#endif
 
 private:
 	static int refreshNode(int root,

@@ -836,11 +836,9 @@ export interface ButtonElement extends Element {
 
 export interface VirtualListElement extends Element {
   /**
-   * Measured row height in CSS px — the rendered layout height of the first
-   * slot child (driven entirely by the slot template's CSS). Read this to
-   * position/window the recycled slots from one source of truth instead of
-   * recomputing an item height in JS and hand-syncing it to the CSS. 0 until
-   * the first slot has been laid out.
+   * Fixed item height or the initial average measured by the lazy recycler,
+   * in native pixels. Manual lists report their first slot's measured height.
+   * Zero before layout.
    */
   readonly rowHeight: number
 }
@@ -3519,6 +3517,9 @@ export interface NativeVirtualListProps extends NativeEventAttributes {
   momentum?: boolean | string
   itemCount?: number | string
   itemHeight?: number | string
+  /** Preferred recycling pool size (default 16). */
+  slotCount?: number
+  'slot-count'?: number
   /** Rows of different heights: the scrolled height, summed by the app (else item-count times the first slot's). */
   contentHeight?: number | string
   labelPrefix?: string

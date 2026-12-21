@@ -7,6 +7,7 @@ CXX_BIN="${CXX:-clang++}"
 
 source "$ROOT/packages/core/test/native-test-common.sh"
 gea_require_app_project
+GEA_HOST_CXXFLAGS+=(-DGEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH=1440)
 
 mkdir -p "$BUILD_DIR"
 

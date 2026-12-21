@@ -2985,6 +2985,9 @@ namespace gea::embedded::ui
 		// rewrites the list as a whole.
 		DisplayList::instance().finishLazyScroll();
 		bool scrollFallbackRepaint = false;
+#if GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH && GEA_CSS_SCROLLING
+		int scrollingList = -1;
+#endif
 #if GEA_CSS_SCROLLING
 		// A rejected scroll blit still moves every descendant's geometry during
 		// layout. The reflow guard deliberately leaves those descendants clean
@@ -3000,6 +3003,11 @@ namespace gea::embedded::ui
 			     node.layout.scroll_y != node.layout.previous_scroll_y)) {
 				markDisplayListContentDirty();
 				scrollFallbackRepaint = true;
+#if GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH
+				if (framebufferReadable && !viewportChanged && !rasterResumed && !textClipDependencies &&
+				    VirtualListRenderer::supportsBands(node, width, height))
+					scrollingList = i;
+#endif
 				break;
 			}
 		}
@@ -3017,6 +3025,11 @@ namespace gea::embedded::ui
 		if (!Document::directCanvasContextUsed()) {
 			if (auto *rotCanvas = displayStateCanvas()) {
 				const int regionH = rotCanvas->scrollRegionH();
+				// Keep the rotation only when the list still owns exactly this region.
+#if GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH && GEA_CSS_SCROLLING
+				if (scrollingList < 0 || regionH != state.nodes[scrollingList].layout.height ||
+				    rotCanvas->scrollRegionY() != state.nodes[scrollingList].layout.y)
+#endif
 				if (regionH > 0 && !gea_display_scroll_region_persists()) {
 					const int regionY = rotCanvas->scrollRegionY();
 					gea::platform::display::Display::resetScrollRegion();
@@ -4215,6 +4228,21 @@ namespace gea::embedded::ui
 				coalesceHighCoverageDirtyRegions(flush_rects, &flush_rect_count, width, height);
 #endif
 		}
+#if GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH && GEA_CSS_SCROLLING
+		// A rebind needs layout, but most of the panel can still be unchanged.
+		// Narrow both replay and upload together, after dirty coalescing.
+		if (scrollingList >= 0 && !framebuffer_was_dirty && displayListFullRecord &&
+		    rect_count == 1 && rects[0].x0 == 0 && rects[0].y0 == 0 &&
+		    rects[0].x1 == width - 1 && rects[0].y1 == height - 1 && DirtyRegions::kMaxRects >= 4) {
+			RootScrollOnlyRefresh::Band bands[4];
+			const int count = RootScrollOnlyRefresh::changedBands(scrollingList, width, height, bands);
+			if (count) {
+				for (int i = 0; i < count; ++i)
+					rects[i] = flush_rects[i] = {bands[i].left, bands[i].first, bands[i].right, bands[i].last, -1};
+				rect_count = flush_rect_count = count;
+			}
+		}
+#endif
 		GEA_REFRESH_PERF(perf.treeDirtyCoalesceUs += refreshPerfNowUs() - dirtyCoalesceStartUs);
 
 		gea::platform::display::DisplayFlushRect flushRects[DirtyRegions::kMaxRects];

@@ -3862,6 +3862,20 @@ private:
 			break;
 		}
 		int content = VirtualListRenderer::virtualContentHeight(id_, rowHeight);
+		// Once the viewport and row boxes are known, grow a too-small
+		// preferred pool until it covers the viewport, including partial rows.
+		const auto *rare = rareDataFor(id_);
+		if (rare && rare->virtualList && rare->virtualList->pool) {
+			auto &pool = *rare->virtualList->pool;
+			while (pool.first >= 0 && pool.first + static_cast<int>(pool.slots.size()) < rare->virtualList->itemCount &&
+			       pool.top(pool.first + static_cast<int>(pool.slots.size())) < node_.layout.scroll_y + node_.layout.height) {
+				const auto before = pool.slots.size();
+				VirtualListRenderer::updateWindow(id_);
+				if (pool.slots.size() <= before) break;
+				positionAbsoluteChildren();
+				content = VirtualListRenderer::virtualContentHeight(id_, rowHeight);
+			}
+		}
 		if (content < node_.layout.height) content = node_.layout.height;
 		node_.layout.scroll_content_width = node_.layout.width;
 		node_.layout.scroll_content_height = content;
@@ -5067,7 +5081,7 @@ void LayoutEngine::settleChildren(int id)
 	}
 }
 
-bool LayoutEngine::layoutNodeScoped(int scope, int treeRoot)
+bool LayoutEngine::layoutNodeScoped(int scope, int treeRoot, bool measuringHiddenRow)
 {
 	Tree &tree = Tree::instance();
 	Node *nodes = tree.nodes();
@@ -5175,7 +5189,9 @@ bool LayoutEngine::layoutNodeScoped(int scope, int treeRoot)
 	layoutNode(scope, persistent.memo_avail_w, persistent.memo_avail_h);
 	const bool widthChanged = a.layout.width != prevW;
 	const bool heightChanged = a.layout.height != prevH;
-	if (widthChanged || heightChanged) {
+	const bool independentHeight = measuringHiddenRow && !widthChanged && a.layout.height > 0 &&
+	    a.computedStyle().position == 1 && a.parent >= 0 && nodes[a.parent].type == NodeType::VirtualList;
+	if (widthChanged || (heightChanged && !independentHeight)) {
 		// layoutNode() derives an auto-sized scope from its content. Restore an
 		// axis only when the parent genuinely owns that axis (stretch, grid,
 		// flex-grow/basis) or the scope has an explicit size. Otherwise the new

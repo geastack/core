@@ -8,6 +8,7 @@
 #include "tree_events.h"
 
 #include <array>
+#include <functional>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -187,7 +188,24 @@ struct NodeCustomPropertyStore {
 // scrolls over a virtual content height of itemCount * rowHeight. It carries no
 // app-specific row content: labels, fonts, colours and layout all come from the
 // child slots' own CSS, exactly like any other node.
+struct VirtualRowPool {
+	struct Slot { int node; int index; };
+	std::function<int(int)> factory;
+	std::function<void(int)> release;
+	std::vector<Slot> slots;
+	// Only rows that differ from the estimate need storage.
+	struct Correction { int index; int64_t delta; };
+	std::vector<Correction> corrections;
+	void measure(int index, int height);
+	int estimate = 0;
+	int first = -1;
+	int top(int index) const;
+};
+
 struct VirtualListNodeState {
+	std::unique_ptr<VirtualRowPool> pool;
+	int slotCount = 16;
+	int itemHeight = 0;
 	int32_t itemCount = 0;       // total virtual item count (item-count attribute)
 	int32_t rowHeight = 0;       // derived from the first slot child's CSS layout height
 	int32_t contentHeight = 0;   // content-height attribute: rows of varying height, summed by the app

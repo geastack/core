@@ -11,7 +11,7 @@ printf 'void __gea_top_level() {}\n' > "$BUILD_DIR/program.cpp"
 gea_build_native_test "$BUILD_DIR" "$BUILD_DIR/native-input-controller-retirement-test" "$ROOT/packages/core/test/test_native_input_controller_retirement.cpp"
 printf '%s\n' "${GEA_NATIVE_OBJECTS[@]}" > "$BUILD_DIR/native-input-controller-retirement-test.objects.txt"
 if [[ $# == 0 ]]; then
-  for mode in pressed drag momentum adoption; do
+  for mode in pressed drag momentum adoption handoff tail-x tail-y; do
     "$BUILD_DIR/native-input-controller-retirement-test" "$mode"
   done
 fi
