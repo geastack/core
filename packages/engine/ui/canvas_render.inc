@@ -88,6 +88,8 @@ namespace canvas2d
 {
 inline void apply(svg::Path &p, svg::Matrix m)
 {
+	for (auto &directions : p.directions)
+		for (auto &t : directions) t.transform(m);
 	for (auto &c : p.contours)
 		for (auto &v : c)
 			v = m.apply(v);
@@ -127,6 +129,14 @@ inline svg::Path dashed(const svg::Path &path, const std::vector<double> &patter
 						open = true;
 					}
 					result.contours.back().push_back(at(next));
+					if (s < path.directions.size() && j <= path.directions[s].size()) {
+						const auto &edge = path.directions[s][j - 1];
+						auto tangent = [&](double d) {
+							return svg::Point{float(edge.start.x + (edge.end.x - edge.start.x) * d / len),
+							                  float(edge.start.y + (edge.end.y - edge.start.y) * d / len)};
+						};
+						result.setTangents(result.contours.back().size() - 2, {tangent(t), tangent(next)});
+					}
 				}
 				remaining -= next - t;
 				t = next;

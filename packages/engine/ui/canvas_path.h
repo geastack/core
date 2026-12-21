@@ -65,8 +65,7 @@ class Path2D
 	explicit Path2D(const std::string &d)
 	{
 		svg::PathBuilder b(*data, {}, 0.05f);
-		svg::parsePathData(d.c_str(), b);
-		b.finish();
+		svg::parsePathData(d.c_str(), b, true);
 	}
 	static Path2D create() { return {}; }
 	static Path2D create(const Path2D &src)
@@ -166,6 +165,11 @@ class Path2D
 				v = m.apply(v);
 			data->contours.push_back(std::move(c));
 			data->closed.push_back(copy.closed[i]);
+			if (i < copy.directions.size()) {
+				for (auto &t : copy.directions[i]) t.transform(m);
+				data->directions.resize(data->contours.size());
+				data->directions.back() = std::move(copy.directions[i]);
+			}
 		}
 	}
 	void moveTo(double x, double y)
@@ -281,8 +285,27 @@ class Path2D
 		by /= lb;
 		const double cross = ax * by - ay * bx, d = r * (1 + ax * bx + ay * by) / std::abs(cross);
 		const double cx = x1 + d * ax - std::copysign(r, cross) * ay, cy = y1 + d * ay + std::copysign(r, cross) * ax;
-		arc(cx, cy, r, std::atan2(y1 + d * ay - cy, x1 + d * ax - cx), std::atan2(y1 + d * by - cy, x1 + d * bx - cx),
-			cross > 0);
+		const double start = std::atan2(y1 + d * ay - cy, x1 + d * ax - cx);
+		const double sweep = std::atan2(-cross, -ax * bx - ay * by);
+		const double radius = r * (std::hypot(m.a, m.b) + std::hypot(m.c, m.d));
+		const int steps = int(std::clamp(std::ceil(std::abs(sweep) * std::sqrt(radius / .1)), 4., 8192.));
+		auto tangent = [&](double angle) {
+			double sign = std::copysign(1., sweep);
+			double x = -sign * std::sin(angle), y = sign * std::cos(angle);
+			return Point{float(m.a * x + m.c * y), float(m.b * x + m.d * y)};
+		};
+		append(map(x1 + d * ax, y1 + d * ay));
+		auto previous = tangent(start);
+		for (int i = 1; i <= steps; ++i) {
+			const double angle = start + sweep * i / steps;
+			const auto edge = data->contours.back().size() - 1;
+			append(i == steps ? map(x1 + d * bx, y1 + d * by)
+			                  : map(cx + r * std::cos(angle), cy + r * std::sin(angle)));
+			if (data->contours.back().size() == edge + 1) continue;
+			auto next = tangent(angle);
+			data->setTangents(edge, {previous, next});
+			previous = next;
+		}
 	}
 	struct Radius {
 		double x = 0, y = 0;
