@@ -912,9 +912,15 @@ export interface Document {
    * @gea-host-read-ordinary-or-null
    */
   readonly activeElement: Element | null
-  /** @gea-host-call-ordinary-or-null */
+  /**
+   * @gea-host-call-ordinary-or-null
+   * @gea-host-no-property-writes
+   */
   getElementById(id: string): Element | null
-  /** @gea-host-call-ordinary-or-null */
+  /**
+   * @gea-host-call-ordinary-or-null
+   * @gea-host-no-property-writes
+   */
   querySelector(selector: string): Element | null
   /** @gea-host-fresh-ordinary-result */
   querySelectorAll(selector: string): readonly Element[]
@@ -925,6 +931,7 @@ export interface Document {
    * @gea-host-fresh-result-no-enumerable-own-properties
    * @gea-host-fresh-result-default-primitive-coercion
    * @gea-host-fresh-result-absent-property push
+   * @gea-host-no-property-writes
    */
   createElement(tag: 'input'): InputElement
   /**
@@ -932,6 +939,7 @@ export interface Document {
    * @gea-host-fresh-result-no-enumerable-own-properties
    * @gea-host-fresh-result-default-primitive-coercion
    * @gea-host-fresh-result-absent-property push
+   * @gea-host-no-property-writes
    */
   createElement(tag: 'button'): ButtonElement
   /**
@@ -939,6 +947,7 @@ export interface Document {
    * @gea-host-fresh-result-no-enumerable-own-properties
    * @gea-host-fresh-result-default-primitive-coercion
    * @gea-host-fresh-result-absent-property push
+   * @gea-host-no-property-writes
    */
   createElement(tag: 'canvas'): GeaCanvasElement
   /**
@@ -953,6 +962,7 @@ export interface Document {
    * @gea-host-fresh-result-no-enumerable-own-properties
    * @gea-host-fresh-result-default-primitive-coercion
    * @gea-host-fresh-result-absent-property push
+   * @gea-host-no-property-writes
    */
   createElement(tag: 'video'): HTMLVideoElement
   /**
@@ -960,6 +970,7 @@ export interface Document {
    * @gea-host-fresh-result-no-enumerable-own-properties
    * @gea-host-fresh-result-default-primitive-coercion
    * @gea-host-fresh-result-absent-property push
+   * @gea-host-no-property-writes
    */
   createElement(tag: 'virtual-list'): VirtualListElement
   /**
@@ -967,6 +978,7 @@ export interface Document {
    * @gea-host-fresh-result-no-enumerable-own-properties
    * @gea-host-fresh-result-default-primitive-coercion
    * @gea-host-fresh-result-absent-property push
+   * @gea-host-no-property-writes
    */
   createElement(tag: string): Element
   /**
