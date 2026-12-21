@@ -3896,8 +3896,23 @@ int containmentValue(const std::string &value)
 std::vector<std::string> splitFunctionAwareWords(const std::string &value);
 int parseOriginPart(const std::string &part, int fallback);
 
+// A calc() term wrapped whole in parentheses, `(100vw - 368px)`, is a nested
+// expression. Returns its inside, or false when the text is not one group.
+bool calcGroupInner(const std::string &text, std::string &inner)
+{
+	if (text.size() < 2 || text.front() != '(' || text.back() != ')') return false;
+	int depth = 0;
+	for (std::size_t i = 0; i < text.size(); ++i) {
+		if (text[i] == '(') depth++;
+		else if (text[i] == ')' && --depth == 0 && i + 1 != text.size()) return false;
+	}
+	inner = text.substr(1, text.size() - 2);
+	return true;
+}
+
 int parseCalcExpression(const std::string &expr, int nodeId, LengthAxis axis)
 {
+	if (std::string group; calcGroupInner(trimCssValue(expr), group)) return parseCalcExpression(group, nodeId, axis);
 	const std::string text = trimCssValue(expr);
 	for (char op : {'/', '*', '+', '-'}) {
 		int depth = 0;
@@ -3906,11 +3921,11 @@ int parseCalcExpression(const std::string &expr, int nodeId, LengthAxis axis)
 			if (c == '(') depth++;
 			else if (c == ')' && depth > 0) depth--;
 			else if (c == op && depth == 0 && i > 0) {
-				const int left = parseLengthForNode(text.substr(0, i), nodeId, axis);
+				const int left = parseCalcExpression(text.substr(0, i), nodeId, axis);
 				const double right = std::strtod(text.substr(i + 1).c_str(), nullptr);
 				if (op == '/') return right == 0.0 ? 0 : roundToInt(static_cast<double>(left) / right);
 				if (op == '*') return roundToInt(static_cast<double>(left) * right);
-				const int rightLength = parseLengthForNode(text.substr(i + 1), nodeId, axis);
+				const int rightLength = parseCalcExpression(text.substr(i + 1), nodeId, axis);
 				return op == '+' ? left + rightLength : left - rightLength;
 			}
 		}
@@ -6016,9 +6031,18 @@ bool parseCompiledLengthSpec(const std::string &raw, CssLengthSpec &out, bool al
 	return true;
 }
 
+// One side of a calc() operator: a length, or a parenthesised sub-expression.
+bool parseCompiledCalcExpression(const std::string &expr, CssLengthSpec &out);
+bool parseCompiledCalcOperand(const std::string &raw, CssLengthSpec &out)
+{
+	if (std::string group; calcGroupInner(trimCssValue(raw), group)) return parseCompiledCalcExpression(group, out);
+	return parseCompiledLengthSpec(raw, out);
+}
+
 bool parseCompiledCalcExpression(const std::string &expr, CssLengthSpec &out)
 {
 	const std::string text = trimCssValue(expr);
+	if (std::string group; calcGroupInner(text, group)) return parseCompiledCalcExpression(group, out);
 	for (char op : {'/', '*', '+', '-'}) {
 		int depth = 0;
 		for (std::size_t i = 0; i < text.size(); ++i) {
@@ -6027,7 +6051,7 @@ bool parseCompiledCalcExpression(const std::string &expr, CssLengthSpec &out)
 			else if (c == ')' && depth > 0) depth--;
 			else if (c == op && depth == 0 && i > 0) {
 				CssLengthExpression expression;
-				if (!parseCompiledLengthSpec(text.substr(0, i), expression.a)) return false;
+				if (!parseCompiledCalcOperand(text.substr(0, i), expression.a)) return false;
 				if (op == '/' || op == '*') {
 					const std::string right = trimCssValue(text.substr(i + 1));
 					char *end = nullptr;
@@ -6040,7 +6064,7 @@ bool parseCompiledCalcExpression(const std::string &expr, CssLengthSpec &out)
 					    ? CssLengthExpressionKind::Divide
 					    : CssLengthExpressionKind::Multiply;
 				} else {
-					if (!parseCompiledLengthSpec(text.substr(i + 1), expression.b)) return false;
+					if (!parseCompiledCalcOperand(text.substr(i + 1), expression.b)) return false;
 					expression.kind = op == '+'
 					    ? CssLengthExpressionKind::Add
 					    : CssLengthExpressionKind::Subtract;

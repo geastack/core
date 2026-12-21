@@ -222,6 +222,49 @@ bool testSafeAreaEnvironment()
 	return true;
 }
 
+// calc() with a parenthesised group, `calc((100vw - 368px) / 2)`: the group is
+// a nested expression in class rules (compiled), parsed rules and inline styles.
+// It used to resolve to 0, which pinned a centred toast to the left edge.
+bool testCalcParenthesisedGroup()
+{
+	using namespace gea::embedded::ui;
+	Tree::instance().clear();
+	auto &sheet = StyleSheet::instance();
+	sheet.clear();
+	setViewportMetrics(1440, 900, 1.0);
+	sheet.registerStaticRule("compiled", "width", "calc((100vw - 368px) / 2)");
+	sheet.registerRule("parsed", "width", "calc((100vw - 368px) / 2)");
+	sheet.registerRule("nested", "width", "calc(((100vw - 40px) / 2) - (10px + 10px))");
+	const int rootId = Tree::instance().createView();
+	const int compiledId = Tree::instance().createView();
+	const int parsedId = Tree::instance().createView();
+	const int nestedId = Tree::instance().createView();
+	const int inlineId = Tree::instance().createView();
+	NodeHandle(compiledId).classList().set("compiled");
+	NodeHandle(parsedId).classList().set("parsed");
+	NodeHandle(nestedId).classList().set("nested");
+	for (int id : {compiledId, parsedId, nestedId, inlineId}) NodeHandle(rootId).appendChild(NodeHandle(id));
+	sheet.applyProperty(NodeHandle(inlineId), "width", "calc((100vw - 368px) / 2)");
+	const int toastId = Tree::instance().createView();
+	sheet.registerRule("toast", "position", "fixed");
+	sheet.registerRule("toast", "left", "calc((100vw - 368px) / 2)");
+	sheet.registerRule("toast", "transform", "translateX(-50%)");
+	NodeHandle(toastId).classList().set("toast");
+	NodeHandle(rootId).appendChild(NodeHandle(toastId));
+	Tree::instance().mount(rootId, 1440, 900);
+	Tree::instance().computeLayout(rootId, 1440, 900);
+	const bool ok = expectEqual(Tree::instance().node(compiledId).layout.width, 536, "static rule calc((100vw - 368px) / 2)") &&
+	    expectEqual(Tree::instance().node(parsedId).layout.width, 536, "parsed rule calc((100vw - 368px) / 2)") &&
+	    expectEqual(Tree::instance().node(nestedId).layout.width, 680, "nested groups on both sides of an operator") &&
+	    expectEqual(Tree::instance().node(inlineId).layout.width, 536, "inline calc((100vw - 368px) / 2)") &&
+	    expectEqual(Tree::instance().node(toastId).layout.x, 536, "fixed left: calc((100vw - 368px) / 2)") &&
+	    expectEqual(composedTranslateXPercent(rstyle(Tree::instance().node(toastId).computedStyle())), -500,
+	                "translateX(-50%) beside it");
+	Tree::instance().clear();
+	sheet.clear();
+	return ok;
+}
+
 int main(int argc, char **argv)
 {
 	using namespace gea::embedded::test;
@@ -230,6 +273,7 @@ int main(int argc, char **argv)
 	resetNativeHost();
 	if (!testUniversalSelectorPlans()) return 1;
 	if (!testSafeAreaEnvironment()) return 1;
+	if (!testCalcParenthesisedGroup()) return 1;
 	if (argc > 1 && std::strcmp(argv[1], "--safe-area") == 0) {
 		std::puts("Native safe area: env(safe-area-inset-*) follows the published insets");
 		return 0;
