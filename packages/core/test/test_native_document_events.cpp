@@ -98,6 +98,15 @@ static void checkOwnedNodeListeners(Tree &tree, Document &document)
 
 int main() {
  auto &tree=Tree::instance();auto &doc=Document::instance();tree.clear();
+ // A page can append its first child before the application explicitly mounts.
+ auto detached = doc.createElement("div");
+ auto canvas = doc.createElement("canvas");
+ canvas.setAttribute("id", "hud");
+ doc.body().appendChild(canvas);
+ assert(doc.body().id() != detached.id());
+ assert(doc.documentElement().id() == doc.body().id());
+ assert(doc.getElementById("hud").id() == canvas.id());
+ tree.clear();
  auto root=doc.createElement("main"),node=doc.createElement("button");
  tree.setParent(node.id(),root.id());tree.mount(root.id(),320,240);
  int a,b,c,d,e,f;std::vector<int> order;

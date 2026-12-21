@@ -66,8 +66,9 @@ ViewElement Document::body() const
 {
 	Tree &tree = Tree::instance();
 	if (tree.mountedRoot() >= 0) return ViewElement(tree.mountedRoot());
-	if (tree.nodeCount() > 0) return ViewElement(0);
-	return ViewElement();
+	// Detached nodes may already exist when a page first appends to body.
+	// Use the same mounted root that document queries traverse.
+	return ensureAppRoot();
 }
 
 NodeHandle Document::documentElement() const
