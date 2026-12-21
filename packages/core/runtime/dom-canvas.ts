@@ -9,15 +9,13 @@ declare function geaDomCanvasSetFillStyle(id: number, value: string): void
 declare function geaDomCanvasSetStrokeStyle(id: number, value: string): void
 declare function geaDomCanvasFillStyle(id: number): string
 declare function geaDomCanvasStrokeStyle(id: number): string
-// A private constructor alone leaves the instance structurally empty.
-// Keep native paths and gradients distinct from plain records and each other.
-declare class GeaDomPath {
-  private readonly pathBrand: never
-  private constructor()
+// Only the host factories create these handles. Distinct type-only brands
+// keep them separate from plain records without declaring JS constructors.
+declare interface GeaDomPath {
+  readonly pathBrand: unique symbol
 }
-declare class GeaDomGradient {
-  private readonly gradientBrand: never
-  private constructor()
+declare interface GeaDomGradient {
+  readonly gradientBrand: unique symbol
 }
 
 declare function geaDomCanvasPath(svg: string): GeaDomPath
