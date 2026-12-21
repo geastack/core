@@ -325,6 +325,52 @@ inline Color composite(Op op, Color s, Color b)
 }
 } // namespace canvas2d
 
+class CanvasPattern {
+ public:
+	using Color=canvas2d::Color;
+	struct Tile {
+		int width,height;
+		bool repeatX,repeatY;
+		std::vector<Color> texels;
+		svg::Matrix matrix;
+	};
+	std::shared_ptr<Tile> tile;
+	explicit operator bool() const { return bool(tile); }
+	void setTransform(svg::Matrix m={}) const { if(tile)tile->matrix=m; }
+	template<class M> void setTransform(const M &m) const {setTransform(Path2D::readTransform(m));}
+	Color sample(double x,double y,bool smooth) const {
+		auto &t=*tile;
+		const auto m=t.matrix;
+		double det=m.a*m.d-m.b*m.c;
+		if(!det)return {};
+		x-=m.e;y-=m.f;
+		double u=(m.d*x-m.c*y)/det,v=(m.a*y-m.b*x)/det;
+		if(!std::isfinite(u)||!std::isfinite(v))return {};
+		auto index=[](double z,int n,bool repeat){
+			if(!repeat&&(z<0||z>=n))return -1;
+			int k=int(std::fmod(std::floor(z),double(n)));
+			return k<0?k+n:k;
+		};
+		auto at=[&](double col,double row){
+			int i=index(col,t.width,t.repeatX),j=index(row,t.height,t.repeatY);
+			return i<0||j<0?Color{}:t.texels[j*t.width+i];
+		};
+		if(!smooth)return at(u,v);
+		u-=.5;v-=.5;
+		double fx=u-std::floor(u),fy=v-std::floor(v);
+		if(!fx&&!fy)return at(u,v);
+		Color out;
+		for(int j=0;j<2;j++)for(int i=0;i<2;i++){
+			const auto c=at(u+i,v+j);
+			double weight=c.a*(i?fx:1-fx)*(j?fy:1-fy);
+			out.a+=weight;
+			for(int k=0;k<3;k++)out.rgb[k]+=weight*c.rgb[k];
+		}
+		if(out.a)for(auto &channel:out.rgb)channel/=out.a;
+		return out;
+	}
+};
+
 class CanvasGradient
 {
 	using Color = canvas2d::Color;
@@ -340,8 +386,10 @@ class CanvasGradient
 	std::shared_ptr<Data> data;
 
   public:
+	CanvasPattern pattern;
 	CanvasGradient() = default;
-	explicit operator bool() const { return bool(data); }
+	explicit CanvasGradient(const CanvasPattern &v):pattern(v){}
+	explicit operator bool() const { return bool(data)||bool(pattern.tile); }
 	static CanvasGradient linear(double x, double y, double u, double v)
 	{
 		return make({Data::linear, x, y, 0, u, v, 0, {}});
@@ -451,7 +499,29 @@ struct CanvasBitmap {
 	double sx = 0, sy = 0, sw = 0, sh = 0;
 };
 
+struct CanvasFilterStep {
+	std::string name;
+	double amount;
+};
 struct CanvasPaint {
+	std::vector<CanvasFilterStep> filters;
+	double filterBlur=0;
+	canvas2d::Color dropColor;
+	double dropX=0,dropY=0,dropBlur=0;
+	std::string direction = "inherit";
+	std::string lang = "inherit";
+	std::string fontStretch = "normal";
+	std::string fontKerning = "auto";
+	std::string fontVariantCaps = "normal";
+	std::string textRendering = "auto";
+	std::string letterSpacing = "0px";
+	std::string wordSpacing = "0px";
+	bool imageSmoothingEnabled = true;
+	std::string imageSmoothingQuality = "low";
+	std::string filter = "none";
+
+	double letterPx=0, wordPx=0;
+	bool spaced() const { return letterPx!=0 || wordPx!=0; }
 	std::string align = "start", baseline = "alphabetic";
 	CanvasGradient fill, stroke;
 	double globalAlpha = 1; // Preserve the API value independently of the 8-bit draw commands.
@@ -463,7 +533,7 @@ struct CanvasPaint {
 	bool castsShadow() const { return shadow.a > 0 && (blur > 0 || offsetX != 0 || offsetY != 0); }
 	bool effects(bool outline = false) const
 	{
-		return (outline ? bool(stroke) : bool(fill)) || op != canvas2d::Op::over || castsShadow();
+		return (outline ? bool(stroke) : bool(fill)) || op != canvas2d::Op::over || castsShadow() || filter!="none";
 	}
 };
 } // namespace gea::embedded::ui

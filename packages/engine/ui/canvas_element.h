@@ -152,7 +152,27 @@ void canvasTotalsRead(int *begin, int *end, int *fillRect, int *drawImage, int *
 // CanvasRenderingContext2D for it -- `getContext('2d')` hands back the same
 // object each time, so a context passed to a helper (a by-value copy in
 // generated code) must draw into, and style, the same batch as the original.
+struct CanvasMatrix {
+ double a,b,c,d,e,f;
+ double m11=a,m12=b,m21=c,m22=d,m41=e,m42=f;
+ bool is2D=true;
+ bool isIdentity=a==1 && b==0 && c==0 && d==1 && e==0 && f==0;
+};
+struct CanvasAttributes {
+ bool alpha = GEA_PIXEL_FORMAT_IS_8888, desynchronized=false, willReadFrequently=false;
+ std::string colorSpace="srgb",colorType="unorm8";
+};
 struct CanvasTextMetrics {
+	double actualBoundingBoxAscent=0;
+	double actualBoundingBoxDescent=0;
+	double actualBoundingBoxLeft=0;
+	double actualBoundingBoxRight=0;
+	double alphabeticBaseline=0;
+	double fontBoundingBoxAscent=0;
+	double fontBoundingBoxDescent=0;
+	double hangingBaseline=0;
+	double ideographicBaseline=0;
+
 	double width = 0.0;
 };
 
@@ -167,9 +187,9 @@ struct CanvasSavedState {
 	double lineWidth_ = 1.0;
 	std::vector<double> lineDash_;
 	double lineDashOffset_ = 0.0;
-	float fontScale_ = 1.0f;
+	float fontScale_ = 10.0f / 16;
 	int fontFamilyId_ = -1;
-	int fontSizePx_ = 16;
+	int fontSizePx_ = 10;
 	std::string lastFontStr_;
 	std::uint8_t globalAlpha_ = 255;
 	std::uint8_t fillAlpha_ = 255;
@@ -203,9 +223,9 @@ struct CanvasContextState {
 	double transform_[6] = {1.0, 0.0, 0.0, 1.0, 0.0, 0.0};
 	bool hasTransform_ = false;
 	std::vector<CanvasSavedState> stateStack_;
-	float fontScale_ = 1.0f;
+	float fontScale_ = 10.0f / 16;
 	int fontFamilyId_ = -1;
-	int fontSizePx_ = 16;
+	int fontSizePx_ = 10;
 	// Cache the last CSS font string so setFont can skip the parse + FontRegistry
 	// lookups when an app re-sets the same font every frame (e.g. an FPS readout).
 	std::string lastFontStr_;
@@ -261,6 +281,60 @@ public:
 	void setStrokeStyleRgb565(gea::framework::graphics::pixel::native_t color);
 	void setGlobalAlpha(double alpha);
 	void setLineWidth(double width);
+	std::string direction() const { return state_->paint.direction; }
+	void setDirection(const std::string & v) { if (v == "inherit" || v == "ltr" || v == "rtl") state_->paint.direction = v; }
+	std::string lang() const { return state_->paint.lang; }
+	void setLang(const std::string & v) { state_->paint.lang = v; }
+	std::string fontStretch() const { return state_->paint.fontStretch; }
+	void setFontStretch(const std::string & v) { if (v == "normal" || v == "ultra-condensed" || v == "extra-condensed" || v == "condensed" || v == "semi-condensed" || v == "semi-expanded" || v == "expanded" || v == "extra-expanded" || v == "ultra-expanded") state_->paint.fontStretch = v; }
+	std::string fontKerning() const { return state_->paint.fontKerning; }
+	void setFontKerning(const std::string & v) { if (v == "auto" || v == "normal" || v == "none") state_->paint.fontKerning = v; }
+	std::string fontVariantCaps() const { return state_->paint.fontVariantCaps; }
+	void setFontVariantCaps(const std::string & v) { if (v == "normal" || v == "small-caps" || v == "all-small-caps" || v == "petite-caps" || v == "all-petite-caps" || v == "unicase" || v == "titling-caps") state_->paint.fontVariantCaps = v; }
+	std::string textRendering() const { return state_->paint.textRendering; }
+	void setTextRendering(const std::string & v) { if (v == "auto" || v == "optimizeSpeed" || v == "optimizeLegibility" || v == "geometricPrecision") state_->paint.textRendering = v; }
+	std::string letterSpacing() const { return state_->paint.letterSpacing; }
+	void setLetterSpacing(const std::string & v);
+	std::string wordSpacing() const { return state_->paint.wordSpacing; }
+	void setWordSpacing(const std::string & v);
+	bool imageSmoothingEnabled() const { return state_->paint.imageSmoothingEnabled; }
+	void setImageSmoothingEnabled(bool v) { state_->paint.imageSmoothingEnabled = v; }
+	std::string imageSmoothingQuality() const { return state_->paint.imageSmoothingQuality; }
+	void setImageSmoothingQuality(const std::string & v) { if (v == "low" || v == "medium" || v == "high") state_->paint.imageSmoothingQuality = v; }
+	std::string filter() const { return state_->paint.filter; }
+	void setFilter(const std::string & v);
+
+	void reset();
+	void drawFocusIfNeeded(NodeHandle element);
+	void drawFocusIfNeeded(const Path2D &path,NodeHandle element);
+	void drawElementImage(NodeHandle element,double dx,double dy);
+	void drawElementImage(NodeHandle element,double dx,double dy,double dw,double dh);
+	void drawElementImage(NodeHandle element,double sx,double sy,double sw,double sh,double dx,double dy);
+	void drawElementImage(NodeHandle element,double sx,double sy,double sw,double sh,double dx,double dy,double dw,double dh);
+	template<class Options> requires (!std::is_arithmetic_v<Options>)
+	void drawElementImage(NodeHandle el,double dx,double dy,const Options&) { drawElementImage(el,dx,dy); }
+	template<class Options> requires (!std::is_arithmetic_v<Options>)
+	void drawElementImage(NodeHandle el,double dx,double dy,double dw,double dh,const Options&) { drawElementImage(el,dx,dy,dw,dh); }
+	template<class Options> requires (!std::is_arithmetic_v<Options>)
+	void drawElementImage(NodeHandle el,double sx,double sy,double sw,double sh,double dx,double dy,const Options&) { drawElementImage(el,sx,sy,sw,sh,dx,dy); }
+	template<class Options> requires (!std::is_arithmetic_v<Options>)
+	void drawElementImage(NodeHandle el,double sx,double sy,double sw,double sh,double dx,double dy,double dw,double dh,const Options&) { drawElementImage(el,sx,sy,sw,sh,dx,dy,dw,dh); }
+	CanvasMatrix getTransform() const {
+		auto m=state_->transform_;
+		return {m[0],m[1],m[2],m[3],m[4],m[5]};
+	}
+	NodeHandle canvasElement() const { return NodeHandle(nodeId_); }
+	CanvasAttributes getContextAttributes() const { return {}; }
+	bool isContextLost() const { return !state_; }
+	bool isPointInPath(double x,double y,const std::string &rule="nonzero");
+	bool isPointInPath(const Path2D &path,double x,double y,const std::string &rule="nonzero");
+	bool isPointInStroke(double x,double y);
+	bool isPointInStroke(const Path2D &path,double x,double y);
+	void fillText(const std::string &text,double x,double y,double maxWidth);
+	void strokeText(const std::string &text,double x,double y,double maxWidth=1e30);
+	std::string font() const { return state_->lastFontStr_.empty() ? "10px sans-serif" : state_->lastFontStr_; }
+	std::string fillStyle() const;
+	std::string strokeStyle() const;
 	void setFont(const std::string &font);
 	std::string textBaseline() const { return state_->paint.baseline; }
 	std::string textAlign() const { return state_->paint.align; }
@@ -366,6 +440,10 @@ public:
 	CanvasGradient createLinearGradient(double x,double y,double u,double v) { return CanvasGradient::linear(x,y,u,v); }
 	CanvasGradient createRadialGradient(double x,double y,double r,double u,double v,double s) { return CanvasGradient::radial(x,y,r,u,v,s); }
 	CanvasGradient createConicGradient(double angle,double x,double y) { return CanvasGradient::conic(angle,x,y); }
+	CanvasPattern createPattern(int imageId,const std::string &repeat);
+	CanvasPattern createPattern(NodeHandle source,const std::string &repeat);
+	void setFillStyle(const CanvasPattern &p){if(p.tile)setFillStyle(CanvasGradient(p));}
+	void setStrokeStyle(const CanvasPattern &p){if(p.tile)setStrokeStyle(CanvasGradient(p));}
 	void setFillStyle(const CanvasGradient &g) { state_->paint.fill=g; }
 	void setStrokeStyle(const CanvasGradient &g) { state_->paint.stroke=g; }
 	void setGlobalCompositeOperation(const std::string &s);
@@ -395,6 +473,7 @@ public:
 	void setMiterLimit(double x) { if(std::isfinite(x) && x>0)state_->paint.pen.miterLimit=float(x); }
 	void readImageData(int x,int y,int w,int h,std::uint8_t *rgba);
 	void setTransform() { resetTransform(); }
+	void setTransform(const CanvasMatrix &m) {setTransform(m.a,m.b,m.c,m.d,m.e,m.f);}
 	template<class Ref> void setTransform(const Ref &m) {
 		const auto t = Path2D::readTransform(m);
 		setTransform(t.a,t.b,t.c,t.d,t.e,t.f);
@@ -486,6 +565,8 @@ private:
 	Path2D &currentPath();
 	svg::Path transformed(const Path2D &p);
 	void paintPath(const svg::Path &p,bool stroke,bool evenOdd,const CanvasBitmap *bitmap=nullptr);
+	svg::Path strokeOutline(const svg::Path &path);
+	void drawTextMask(const std::string &text,double x,double y,double maxWidth,bool stroke);
 	void paintBitmap(const CanvasBitmap &bitmap);
 
 	gea::framework::graphics::Canvas *canvas();

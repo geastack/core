@@ -78,6 +78,8 @@ class Path2D
 	// The generated DOMMatrix2DInit is a native record of optional numbers.
 	template <class Ref> static svg::Matrix readTransform(const Ref &m)
 	{
+		if constexpr (requires { m.a; m.b; m.c; m.d; m.e; m.f; })
+			return readTransform(&m);
 		const auto read = [](const auto &v, float fallback) {
 			if constexpr (requires { v.has_value(); })
 				return v.has_value() ? float(*v) : fallback;

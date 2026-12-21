@@ -388,6 +388,7 @@ void directTransformChecks(CanvasRenderingContext2D &ctx, int size, bool batched
 	begin();
 	background(ctx, kBlack, size);
 	ctx.save();
+	ctx.setFont("16px monospace");
 	ctx.translate(30.0, 20.0);
 	ctx.scale(2.0, 2.0);
 	ctx.setFillStyleRgb565(kWhite);
@@ -400,6 +401,7 @@ void directTransformChecks(CanvasRenderingContext2D &ctx, int size, bool batched
 	begin();
 	background(ctx, kBlack, size);
 	ctx.save();
+	ctx.setFont("16px monospace");
 	ctx.translate(50.0, 50.0);
 	ctx.rotate(kPi / 2.0);
 	ctx.setFillStyleRgb565(kWhite);
@@ -413,6 +415,7 @@ void directTransformChecks(CanvasRenderingContext2D &ctx, int size, bool batched
 	begin();
 	background(ctx, kBlack, size);
 	ctx.save();
+	ctx.setFont("16px monospace");
 	ctx.beginPath();
 	ctx.arc(50.0, 50.0, 10.0, 0.0, 2.0 * kPi);
 	ctx.clip();
@@ -438,6 +441,7 @@ void directTransformChecks(CanvasRenderingContext2D &ctx, int size, bool batched
 	begin();
 	background(ctx, kBlack, size);
 	ctx.save();
+	ctx.setFont("16px monospace");
 	ctx.translate(40.0, 50.0);
 	ctx.rotate(kPi / 2.0);
 	ctx.setFillStyleRgb565(kWhite);

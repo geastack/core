@@ -274,6 +274,7 @@ declare global {
   }
   /** Current scale from CSS pixels to display pixels. */
   const devicePixelRatio: number
+  interface CanvasPattern { setTransform(transform?: CanvasTransform): void }
   interface CanvasGradient {
     addColorStop(offset: number, color: string): void
   }
@@ -1480,7 +1481,13 @@ export interface ImageProps extends DataAttributes {
   onFrame?: (frame: number) => void
 }
 
+export interface CanvasImageSettings {
+  colorSpace?: 'srgb' | 'display-p3'
+  pixelFormat?: 'rgba-unorm8' | 'rgba-float16'
+}
 export interface ImageData {
+  readonly colorSpace: string
+  readonly pixelFormat: string
   readonly width: number
   readonly height: number
   readonly data: Uint8ClampedArray
@@ -1967,6 +1974,16 @@ export interface AudioController {
 export declare const Audio: AudioController
 
 export interface TextMetrics {
+  readonly actualBoundingBoxAscent: number
+  readonly actualBoundingBoxDescent: number
+  readonly actualBoundingBoxLeft: number
+  readonly actualBoundingBoxRight: number
+  readonly alphabeticBaseline: number
+  readonly fontBoundingBoxAscent: number
+  readonly fontBoundingBoxDescent: number
+  readonly hangingBaseline: number
+  readonly ideographicBaseline: number
+
   readonly width: number
 }
 
@@ -1977,8 +1994,43 @@ export interface CanvasTransform {
   a?: number; b?: number; c?: number; d?: number; e?: number; f?: number
 }
 
+export interface CanvasMatrix {
+  readonly a: number; readonly b: number; readonly c: number; readonly d: number; readonly e: number; readonly f: number
+  readonly m11: number; readonly m12: number; readonly m21: number; readonly m22: number; readonly m41: number; readonly m42: number
+  readonly is2D: boolean; readonly isIdentity: boolean
+}
+export interface CanvasAttributes {
+  alpha: boolean; desynchronized: boolean; willReadFrequently: boolean; colorSpace: string; colorType: string
+}
 export interface CanvasRenderingContext2D {
-  getImageData(sx: number, sy: number, sw: number, sh: number): ImageData
+  direction: string
+  lang: string
+  fontStretch: string
+  fontKerning: string
+  fontVariantCaps: string
+  textRendering: string
+  letterSpacing: string
+  wordSpacing: string
+  imageSmoothingEnabled: boolean
+  imageSmoothingQuality: string
+  filter: string
+  reset(): void
+  drawFocusIfNeeded(element: GeaElement): void
+  drawFocusIfNeeded(path: Path2D, element: GeaElement): void
+  drawElementImage(element: GeaCanvasElement, dx: number, dy: number, options?: object): void
+  drawElementImage(element: GeaCanvasElement, dx: number, dy: number, dw: number, dh: number, options?: object): void
+  drawElementImage(element: GeaCanvasElement, sx: number, sy: number, sw: number, sh: number, dx: number, dy: number, options?: object): void
+  drawElementImage(element: GeaCanvasElement, sx: number, sy: number, sw: number, sh: number, dx: number, dy: number, dw: number, dh: number, options?: object): void
+  isContextLost(): boolean
+  readonly canvas: GeaCanvasElement
+  getContextAttributes(): CanvasAttributes
+  getTransform(): CanvasMatrix
+  isPointInPath(x: number, y: number, rule?: 'nonzero' | 'evenodd'): boolean
+  isPointInPath(path: Path2D, x: number, y: number, rule?: 'nonzero' | 'evenodd'): boolean
+  isPointInStroke(x: number, y: number): boolean
+  isPointInStroke(path: Path2D, x: number, y: number): boolean
+  getImageData(sx: number, sy: number, sw: number, sh: number, settings?: CanvasImageSettings): ImageData
+  createPattern(image: GeaCanvasElement | GeaEmbeddedImage | OffscreenCanvas, repetition: string): CanvasPattern | null
   createLinearGradient(x0: number, y0: number, x1: number, y1: number): CanvasGradient
   createRadialGradient(x0: number, y0: number, r0: number, x1: number, y1: number, r1: number): CanvasGradient
   createConicGradient(startAngle: number, x: number, y: number): CanvasGradient
@@ -1992,9 +2044,11 @@ export interface CanvasRenderingContext2D {
   lineDashOffset: number
   miterLimit: number
   setTransform(transform?: CanvasTransform): void
-  createImageData(width: number, height: number): ImageData
+  createImageData(image: ImageData): ImageData
+  createImageData(width: number, height: number, settings?: CanvasImageSettings): ImageData
   putImageData(image: ImageData, dx: number, dy: number): void
   putImageData(image: ImageData, dx: number, dy: number, dirtyX: number, dirtyY: number, dirtyWidth: number, dirtyHeight: number): void
+  drawImage(image: OffscreenCanvas, dx: number, dy: number): void
   drawImage(image: OffscreenCanvas, dx: number, dy: number, width: number, height: number): void
   /** @internal Compiler-only operations for a closed image producer. */
   __createPackedImage(width: number, height: number): ImageData
@@ -2002,8 +2056,8 @@ export interface CanvasRenderingContext2D {
   __storeOpaque(image: ImageData, index: number, r: number, g: number, b: number): void
   /** @internal */
   __drawPixels(image: ImageData, dx: number, dy: number, width: number, height: number): void
-  fillStyle: string | number | CanvasGradient
-  strokeStyle: string | number | CanvasGradient
+  fillStyle: string | number | CanvasGradient | CanvasPattern
+  strokeStyle: string | number | CanvasGradient | CanvasPattern
   globalAlpha: number
   lineWidth: number
   font: string
@@ -2081,7 +2135,8 @@ export interface CanvasRenderingContext2D {
   rotate(radians: number): void
   setLineDash(segments: readonly number[]): void
   getLineDash(): number[]
-  fillText(text: string, x: number, y: number): void
+  fillText(text: string, x: number, y: number, maxWidth?: number): void
+  strokeText(text: string, x: number, y: number, maxWidth?: number): void
   // Width in px of `text` in the context's CURRENT font.
   measureText(text: string): TextMetrics
   // Offset from fillText's y anchor to the vertical CENTRE of the text's ink.
@@ -2105,7 +2160,7 @@ export interface CanvasRenderingContext2D {
   drawImage(image: GeaCanvasElement, dx: number, dy: number): void
   drawImage(image: GeaCanvasElement, dx: number, dy: number, width: number, height: number): void
   drawImage(
-    image: GeaCanvasElement | GeaEmbeddedImage,
+    image: GeaCanvasElement | GeaEmbeddedImage | OffscreenCanvas,
     sx: number,
     sy: number,
     sw: number,

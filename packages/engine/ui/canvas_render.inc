@@ -249,6 +249,193 @@ inline void blurMask(std::vector<std::uint8_t> &mask, int w, int h, double sigma
 }
 } // namespace canvas2d
 
+template <class Read> static CanvasPattern snapshotPattern(int w, int h, const std::string &repeat, Read read)
+{
+	if (!repeat.empty() && repeat != "repeat" && repeat != "repeat-x" && repeat != "repeat-y" && repeat != "no-repeat")
+	{
+		canvasError("SyntaxError");
+		return {};
+	}
+	if (w <= 0 || h <= 0)
+	{
+		canvasError("InvalidStateError");
+		return {};
+	}
+	CanvasPattern p;
+	p.tile = std::make_shared<CanvasPattern::Tile>();
+	auto &t = *p.tile;
+	t.width = w;
+	t.height = h;
+	t.repeatX = repeat != "repeat-y" && repeat != "no-repeat";
+	t.repeatY = repeat != "repeat-x" && repeat != "no-repeat";
+	t.texels.reserve(std::size_t(w) * h);
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++)
+			t.texels.push_back(read(x, y));
+	return p;
+}
+CanvasPattern CanvasRenderingContext2D::createPattern(int id, const std::string &repeat)
+{
+	auto &store = gea::framework::graphics::ImageStore::instance();
+	auto pixels = store.currentPixels(id);
+	auto alpha = store.currentAlpha(id);
+	if (!pixels)
+		return {};
+	int w = store.width(id);
+	return snapshotPattern(w, store.height(id), repeat,
+						   [&](int x, int y)
+						   {
+							   auto value = canvas2d::Color::native(pixels[y * w + x]);
+							   if (alpha)
+								   value.a = alpha[y * w + x] / 255.;
+							   return value;
+						   });
+}
+CanvasPattern CanvasRenderingContext2D::createPattern(NodeHandle source, const std::string &repeat)
+{
+	if (!source.valid())
+		return {};
+	const auto *src = sourceCanvasSurface(source.id());
+	if (!src)
+		return {};
+	return snapshotPattern(src->width(), src->height(), repeat,
+						   [&](int x, int y) { return canvas2d::Color::native(src->readPixelNative(x, y)); });
+}
+
+void CanvasRenderingContext2D::setFilter(const std::string &value)
+{
+	std::vector<CanvasFilterStep> steps;
+	double blur = 0, dx = 0, dy = 0, sigma = 0;
+	canvas2d::Color drop;
+	if (value != "none")
+	{
+		std::size_t pos = 0;
+		while ((pos = value.find_first_not_of(" ", pos)) != std::string::npos)
+		{
+			auto open = value.find('(', pos), end = value.find(')', pos);
+			if (open == std::string::npos || end == std::string::npos || open > end)
+				return;
+			auto name = value.substr(pos, open - pos), arg = value.substr(open + 1, end - open - 1);
+			if (name == "drop-shadow")
+			{
+				const char *cursor = arg.c_str();
+				auto length = [&](double &out)
+				{
+					char *last = nullptr;
+					out = std::strtod(cursor, &last);
+					if (last == cursor || !std::isfinite(out))
+						return false;
+					if (std::strncmp(last, "px", 2) == 0)
+						last += 2;
+					else if (out != 0)
+						return false;
+					cursor = last;
+					while (*cursor == ' ')
+						cursor++;
+					return true;
+				};
+				if (!length(dx) || !length(dy))
+					return;
+				if ((*cursor >= '0' && *cursor <= '9') && (!length(sigma) || sigma < 0))
+					return;
+				svg::Color tint;
+				if (!svg::parseColor(*cursor ? cursor : "black", tint))
+					return;
+				drop = canvas2d::Color::from(tint);
+				steps.push_back({name, 0});
+				pos = end + 1;
+				continue;
+			}
+			char *rest = nullptr;
+			double v = std::strtod(arg.c_str(), &rest);
+			if (!std::isfinite(v) || (!arg.empty() && rest == arg.c_str()))
+				return;
+			std::string unit(rest);
+			if (name == "blur")
+			{
+				if (v < 0 || (unit != "px" && v != 0))
+					return;
+				blur = std::hypot(blur, v);
+			}
+			else if (name == "hue-rotate")
+			{
+				if (unit == "deg")
+					v *= 3.141592653589793 / 180;
+				else if (unit == "turn")
+					v *= 6.283185307179586;
+				else if (unit != "rad" && v != 0)
+					return;
+			}
+			else
+			{
+				if (name != "opacity" && name != "brightness" && name != "contrast" && name != "saturate" &&
+					name != "invert" && name != "sepia" && name != "grayscale")
+					return;
+				if (v < 0)
+					return;
+				if (arg.empty())
+					v = 1;
+				if (unit == "%")
+					v *= .01;
+				else if (!unit.empty())
+					return;
+				if (name != "brightness" && name != "contrast" && name != "saturate")
+					v = std::min(v, 1.);
+			}
+			steps.push_back({name, v});
+			pos = end + 1;
+		}
+		if (steps.empty())
+			return;
+	}
+	state_->paint.filters = std::move(steps);
+	state_->paint.filterBlur = blur;
+	state_->paint.dropColor = drop;
+	state_->paint.dropX = dx;
+	state_->paint.dropY = dy;
+	state_->paint.dropBlur = sigma;
+	state_->paint.filter = value;
+}
+
+static void filterColor(canvas2d::Color &color, const CanvasFilterStep &step)
+{
+	const auto &name = step.name;
+	const double v = step.amount;
+	auto &rgb = color.rgb;
+	const auto [red, green, blue] = rgb;
+	if (name == "opacity")
+		color.a *= v;
+	else if (name == "sepia")
+	{
+		const canvas2d::RGB tint{.393 * red + .769 * green + .189 * blue, .349 * red + .686 * green + .168 * blue,
+								 .272 * red + .534 * green + .131 * blue};
+		for (int i = 0; i < 3; i++)
+			rgb[i] += v * (tint[i] - rgb[i]);
+	}
+	else if (name == "hue-rotate")
+	{
+		double y = .213 * red + .715 * green + .072 * blue, c = std::cos(v), s = std::sin(v);
+		rgb = {y + c * (red - y) + s * (blue - y), y + c * (green - y) + s * (.143 * red + .14 * green - .283 * blue),
+			   y + c * (blue - y) + s * (y - red)};
+	}
+	else
+		for (double &ch : rgb)
+		{
+			if (name == "brightness")
+				ch *= v;
+			else if (name == "contrast")
+				ch = (ch - .5) * v + .5;
+			else if (name == "invert")
+				ch += v * (1 - 2 * ch);
+			else if (name == "grayscale")
+				ch += v * (.2126 * red + .7152 * green + .0722 * blue - ch);
+			else if (name == "saturate")
+				ch += (1 - v) * (.213 * red + .715 * green + .072 * blue - ch);
+		}
+	for (auto &ch : rgb)
+		ch = std::clamp(ch, 0., 1.);
+}
+
 void CanvasRenderingContext2D::paintBitmap(const CanvasBitmap &image)
 {
 	if (!image.pixels || image.width <= 0 || image.height <= 0 || !image.w || !image.h)
@@ -258,6 +445,164 @@ void CanvasRenderingContext2D::paintBitmap(const CanvasBitmap &image)
 	paintPath(transformed(rect), false, false, &image);
 }
 
+svg::Path CanvasRenderingContext2D::strokeOutline(const svg::Path &path)
+{
+	const auto m = currentPath().matrix;
+	const auto det = m.a * m.d - m.b * m.c;
+	if (!det || !std::isfinite(det))
+		return {};
+	const svg::Matrix inverse{
+		m.d / det, -m.b / det, -m.c / det, m.a / det, (m.c * m.f - m.d * m.e) / det, (m.b * m.e - m.a * m.f) / det};
+	svg::Path pieces;
+	auto local = path;
+	canvas2d::apply(local, inverse);
+	if (!state_->lineDash_.empty())
+		local = canvas2d::dashed(local, state_->lineDash_, state_->lineDashOffset_);
+	auto pen = state_->paint.pen;
+	pen.width = float(state_->lineWidth_);
+	svg::strokePath(local, pen, pieces.contours);
+	canvas2d::apply(pieces, m);
+	return pieces;
+}
+
+// The query is in canvas coordinates. Close open subpaths implicitly for
+// winding tests and count points on an edge as inside.
+static bool canvasContains(const svg::Path &path, double x, double y, const std::string &rule)
+{
+	if (!std::isfinite(x) || !std::isfinite(y))
+		return false;
+	int winding = 0;
+	for (const auto &c : path.contours)
+	{
+		if (c.size() < 2)
+			continue;
+		auto a = c.back();
+		for (auto b : c)
+		{
+			const double cross = (double(b.x) - a.x) * (y - a.y) - (double(b.y) - a.y) * (x - a.x);
+			if (!cross && x >= std::min(a.x, b.x) && x <= std::max(a.x, b.x) && y >= std::min(a.y, b.y) &&
+				y <= std::max(a.y, b.y))
+				return true;
+			if (a.y <= y && b.y > y && cross > 0)
+				++winding;
+			if (b.y <= y && a.y > y && cross < 0)
+				--winding;
+			a = b;
+		}
+	}
+	return rule == "evenodd" ? (winding & 1) : winding != 0;
+}
+bool CanvasRenderingContext2D::isPointInPath(double x, double y, const std::string &rule)
+{
+	return canvasContains(*currentPath().data, x, y, rule);
+}
+bool CanvasRenderingContext2D::isPointInPath(const Path2D &p, double x, double y, const std::string &rule)
+{
+	return canvasContains(transformed(p), x, y, rule);
+}
+bool CanvasRenderingContext2D::isPointInStroke(double x, double y)
+{
+	return canvasContains(strokeOutline(*currentPath().data), x, y, "nonzero");
+}
+bool CanvasRenderingContext2D::isPointInStroke(const Path2D &p, double x, double y)
+{
+	return canvasContains(strokeOutline(transformed(p)), x, y, "nonzero");
+}
+static bool canvasDescendant(int canvasId, NodeHandle node)
+{
+#if GEA_CANVAS_SCREEN_ONLY
+	return false;
+#else
+	if (canvasId < 0 || !node.valid())
+		return false;
+	for (auto p = node.parentHandle(); p.valid(); p = p.parentHandle())
+		if (p.id() == canvasId)
+			return true;
+	return false;
+#endif
+}
+void CanvasRenderingContext2D::drawFocusIfNeeded(NodeHandle element)
+{
+	Path2D path;
+	path.data = currentPath().data;
+	save();
+	resetTransform();
+	drawFocusIfNeeded(path, element);
+	restore();
+}
+void CanvasRenderingContext2D::drawFocusIfNeeded(const Path2D &path, NodeHandle element)
+{
+#if !GEA_CANVAS_SCREEN_ONLY
+	if (!canvasDescendant(nodeId_, element))
+		return;
+	auto native = queryNativeFocus();
+	if ((native.handled ? native.node.id() : Tree::instance().activeInputId()) != element.id())
+		return;
+	save();
+	state_->paint = CanvasPaint{};
+	setGlobalAlpha(1);
+	setLineWidth(2);
+	state_->lineDash_.clear();
+	setStrokeStyle("#101010");
+	stroke(path);
+	restore();
+#endif
+}
+static const gea::framework::graphics::Canvas *drawableSurface(int canvasId, NodeHandle element)
+{
+#if !GEA_CANVAS_SCREEN_ONLY
+	if (canvasDescendant(canvasId, element))
+	{
+		auto &tree = Tree::instance();
+		auto content = tree.getAttribute(canvasId, "content");
+		if (content && std::strcmp(content, "drawable") == 0 && tree.hasAttribute(element.id(), "drawable"))
+		{
+			auto src = sourceCanvasSurface(element.id());
+			if (src)
+				return src;
+			canvasError("NotSupportedError");
+			return nullptr;
+		}
+	}
+#endif
+	canvasError("InvalidStateError");
+	return nullptr;
+}
+void CanvasRenderingContext2D::drawElementImage(NodeHandle el, double dx, double dy)
+{
+	if (drawableSurface(nodeId_, el))
+		drawImage(el, dx, dy);
+}
+void CanvasRenderingContext2D::drawElementImage(NodeHandle el, double dx, double dy, double dw, double dh)
+{
+	if (drawableSurface(nodeId_, el))
+		drawImage(el, dx, dy, dw, dh);
+}
+void CanvasRenderingContext2D::drawElementImage(NodeHandle el, double sx, double sy, double sw, double sh, double dx,
+												double dy)
+{
+	drawElementImage(el, sx, sy, sw, sh, dx, dy, sw, sh);
+}
+void CanvasRenderingContext2D::drawElementImage(NodeHandle el, double sx, double sy, double sw, double sh, double dx,
+												double dy, double dw, double dh)
+{
+	if (drawableSurface(nodeId_, el))
+		drawImage(el, sx, sy, sw, sh, dx, dy, dw, dh);
+}
+
+void CanvasRenderingContext2D::reset()
+{
+	prepareBitmapOnlyDraw();
+	if (auto *surface = drawingCanvas())
+		dropAppClips(surface);
+	state_->stateStack_.clear();
+	state_->stateStack_.emplace_back();
+	state_->stateStack_.back().clipDepth_ = gAppClipDepth;
+	restore();
+	beginPath();
+	clear();
+}
+
 void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bool evenOdd, const CanvasBitmap *bitmap)
 {
 	using canvas2d::Color;
@@ -265,7 +610,16 @@ void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bo
 	auto *surface = drawingCanvas();
 	if (!surface || path.empty())
 		return;
-	const auto &paint = state_->paint;
+	std::optional<CanvasPaint> filtered;
+	if (state_->paint.dropColor.a > 0)
+	{
+		filtered = state_->paint;
+		filtered->shadow = filtered->dropColor;
+		filtered->blur = 2 * filtered->dropBlur;
+		filtered->offsetX = filtered->dropX;
+		filtered->offsetY = filtered->dropY;
+	}
+	const auto &paint = filtered ? *filtered : state_->paint;
 	const auto m = currentPath().matrix;
 	const float det = m.a * m.d - m.b * m.c;
 	if (!det || !std::isfinite(det))
@@ -273,17 +627,8 @@ void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bo
 	const svg::Matrix inverse{
 		m.d / det, -m.b / det, -m.c / det, m.a / det, (m.c * m.f - m.d * m.e) / det, (m.b * m.e - m.a * m.f) / det};
 	svg::Path pieces;
-	if (outline) {
-		// Stroke in user space, then transform the outline, also for nonuniform scales.
-		auto local = path;
-		canvas2d::apply(local, inverse);
-		if (!state_->lineDash_.empty())
-			local = canvas2d::dashed(local, state_->lineDash_, state_->lineDashOffset_);
-		auto pen = paint.pen;
-		pen.width = float(state_->lineWidth_);
-		svg::strokePath(local, pen, pieces.contours);
-		canvas2d::apply(pieces, m);
-	}
+	if (outline)
+		pieces = strokeOutline(path);
 	const auto &shape = outline ? pieces : path;
 	double x0, y0, x1, y1;
 	if (!pathBounds(shape, x0, y0, x1, y1))
@@ -299,8 +644,11 @@ void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bo
 		if (!bitmap && !gradient)
 			return solid;
 		auto p = inverse.apply({float(x + .5), float(y + .5)});
-		auto color = gradient ? gradient.sample(p.x, p.y) : solid;
-		if (gradient) {
+		auto color = gradient.pattern.tile ? gradient.pattern.sample(p.x, p.y, paint.imageSmoothingEnabled)
+					 : gradient			   ? gradient.sample(p.x, p.y)
+										   : solid;
+		if (gradient && !gradient.pattern.tile)
+		{
 			// Centered 8x8 Bayer threshold in device coordinates.
 			const unsigned col = unsigned(int(std::fmod(x, 8.)) & 7), row = unsigned(int(std::fmod(y, 8.)) & 7);
 			unsigned rank = 0;
@@ -323,11 +671,47 @@ void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bo
 				texel.a = im.alpha[i] / 255.;
 			return texel;
 		};
-		if (im.sw && im.sh) {
+		if (!im.glyph && paint.imageSmoothingEnabled && (im.sw || im.w != im.width || im.h != im.height))
+		{
+			if (paint.imageSmoothingQuality == "high")
+			{
+				// Mitchell-Netravali cubic reconstruction, B = C = 1/3.
+				auto weight = [](double t)
+				{
+					t = std::abs(t);
+					return t < 1   ? (21 * t * t * t - 36 * t * t + 16) / 18
+						   : t < 2 ? (-7 * t * t * t + 36 * t * t - 60 * t + 32) / 18
+								   : 0.;
+				};
+				// Clamp individual taps, not the filter center. The outer
+				// lobes still move when the center falls past an edge.
+				const double x = u - .5, y = v - .5;
+				const int ix = int(std::floor(x)), iy = int(std::floor(y));
+				Color result;
+				for (int j = iy - 1; j <= iy + 2; j++)
+					for (int i = ix - 1; i <= ix + 2; i++)
+					{
+						auto sample = fetch(std::clamp(i, 0, im.width - 1), std::clamp(j, 0, im.height - 1));
+						double k = weight(x - i) * weight(y - j) * sample.a;
+						result.a += k;
+						for (int ch = 0; ch < 3; ch++)
+							result.rgb[ch] += sample.rgb[ch] * k;
+					}
+				result.a = std::clamp(result.a, 0., 1.);
+				if (result.a)
+					for (auto &channel : result.rgb)
+						channel = std::clamp(channel / result.a, 0., 1.);
+				return result;
+			}
 			// Bilinear taps are relative to pixel centers. Clamp at the
 			// source bitmap boundary and interpolate premultiplied samples.
-			const double fx = std::clamp(u - .5, 0., double(im.width - 1));
-			const double fy = std::clamp(v - .5, 0., double(im.height - 1));
+			// Chrome's software low-quality sampler uses four fractional
+			// bits per axis. Medium quality preserves the full coordinate.
+			auto coordinate = [&](double value, int extent) {
+				double t = std::clamp(value - .5, 0., double(extent - 1));
+				return paint.imageSmoothingQuality == "low" ? std::floor(t * 16) / 16 : t;
+			};
+			const double fx = coordinate(u, im.width), fy = coordinate(v, im.height);
 			const int x0 = int(fx), y0 = int(fy);
 			Color result;
 			for (int j = 0; j < 2; j++)
@@ -354,7 +738,25 @@ void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bo
 	const bool shadow = paint.castsShadow() && paint.op != Op::copy;
 	const bool unbounded = paint.op == Op::copy || paint.op == Op::in || paint.op == Op::out ||
 						   paint.op == Op::destIn || paint.op == Op::destAtop;
-	auto write = [&](int x, int y, Color color, double coverage, bool isShadow = false) {
+	auto write = [&](int x, int y, Color color, double coverage, bool isShadow = false)
+	{
+		if (!isShadow && !paint.filters.empty())
+		{
+			for (const auto &step : paint.filters)
+				filterColor(color, step);
+			// The filtered source goes through a premultiplied 8-bit layer.
+			if (color.a > 0)
+			{
+				double alpha8 = std::floor(color.a * 255);
+				for (auto &ch : color.rgb)
+				{
+					double sample = ch * color.a * 255;
+					double quantized = std::ceil(sample - .5);
+					ch = alpha8 ? std::min(quantized, alpha8) / alpha8 : 0.;
+				}
+				color.a = alpha8 / 255;
+			}
+		}
 		[[maybe_unused]] const bool opaqueMask = color.a == 1 && alpha == 1 && !gradient && !bitmap;
 		[[maybe_unused]] const double sourceAlpha = color.a * paint.globalAlpha * coverage;
 		color.a *= alpha * coverage;
@@ -363,15 +765,18 @@ void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bo
 		auto dest = Color::native(surface->readPixelNative(x, y));
 #if GEA_PIXEL_FORMAT_IS_8888
 		// A filtered shadow is a premultiplied mask before blending.
-		if (isShadow && paint.op != Op::over && coverage > 0) {
+		if (isShadow && paint.op != Op::over && coverage > 0)
+		{
 			const int a = Color::byte(sourceAlpha);
 			if (a)
-				for (auto &v : color.rgb) {
+				for (auto &v : color.rgb)
+				{
 					const int premul = int(std::round(v * paint.shadow.a * paint.globalAlpha * 255));
 					v = ((premul * (Color::byte(coverage) + 1)) >> 8) / double(a);
 				}
 		}
-		switch (paint.op) {
+		switch (paint.op)
+		{
 		case Op::in:
 		case Op::out:
 		case Op::destOver:
@@ -400,7 +805,8 @@ void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bo
 		case Op::saturation:
 		case Op::color:
 		case Op::luminosity:
-			if (dest.a > 0 && dest.a < 1) {
+			if (dest.a > 0 && dest.a < 1)
+			{
 				for (double &v : dest.rgb)
 					v = std::round(v * dest.a * 255) / (dest.a * 255);
 				dest.a = Color::byte(dest.a) * (1.f / 255.f);
@@ -411,9 +817,11 @@ void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bo
 			break;
 		}
 		// The scalar mask blitter scales each premultiplied term separately.
-		if (paint.op == Op::over && opaqueMask && dest.a == 1 && coverage < 1) {
+		if (paint.op == Op::over && opaqueMask && dest.a == 1 && coverage < 1)
+		{
 			const int a = Color::byte(coverage);
-			for (int i = 0; i < 3; i++) {
+			for (int i = 0; i < 3; i++)
+			{
 				const int front = Color::byte(color.rgb[i]) * (a + 1);
 				const int back = Color::byte(dest.rgb[i]) * (256 - a);
 				color.rgb[i] = ((front >> 8) + (back >> 8)) / 255.;
@@ -422,7 +830,8 @@ void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bo
 			surface->writePixelNativeExact(x, y, color.pixel());
 			return;
 		}
-		if (paint.op == Op::over && !gradient && !bitmap && coverage == 1) {
+		if (paint.op == Op::over && !gradient && !bitmap && coverage == 1)
+		{
 			surface->writePixelNativeExact(x, y, canvas2d::compositeBytes(paint.op, color, dest).pixel());
 			return;
 		}
@@ -433,7 +842,8 @@ void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bo
 	svg::ScratchVector<std::uint8_t> row;
 	// Ordinary draws stream rows. Only blurs and operators that replace uncovered
 	// destination pixels need to retain coverage beyond the current scanline.
-	if (!shadow && !unbounded) {
+	if (!shadow && !unbounded && !paint.filterBlur)
+	{
 		int left = int(std::clamp(std::floor(x0), 0., double(width))),
 			right = int(std::clamp(std::ceil(x1), 0., double(width)));
 		int top = int(std::clamp(std::floor(y0), 0., double(height))),
@@ -472,7 +882,9 @@ void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bo
 								  for (int i = 0; i < n; ++i)
 									  write(x + i, y, source(x + i, y), cov[i] / 255.);
 							  });
-	} else {
+	}
+	else
+	{
 		std::vector<std::uint8_t> mask(std::size_t(width) * height);
 		svg::fillCoverage(
 			raster, row, shape.contours, 0, 0, width, height, evenOdd, 1,
@@ -508,9 +920,39 @@ void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bo
 				for (int x = 0; x < width; x++)
 					write(x, y, paint.shadow, shade[std::size_t(y + pad) * sw + x + pad] / 255., true);
 		}
-		for (int y = 0; y < height; y++)
-			for (int x = 0; x < width; x++)
-				write(x, y, source(x, y), mask[y * width + x] / 255.);
+		if (paint.filterBlur > 0)
+		{
+			std::array<std::vector<std::uint8_t>, 4> planes;
+			for (auto &plane : planes)
+				plane.resize(mask.size());
+			for (int y = 0; y < height; y++)
+				for (int x = 0; x < width; x++)
+				{
+					auto i = y * width + x;
+					auto pixel = source(x, y);
+					double a = pixel.a * mask[i] / 255.;
+					for (int ch = 0; ch < 3; ch++)
+						planes[ch][i] = Color::byte(pixel.rgb[ch] * a);
+					planes[3][i] = Color::byte(a);
+				}
+			for (auto &plane : planes)
+				canvas2d::blurMask(plane, width, height, paint.filterBlur);
+			for (int y = 0; y < height; y++)
+				for (int x = 0; x < width; x++)
+				{
+					auto i = y * width + x;
+					Color color;
+					color.a = planes[3][i] / 255.;
+					if (color.a)
+						for (int ch = 0; ch < 3; ch++)
+							color.rgb[ch] = double(planes[ch][i]) / planes[3][i];
+					write(x, y, color, 1);
+				}
+		}
+		else
+			for (int y = 0; y < height; y++)
+				for (int x = 0; x < width; x++)
+					write(x, y, source(x, y), mask[y * width + x] / 255.);
 	}
 	markDrawDirty();
 }

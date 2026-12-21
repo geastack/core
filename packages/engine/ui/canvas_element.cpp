@@ -12,6 +12,7 @@
 #include <image.h>
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -701,6 +702,7 @@ int clampColorChannel(int value)
 struct ParsedCanvasColor {
 	gea::framework::graphics::pixel::native_t color = gea::framework::graphics::pixel::nativeColor(255, 255, 255);
 	std::uint8_t alpha = 255;
+	bool valid = true;
 };
 
 static std::uint8_t combineCanvasAlpha(std::uint8_t a, std::uint8_t b)
@@ -843,7 +845,7 @@ ParsedCanvasColor parseCanvasColorRgba(const std::string &value)
 	svg::Color named;
 	if (svg::parseColor(value.c_str(),named))
 		return {gea::framework::graphics::pixel::nativeColor(named.r,named.g,named.b),named.a};
-	return {gea::framework::graphics::pixel::nativeColor(255, 255, 255), 255};
+	return {gea::framework::graphics::pixel::nativeColor(255, 255, 255), 255, false};
 }
 
 gea::framework::graphics::pixel::native_t parseCanvasColor(const std::string &value)
@@ -1818,11 +1820,36 @@ void CanvasRenderingContext2D::markDrawDirty()
 	markDirty();
 }
 
+static std::string canvasColorName(gea::framework::graphics::pixel::native_t color, int alpha)
+{
+	int r, g, b, a;
+	gea::framework::graphics::pixel::unpackNative8(color, &r, &g, &b, &a);
+	char out[64];
+	if (alpha == 255)
+		std::snprintf(out, sizeof(out), "#%02x%02x%02x", r, g, b);
+	else
+		std::snprintf(out, sizeof(out), "rgba(%d, %d, %d, %.3g)", r, g, b, std::round(alpha * 1000. / 255.) / 1000.);
+	return out;
+}
+std::string CanvasRenderingContext2D::fillStyle() const
+{
+	return canvasColorName(state_->fillStyle_, state_->fillAlpha_);
+}
+std::string CanvasRenderingContext2D::strokeStyle() const
+{
+	return canvasColorName(state_->strokeStyle_, state_->strokeAlpha_);
+}
 void CanvasRenderingContext2D::setFillStyle(const std::string &value)
 {
-	state_->paint.fill = {};
-	if (state_->fillStyleCached_ && value == state_->fillStyleSource_) return;
+	if (state_->fillStyleCached_ && value == state_->fillStyleSource_)
+	{
+		state_->paint.fill = {};
+		return;
+	}
 	const auto parsed = parseCanvasColorRgba(value);
+	if (!parsed.valid)
+		return;
+	state_->paint.fill = {};
 	state_->fillStyle_ = parsed.color;
 	state_->fillAlpha_ = parsed.alpha;
 	state_->fillStyleSource_ = value;
@@ -1839,9 +1866,15 @@ void CanvasRenderingContext2D::setFillStyleRgb565(gea::framework::graphics::pixe
 
 void CanvasRenderingContext2D::setStrokeStyle(const std::string &value)
 {
-	state_->paint.stroke = {};
-	if (state_->strokeStyleCached_ && value == state_->strokeStyleSource_) return;
+	if (state_->strokeStyleCached_ && value == state_->strokeStyleSource_)
+	{
+		state_->paint.stroke = {};
+		return;
+	}
 	const auto parsed = parseCanvasColorRgba(value);
+	if (!parsed.valid)
+		return;
+	state_->paint.stroke = {};
 	state_->strokeStyle_ = parsed.color;
 	state_->strokeAlpha_ = parsed.alpha;
 	state_->strokeStyleSource_ = value;
@@ -2405,6 +2438,10 @@ void CanvasRenderingContext2D::save()
 	saved.hasTransform_ = state_->hasTransform_;
 	saved.clipDepth_ = gAppClipDepth;
 	state_->stateStack_.push_back(std::move(saved));
+	// Chrome creates a new spacing serialization cache on save. Keep the
+	// actual advance values even when the new getters return empty strings.
+	state_->paint.letterSpacing.clear();
+	state_->paint.wordSpacing.clear();
 }
 
 void CanvasRenderingContext2D::restore()
@@ -2531,7 +2568,7 @@ static double textOriginX(const CanvasPaint &paint, double x, double width)
 {
 	if (paint.align == "center")
 		return x - width * .5;
-	if (paint.align == "right" || paint.align == "end")
+	if (paint.align == "right" || paint.align == (paint.direction == "rtl" ? "start" : "end"))
 		return x - width;
 	return x;
 }
@@ -2551,7 +2588,12 @@ static double textOriginY(const CanvasPaint &paint, double y, double ascent, dou
 }
 void CanvasRenderingContext2D::fillText(const std::string &text, int x, int y)
 {
-	if (state_->paint.effects()) { fillText(text,double(x),double(y)); return; }
+	if (state_->paint.effects() || state_->paint.spaced() ||
+		(state_->hasTransform_ && transformNeedsResample(state_->transform_)))
+	{
+		fillText(text, double(x), double(y));
+		return;
+	}
 	prepareBitmapOnlyDraw();
 	// HTML Canvas default textBaseline is "alphabetic", whereas surface->drawText
 	// and the recorded FillText command (replayed and presented with drawText)
@@ -2563,7 +2605,7 @@ void CanvasRenderingContext2D::fillText(const std::string &text, int x, int y)
 	} else {
 		ascender = rounded(12.0 * state_->fontScale_);
 	}
-	if (state_->paint.align != "start" && state_->paint.align != "left")
+	if (state_->paint.align != "left")
 		x = rounded(textOriginX(state_->paint, x, measureText(text).width));
 	const int top = rounded(textOriginY(state_->paint, y, ascender, state_->fontSizePx_));
 	if (recordingPresentBatch()) {
@@ -2587,26 +2629,208 @@ void CanvasRenderingContext2D::fillText(const std::string &text, int x, int y)
 	markDrawDirty();
 }
 
+static void canvasSpacing(const std::string &v, int fontSize, std::string &name, double &px)
+{
+	char *end = nullptr;
+	double value = std::strtod(v.c_str(), &end);
+	if (end == v.c_str() || !std::isfinite(value))
+		return;
+	const std::string unit(end);
+	double factor = unit == "px"	? 1
+					: unit == "em"	? fontSize
+					: unit == "rem" ? 16
+					: unit == "pt"	? 96. / 72
+					: unit == "pc"	? 16
+					: unit == "in"	? 96
+					: unit == "cm"	? 96 / 2.54
+					: unit == "mm"	? 96 / 25.4
+					: unit == "ex"	? fontSize * .5
+									: 0;
+	if (!factor || std::abs(value * factor) > 1e6)
+		return;
+	char number[64];
+	std::snprintf(number, sizeof(number), "%.12g", value);
+	name = std::string(number) + unit;
+	px = value * factor;
+}
+void CanvasRenderingContext2D::setLetterSpacing(const std::string &v)
+{
+	canvasSpacing(v, state_->fontSizePx_, state_->paint.letterSpacing, state_->paint.letterPx);
+}
+void CanvasRenderingContext2D::setWordSpacing(const std::string &v)
+{
+	canvasSpacing(v, state_->fontSizePx_, state_->paint.wordSpacing, state_->paint.wordPx);
+}
+void CanvasRenderingContext2D::fillText(const std::string &text, double x, double y, double maxWidth)
+{
+	drawTextMask(text, x, y, maxWidth, false);
+}
+void CanvasRenderingContext2D::strokeText(const std::string &text, double x, double y, double maxWidth)
+{
+	drawTextMask(text, x, y, maxWidth, true);
+}
+void CanvasRenderingContext2D::drawTextMask(const std::string &text, double x, double y, double maxWidth, bool stroke)
+{
+	using namespace gea::framework::graphics;
+	if (text.empty() || !(maxWidth > 0) || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(maxWidth))
+		return;
+	prepareBitmapOnlyDraw();
+	const auto &paint = state_->paint;
+	double advance = measureText(text).width;
+	double ratio = advance > maxWidth ? maxWidth / advance : 1.;
+	const int size = state_->fontSizePx_;
+	const double margin = std::max(double(size), stroke ? std::ceil(state_->lineWidth_ / 2) + 1 : 0.);
+	if (margin > 8192 || std::abs(advance) > 1e7)
+		return;
+	const int pad = int(margin);
+	const int width = std::max(1, rounded(std::abs(advance)) + 2 * pad), height = size + 2 * pad;
+	if (std::size_t(width) * height > 32000000)
+		return;
+	std::vector<pixel::native_t> mask(std::size_t(width) * height, 0);
+	Canvas glyphs;
+	glyphs.bindPixels(mask.data(), width, height);
+	const auto white = pixel::nativeColor(255, 255, 255);
+	int ascender = rounded(12.0 * state_->fontScale_);
+	if (state_->fontFamilyId_ >= 0)
+	{
+		auto raster = FontRegistry::rasterizedFamily(state_->fontFamilyId_, size);
+		ascender = raster.valid() && raster.ascender() > 0 ? raster.ascender() : rounded(size * .8);
+	}
+	auto render = [&](const std::string &part, int pos)
+	{
+		if (state_->fontFamilyId_ >= 0)
+			glyphs.drawTextFontFamily(part.c_str(), pos, pad, white, state_->fontFamilyId_, size);
+		else
+			glyphs.drawText(part.c_str(), pos, pad, white, state_->fontScale_);
+	};
+	if (!paint.spaced())
+		render(text, pad);
+	else
+	{
+		double pen = pad;
+		for (std::size_t start = 0, end; start < text.size(); start = end)
+		{
+			end = start + 1;
+			while (end < text.size() && (text[end] & 0xc0) == 0x80)
+				++end;
+			auto part = text.substr(start, end - start);
+			render(part, rounded(pen));
+			pen += measureText(part).width;
+		}
+	}
+	const double left = textOriginX(paint, x, advance * ratio) - pad * ratio;
+	const double top = textOriginY(paint, y, ascender, size) - pad;
+	if (stroke)
+	{
+		// Trace complete outlines, keeping the ink on the right. Isolated
+		// edge segments would receive a separate cap at every pixel.
+		Path2D outline;
+		auto ink = [&](int i, int j)
+		{
+			return i >= 0 && j >= 0 && i < width && j < height &&
+				   canvas2d::Color::native(mask[j * width + i]).rgb[0] > .5;
+		};
+		const bool cells = state_->fontFamilyId_ < 0 && state_->fontScale_ == 1;
+		const bool unionCells = cells && state_->lineWidth_ == 1 && state_->lineDash_.empty() &&
+								paint.pen.join == svg::LineJoin::Miter && paint.pen.miterLimit >= std::sqrt(2.);
+		if (unionCells)
+		{
+			// A one-pixel miter stroke covers the whole cell plus half a pixel on each side.
+			// Union the runs before rasterization so adjacent cells cannot accumulate edge alpha.
+			for (int j = 0; j <= height; ++j)
+			{
+				int start = -1, last = -1;
+				for (int i = 0; i <= width; ++i)
+				{
+					if (ink(i, j - 1) || ink(i, j))
+					{
+						if (start < 0)
+							start = i;
+						last = i;
+					}
+					if (start >= 0 && (i == width || i > last + 1))
+					{
+						outline.rect(start - .5, j - .5, last - start + 2, 1);
+						start = -1;
+					}
+				}
+			}
+		}
+		else if (cells)
+		{
+			// Each set bit in the fallback glyph is its own square contour.
+			for (int j = 0; j < height; ++j)
+				for (int i = 0; i < width; ++i)
+					if (ink(i, j))
+						outline.rect(i, j, 1, 1);
+		}
+		else
+		{
+			std::vector<unsigned char> edges(std::size_t(width + 1) * (height + 1));
+			auto at = [&](int x, int y) -> unsigned char & { return edges[y * (width + 1) + x]; };
+			for (int j = 0; j < height; j++)
+				for (int i = 0; i < width; i++)
+					if (ink(i, j))
+					{
+						if (!ink(i, j - 1))
+							at(i, j) |= 1;
+						if (!ink(i + 1, j))
+							at(i + 1, j) |= 2;
+						if (!ink(i, j + 1))
+							at(i + 1, j + 1) |= 4;
+						if (!ink(i - 1, j))
+							at(i, j + 1) |= 8;
+					}
+			constexpr int dx[] = {1, 0, -1, 0}, dy[] = {0, 1, 0, -1};
+			for (int j = 0; j <= height; j++)
+				for (int i = 0; i <= width; i++)
+					while (at(i, j))
+					{
+						outline.moveTo(i, j);
+						int x = i, y = j, dir = std::countr_zero(at(i, j));
+						do
+						{
+							at(x, y) &= ~(1 << dir);
+							x += dx[dir];
+							y += dy[dir];
+							if (x == i && y == j)
+								break;
+							int next = (dir + 1) % 4;
+							if (!(at(x, y) & (1 << next)))
+								next = (at(x, y) & (1 << dir)) ? dir : (dir + 3) % 4;
+							if (next != dir)
+								outline.lineTo(x, y);
+							dir = next;
+						} while (at(x, y) & (1 << dir));
+						outline.closePath();
+					}
+		}
+		save();
+		translate(left, top);
+		scale(ratio, 1);
+		if (unionCells)
+		{
+			state_->paint.fill = state_->paint.stroke;
+			state_->fillStyle_ = state_->strokeStyle_;
+			state_->fillAlpha_ = state_->strokeAlpha_;
+			fill(outline);
+		}
+		else
+			this->stroke(outline);
+		restore();
+		return;
+	}
+	paintBitmap({mask.data(), nullptr, width, height, left, top, width * ratio, double(height), true});
+}
 void CanvasRenderingContext2D::fillText(const std::string &text, double x, double y)
 {
+	if (text.empty() || !std::isfinite(x) || !std::isfinite(y))
+		return;
 	prepareBitmapOnlyDraw();
-	if ((state_->paint.effects() || (state_->hasTransform_ && transformNeedsResample(state_->transform_))) &&
-		!text.empty()) {
-		using namespace gea::framework::graphics;
-		const int pad=state_->fontSizePx_;
-		const int width=std::max(1,rounded(measureText(text).width)+2*pad),height=3*pad;
-		std::vector<pixel::native_t> mask(std::size_t(width)*height,0);
-		Canvas glyphs;
-		glyphs.bindPixels(mask.data(),width,height);
-		const auto white=pixel::nativeColor(255,255,255);
-		int ascender=rounded(12.0*state_->fontScale_);
-		if (state_->fontFamilyId_>=0) {
-			const auto raster=FontRegistry::rasterizedFamily(state_->fontFamilyId_,pad);
-			ascender=raster.valid() && raster.ascender()>0 ? raster.ascender() : rounded(pad*.8);
-			glyphs.drawTextFontFamily(text.c_str(),pad,pad,white,state_->fontFamilyId_,pad);
-		} else glyphs.drawText(text.c_str(),pad,pad,white,state_->fontScale_);
-		paintBitmap({mask.data(), nullptr, width, height, textOriginX(state_->paint, x, measureText(text).width) - pad,
-					 textOriginY(state_->paint, y, ascender, pad) - pad, double(width), double(height), true});
+	if (state_->paint.effects() || state_->paint.spaced() ||
+		(state_->hasTransform_ && transformNeedsResample(state_->transform_)))
+	{
+		drawTextMask(text, x, y, 1e30, false);
 		return;
 	}
 	if (state_->hasTransform_) {
@@ -2629,7 +2853,6 @@ void CanvasRenderingContext2D::fillText(const std::string &text, double x, doubl
 	}
 	fillText(text, rounded(x), rounded(y));
 }
-
 
 // A frame that starts with one opaque image covering the whole display canvas
 // (a scene illustration under the UI) may find it already in the draw buffer:
@@ -2663,7 +2886,9 @@ static bool backdropAlreadyDrawn(gea::framework::graphics::Canvas &surface, int 
 
 void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy)
 {
-	if (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over) {
+	if (!state_->paint.imageSmoothingEnabled || state_->paint.imageSmoothingQuality != "low" ||
+		state_->paint.filter != "none" || state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over)
+	{
 		auto &images = gea::framework::graphics::ImageStore::instance();
 		drawImageTransformed(imageId,dx,dy,images.width(imageId),images.height(imageId));
 		return;
@@ -2715,7 +2940,9 @@ void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy)
 
 void CanvasRenderingContext2D::drawImage(int imageId, double dx, double dy)
 {
-	if (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over) {
+	if (!state_->paint.imageSmoothingEnabled || state_->paint.imageSmoothingQuality != "low" ||
+		state_->paint.filter != "none" || state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over)
+	{
 		auto &images = gea::framework::graphics::ImageStore::instance();
 		drawImageTransformed(imageId,dx,dy,images.width(imageId),images.height(imageId));
 		return;
@@ -2755,7 +2982,10 @@ void CanvasRenderingContext2D::drawImageTransformed(int imageId, double dx, doub
 	const gea::framework::graphics::pixel::native_t *pixels = images.currentPixels(imageId);
 	if (!pixels || srcW <= 0 || srcH <= 0) { gTotalDrawImageNullPixels++; return; }
 	const std::uint8_t *alpha = images.currentAlpha(imageId);
-	if (!circle && (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over)) {
+	if (!circle &&
+		(!state_->paint.imageSmoothingEnabled || state_->paint.imageSmoothingQuality != "low" ||
+		 state_->paint.filter != "none" || state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over))
+	{
 		paintBitmap({pixels,alpha,srcW,srcH,dx,dy,dw,dh});
 		return;
 	}
@@ -2832,7 +3062,9 @@ void CanvasRenderingContext2D::drawCanvasTransformed(NodeHandle sourceCanvas, do
 		for (int col = 0; col < isw; ++col)
 			sub[static_cast<std::size_t>(row) * static_cast<std::size_t>(isw) + static_cast<std::size_t>(col)] =
 			    src->readPixelNative(isx + col, isy + row);
-	if (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over) {
+	if (!state_->paint.imageSmoothingEnabled || state_->paint.imageSmoothingQuality != "low" ||
+		state_->paint.filter != "none" || state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over)
+	{
 		paintBitmap({sub.data(),nullptr,isw,ish,dx,dy,dw,dh});
 		return;
 	}
@@ -2971,9 +3203,19 @@ void CanvasRenderingContext2D::putImage(int imageId, int dx, int dy, int dw, int
 	state_->pixelDouble_ = false;
 	state_->bilinearBlocks_ = false;
 }
+// A destination pixel center maps to (2*i+1)*src/(2*dst) - 1/2.
+// When this is exactly on the low-quality sampler's 1/16 grid, the
+// higher-precision display blit uses the same taps.
+static bool needsCanvasSampler(int sw, int sh, int dw, int dh)
+{
+	return dw > 0 && dh > 0 && ((8LL * sw) % dw || (8LL * sh) % dh);
+}
+
 void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy, int dw, int dh)
 {
-	if (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over) {
+	if (!state_->paint.imageSmoothingEnabled || state_->paint.imageSmoothingQuality != "low" ||
+		state_->paint.filter != "none" || state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over)
+	{
 		drawImageTransformed(imageId,dx,dy,dw,dh);
 		return;
 	}
@@ -2988,6 +3230,13 @@ void CanvasRenderingContext2D::drawImage(int imageId, int dx, int dy, int dw, in
 	gCanvasPerfStats.drawImageCalls++;
 	if (recordingPresentBatch()) {
 		appendPresentDrawImageScaled(imageId, pixels, images.currentAlpha(imageId), srcW, srcH, dx, dy, dw, dh);
+		gCanvasPerfStats.drawImageUs += nowUs() - started;
+		return;
+	}
+	if (!state_->hasTransform_ && !state_->imageTint_ && !state_->pixelDouble_ && !state_->bilinearBlocks_ &&
+		needsCanvasSampler(srcW, srcH, dw, dh))
+	{
+		paintBitmap({pixels, images.currentAlpha(imageId), srcW, srcH, double(dx), double(dy), double(dw), double(dh)});
 		gCanvasPerfStats.drawImageUs += nowUs() - started;
 		return;
 	}
@@ -3014,7 +3263,9 @@ void CanvasRenderingContext2D::drawImage(int imageId, double dx, double dy, doub
 	if (!dw || !dh)
 		return;
 
-	if (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over) {
+	if (!state_->paint.imageSmoothingEnabled || state_->paint.imageSmoothingQuality != "low" ||
+		state_->paint.filter != "none" || state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over)
+	{
 		drawImageTransformed(imageId,dx,dy,dw,dh);
 		return;
 	}
@@ -3038,7 +3289,9 @@ void CanvasRenderingContext2D::drawImage(int imageId, double dx, double dy, doub
 
 void CanvasRenderingContext2D::drawImage(NodeHandle sourceCanvas, int dx, int dy)
 {
-	if (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over) {
+	if (!state_->paint.imageSmoothingEnabled || state_->paint.imageSmoothingQuality != "low" ||
+		state_->paint.filter != "none" || state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over)
+	{
 		drawCanvasTransformed(sourceCanvas,0,0,-1,-1,dx,dy,-1,-1);
 		return;
 	}
@@ -3055,7 +3308,9 @@ void CanvasRenderingContext2D::drawImage(NodeHandle sourceCanvas, int dx, int dy
 
 void CanvasRenderingContext2D::drawImage(NodeHandle sourceCanvas, double dx, double dy)
 {
-	if (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over) {
+	if (!state_->paint.imageSmoothingEnabled || state_->paint.imageSmoothingQuality != "low" ||
+		state_->paint.filter != "none" || state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over)
+	{
 		drawCanvasTransformed(sourceCanvas,0,0,-1,-1,dx,dy,-1,-1);
 		return;
 	}
@@ -3086,7 +3341,9 @@ void CanvasRenderingContext2D::drawImage(NodeHandle sourceCanvas, double dx, dou
 
 void CanvasRenderingContext2D::drawImage(NodeHandle sourceCanvas, int dx, int dy, int dw, int dh)
 {
-	if (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over) {
+	if (!state_->paint.imageSmoothingEnabled || state_->paint.imageSmoothingQuality != "low" ||
+		state_->paint.filter != "none" || state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over)
+	{
 		drawCanvasTransformed(sourceCanvas,0,0,-1,-1,dx,dy,dw,dh);
 		return;
 	}
@@ -3096,6 +3353,11 @@ void CanvasRenderingContext2D::drawImage(NodeHandle sourceCanvas, int dx, int dy
 	if (!src || !src->pixels() || src->width() <= 0 || src->height() <= 0) return;
 	auto *surface = drawingCanvas();
 	if (!surface) return;
+	if (src != surface && !state_->hasTransform_ && needsCanvasSampler(src->width(), src->height(), dw, dh))
+	{
+		paintBitmap({src->pixels(), nullptr, src->width(), src->height(), double(dx), double(dy), double(dw), double(dh)});
+		return;
+	}
 	applyDrawState(*surface);
 	surface->drawImage(src->pixels(), nullptr, src->width(), src->height(), dx, dy, dw, dh, false, false);
 	markDrawDirty();
@@ -3113,7 +3375,9 @@ void CanvasRenderingContext2D::drawImage(NodeHandle sourceCanvas, double dx, dou
 	}
 	if (!dw || !dh)
 		return;
-	if (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over) {
+	if (!state_->paint.imageSmoothingEnabled || state_->paint.imageSmoothingQuality != "low" ||
+		state_->paint.filter != "none" || state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over)
+	{
 		drawCanvasTransformed(sourceCanvas,0,0,-1,-1,dx,dy,dw,dh);
 		return;
 	}
@@ -3172,7 +3436,10 @@ void CanvasRenderingContext2D::drawImage(NodeHandle sourceCanvas, double sx, dou
 	sy = top;
 	sw = right - left;
 	sh = bottom - top;
-	if (state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over || (state_->hasTransform_ && transformNeedsResample(state_->transform_))) {
+	if (!state_->paint.imageSmoothingEnabled || state_->paint.imageSmoothingQuality != "low" ||
+		state_->paint.filter != "none" || state_->paint.castsShadow() || state_->paint.op != canvas2d::Op::over ||
+		(state_->hasTransform_ && transformNeedsResample(state_->transform_)))
+	{
 		drawCanvasTransformed(sourceCanvas, sx, sy, sw, sh, dx, dy, dw, dh);
 		return;
 	}
@@ -3233,6 +3500,66 @@ CanvasTextMetrics CanvasRenderingContext2D::measureText(const std::string &text)
 			if ((ch & 0xC0u) != 0x80u) ++glyphs;
 		const int glyphW = std::max(1, static_cast<int>(8.0f * state_->fontScale_ + 0.5f));
 		m.width = static_cast<double>(glyphs * static_cast<std::size_t>(glyphW));
+	}
+	if (state_->paint.spaced())
+		for (unsigned char ch : text)
+		{
+			if ((ch & 0xc0) != 0x80)
+				m.width += state_->paint.letterPx;
+			if (ch == ' ')
+				m.width += state_->paint.wordPx;
+		}
+	using namespace gea::framework::graphics;
+	const auto &paint = state_->paint;
+	double size = state_->fontSizePx_, asc = rounded(12. * state_->fontScale_);
+	double left = 1e30, right = -1e30, top = 1e30, bottom = -1e30;
+	if (state_->fontFamilyId_ >= 0)
+	{
+		auto raster = FontRegistry::rasterizedFamily(state_->fontFamilyId_, state_->fontSizePx_);
+		asc = raster.valid() && raster.ascender() > 0 ? raster.ascender() : rounded(.8 * size);
+		int l, r, t, b;
+		if (Canvas::measureTextInkX(text.c_str(), state_->fontFamilyId_, size, l, r) &&
+			Canvas::measureTextInkY(text.c_str(), state_->fontFamilyId_, size, t, b))
+		{
+			left = l;
+			right = r;
+			top = t;
+			bottom = b;
+		}
+	}
+	else
+	{
+		double pen = 0;
+		const double cell = std::max(1, rounded(8. * state_->fontScale_));
+		for (unsigned char ch : text)
+		{
+			if ((ch & 0xc0) == 0x80)
+				continue;
+			auto bits = BitmapFont8x16::instance().glyphRows(ch);
+			for (int row = 0; row < 16; row++)
+				if (bits[row])
+				{
+					top = std::min(top, row * size / 16);
+					bottom = std::max(bottom, (row + 1) * size / 16);
+					left = std::min(left, pen + std::countl_zero(bits[row]) * cell / 8);
+					right = std::max(right, pen + (8 - std::countr_zero(bits[row])) * cell / 8);
+				}
+			pen += cell + paint.letterPx + (ch == ' ' ? paint.wordPx : 0);
+		}
+	}
+	const double origin = textOriginY(paint, 0, asc, size);
+	m.fontBoundingBoxAscent = -origin;
+	m.fontBoundingBoxDescent = size + origin;
+	m.alphabeticBaseline = -origin - asc;
+	m.hangingBaseline = -origin - .2 * asc;
+	m.ideographicBaseline = -origin - size;
+	if (left <= right)
+	{
+		const auto anchor = textOriginX(paint, 0, m.width);
+		m.actualBoundingBoxLeft = -(anchor + left);
+		m.actualBoundingBoxRight = anchor + right;
+		m.actualBoundingBoxAscent = -origin - top;
+		m.actualBoundingBoxDescent = origin + bottom;
 	}
 	return m;
 }
