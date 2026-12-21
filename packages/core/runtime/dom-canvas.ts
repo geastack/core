@@ -58,9 +58,10 @@ declare function geaDomCanvasScale(id: number, x: number, y: number): void
 declare function geaDomCanvasRotate(id: number, radians: number): void
 declare function geaDomCanvasSetTransform(id: number, a: number, b: number, c: number, d: number, e: number, f: number): void
 declare function geaDomCanvasTransform(id: number, a: number, b: number, c: number, d: number, e: number, f: number): void
-// The native transform is copied into six caller-owned elements.
-/** @gea-host-typed-array-element-writes */
-declare function geaDomCanvasGetTransform(id: number, matrix: Float64Array): void
+declare function geaDomCanvasLetterSpacing(id: number): number
+declare function geaDomCanvasSetLetterSpacing(id: number, pixels: number): void
+declare function geaDomCanvasImageSmoothingEnabled(id: number): boolean
+declare function geaDomCanvasSetImageSmoothingEnabled(id: number, value: boolean): void
 declare function geaDomCanvasResetTransform(id: number): void
 declare function geaDomCanvasClearRect(id: number, x: number, y: number, width: number, height: number): void
 declare function geaDomCanvasFillRect(id: number, x: number, y: number, width: number, height: number): void
@@ -85,8 +86,8 @@ declare function geaDomCanvasFillPath(id: number, path: GeaDomPath, evenOdd: boo
 declare function geaDomCanvasStrokePath(id: number, path: GeaDomPath): void
 /** @gea-host-no-property-writes */
 declare function geaDomCanvasClipPath(id: number, path: GeaDomPath, evenOdd: boolean): void
-declare function geaDomCanvasFillText(id: number, text: string, x: number, y: number): void
-declare function geaDomCanvasStrokeText(id: number, text: string, x: number, y: number): void
+declare function geaDomCanvasFillText(id: number, text: string, x: number, y: number, maxWidth: number): void
+declare function geaDomCanvasStrokeText(id: number, text: string, x: number, y: number, maxWidth: number): void
 // Text metrics and pixel reads fill caller buffers. Pixel uploads only read their inputs.
 /** @gea-host-typed-array-element-writes */
 declare function geaDomCanvasMeasure(id: number, text: string, metrics: Float64Array): void
@@ -95,7 +96,7 @@ declare function geaDomCanvasRead(id: number, x: number, y: number, width: numbe
 /** @gea-host-no-property-writes */
 declare function geaDomCanvasWrite(id: number, bytes: Uint8Array, width: number, height: number, x: number, y: number): boolean
 /** @gea-host-no-property-writes */
-declare function geaDomCanvasDraw(id: number, bytes: Uint8Array, width: number, height: number, x: number, y: number, dw: number, dh: number, smooth: boolean): boolean
+declare function geaDomCanvasDraw(id: number, bytes: Uint8Array, width: number, height: number, sx: number, sy: number, sw: number, sh: number, dx: number, dy: number, dw: number, dh: number): boolean
 
 export type DomCanvasTextAlign = 'start' | 'end' | 'left' | 'right' | 'center'
 export interface DomCanvasImageSource {
@@ -151,20 +152,15 @@ export class DomCanvasGradient {
 type Paint = string | DomCanvasGradient
 type FillRule = 'evenodd' | 'nonzero'
 
-// Core saves the paint itself. Keep only JS object identity and options
-// that aren't fields on the embedded drawing context.
+// Core saves the paint. Retain the identity of the corresponding gradient objects.
 class ContextState {
   fill: DomCanvasGradient | null = null
   stroke: DomCanvasGradient | null = null
-  smoothing = true
-  spacing = 0
 
   clone(): ContextState {
     const next = new ContextState()
     next.fill = this.fill
     next.stroke = this.stroke
-    next.smoothing = this.smoothing
-    next.spacing = this.spacing
     return next
   }
 }
@@ -221,12 +217,12 @@ export class DomCanvasRenderingContext2D {
   set globalAlpha(value: number) { geaDomCanvasSetGlobalAlpha(this.id, value) }
   get globalCompositeOperation(): string { return geaDomCanvasCompositeOperation(this.id) }
   set globalCompositeOperation(value: string) { geaDomCanvasSetCompositeOperation(this.id, value) }
-  get imageSmoothingEnabled(): boolean { return this.state.smoothing }
-  set imageSmoothingEnabled(value: boolean) { this.state.smoothing = value }
-  get letterSpacing(): string { return this.state.spacing + 'px' }
+  get imageSmoothingEnabled(): boolean { return geaDomCanvasImageSmoothingEnabled(this.id) }
+  set imageSmoothingEnabled(value: boolean) { geaDomCanvasSetImageSmoothingEnabled(this.id, value) }
+  get letterSpacing(): string { return geaDomCanvasLetterSpacing(this.id) + 'px' }
   set letterSpacing(value: string) {
     const pixels = Number(value.slice(0, -2))
-    if (value.endsWith('px') && Number.isFinite(pixels)) this.state.spacing = pixels
+    if (value.endsWith('px') && Number.isFinite(pixels)) geaDomCanvasSetLetterSpacing(this.id, pixels)
   }
   get shadowColor(): string { return geaDomCanvasShadowColor(this.id) }
   set shadowColor(value: string) { geaDomCanvasSetShadowColor(this.id, value) }
@@ -314,101 +310,18 @@ export class DomCanvasRenderingContext2D {
   measureText(text: string): DomTextMetrics {
     const metrics = new Float64Array(7)
     geaDomCanvasMeasure(this.id, text, metrics)
-    let width = metrics[0]
-    if (this.state.spacing !== 0) {
-      // The spaced run is drawn one glyph at a time, without pair kerning.
-      const advance = new Float64Array(7)
-      width = 0
-      for (const glyph of text) {
-        geaDomCanvasMeasure(this.id, glyph, advance)
-        width += advance[0] + this.state.spacing
-      }
-    }
-    const align = this.textAlign
-    const left = align === 'center' ? width / 2 : align === 'end' || align === 'right' ? width : 0
     return {
-      width, actualBoundingBoxLeft: left, actualBoundingBoxRight: width - left,
+      width: metrics[0], actualBoundingBoxLeft: metrics[1], actualBoundingBoxRight: metrics[2],
       actualBoundingBoxAscent: metrics[3], actualBoundingBoxDescent: metrics[4],
       fontBoundingBoxAscent: metrics[5], fontBoundingBoxDescent: metrics[6]
     }
   }
 
   fillText(text: string, x: number, y: number, maxWidth = Infinity): void {
-    this.drawText(text, x, y, maxWidth, false)
+    geaDomCanvasFillText(this.id, text, x, y, maxWidth)
   }
   strokeText(text: string, x: number, y: number, maxWidth = Infinity): void {
-    this.drawText(text, x, y, maxWidth, true)
-  }
-  private drawText(text: string, x: number, y: number, maxWidth: number, stroke: boolean): void {
-    if (!(maxWidth > 0) || text.length === 0) return
-    if (this.state.spacing === 0 && maxWidth === Infinity) {
-      this.paintText(text, x, y, stroke)
-      return
-    }
-    const metrics = this.measureText(text)
-    if (maxWidth < metrics.width) {
-      this.drawFittedText(text, x, y, maxWidth / metrics.width, metrics, stroke)
-      return
-    }
-    if (this.state.spacing === 0) {
-      this.paintText(text, x, y, stroke)
-      return
-    }
-    geaDomCanvasSave(this.id)
-    this.translate(x - metrics.actualBoundingBoxLeft, y)
-    this.textAlign = 'left'
-    this.paintText(text, 0, 0, stroke)
-    geaDomCanvasRestore(this.id)
-  }
-  private paintText(text: string, x: number, y: number, stroke: boolean): void {
-    if (this.state.spacing === 0) {
-      if (stroke) geaDomCanvasStrokeText(this.id, text, x, y)
-      else geaDomCanvasFillText(this.id, text, x, y)
-      return
-    }
-    const advance = new Float64Array(7)
-    for (const glyph of text) {
-      if (stroke) geaDomCanvasStrokeText(this.id, glyph, x, y)
-      else geaDomCanvasFillText(this.id, glyph, x, y)
-      geaDomCanvasMeasure(this.id, glyph, advance)
-      x += advance[0] + this.state.spacing
-    }
-  }
-
-  // The host has no maxWidth parameter. Fit the rasterized line in user
-  // space, then let Core apply the active transform, clip and shadow once.
-  private drawFittedText(text: string, x: number, y: number, scale: number, metrics: DomTextMetrics, stroke: boolean): void {
-    const m = new Float64Array(6)
-    geaDomCanvasGetTransform(this.id, m)
-    const k = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]))
-    if (k === 0) return
-    const pad = Math.ceil((metrics.fontBoundingBoxAscent + metrics.fontBoundingBoxDescent) * k * 1.5) + 2
-    const w = Math.ceil(metrics.width * k) + pad * 2, h = pad * 2
-    if (textSurface === null) textSurface = new DomCanvas(w, h)
-    const layer = textSurface
-    if (layer.width < w || layer.height < h) layer.resize(Math.max(w, layer.width), Math.max(h, layer.height))
-    const ctx = layer.getContext('2d')
-    ctx.clearRect(0, 0, w, h)
-    ctx.save()
-    ctx.font = this.font
-    ctx.textAlign = this.textAlign
-    ctx.textBaseline = this.textBaseline
-    ctx.state.spacing = this.state.spacing
-    ctx.scale(k, k)
-    const anchor = metrics.actualBoundingBoxLeft
-    if (stroke) {
-      ctx.strokeStyle = this.strokeStyle
-      ctx.strokeText(text, pad / k + anchor, pad / k)
-    } else {
-      ctx.fillStyle = this.fillStyle
-      ctx.fillText(text, pad / k + anchor, pad / k)
-    }
-    ctx.restore()
-    const mask = ctx.getImageData(0, 0, w, h)
-    const dx = x - (pad / k + anchor) * scale, dy = y - pad / k
-    if (!this.drawBitmap(bytesOf(mask.data), w, h, dx, dy, w * scale / k, h / k)) {
-      throw new Error('Could not composite the text bitmap')
-    }
+    geaDomCanvasStrokeText(this.id, text, x, y, maxWidth)
   }
 
   createImageData(width: number, height: number): DomImageData {
@@ -439,64 +352,10 @@ export class DomCanvasRenderingContext2D {
     const pixels = bytesOf(source.data)
     if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 ||
         width * height * 4 !== pixels.length) throw new RangeError('Expected a packed RGBA8 image')
-    let dx = x, dy = y, dw = w, dh = h
-    let sw = width, sh = height, bytes = pixels
-    if (destX !== undefined && destY !== undefined && destW !== undefined && destH !== undefined) {
-      if (w < 0) { x += w; w = -w }
-      if (h < 0) { y += h; h = -h }
-      if (destW < 0) { destX += destW; destW = -destW }
-      if (destH < 0) { destY += destH; destH = -destH }
-      if (!(Number.isInteger(x) && Number.isInteger(y) && Number.isInteger(w) && Number.isInteger(h))) {
-        throw new RangeError('DOM canvas requires integer image crop coordinates')
-      }
-      const left = Math.max(0, x), top = Math.max(0, y)
-      sw = Math.min(width, x + w) - left
-      sh = Math.min(height, y + h) - top
-      if (sw <= 0 || sh <= 0) return
-      dx = destX + (left - x) * destW / w
-      dy = destY + (top - y) * destH / h
-      dw = sw * destW / w
-      dh = sh * destH / h
-      if (sw !== width || sh !== height) {
-        bytes = new Uint8Array(sw * sh * 4)
-        for (let row = 0; row < sh; row++) {
-          const start = ((top + row) * width + left) * 4
-          bytes.set(pixels.subarray(start, start + sw * 4), row * sw * 4)
-        }
-      }
-    }
-    if (dw < 0) { dx += dw; dw = -dw }
-    if (dh < 0) { dy += dh; dh = -dh }
-    if (dw === 0 || dh === 0) return
-    if (!this.drawBitmap(bytes, sw, sh, dx, dy, dw, dh)) throw new Error('Could not draw the image')
-  }
-
-  private drawBitmap(bytes: Uint8Array, sw: number, sh: number, dx: number, dy: number, dw: number, dh: number): boolean {
-    if (this.state.smoothing || this.globalCompositeOperation !== 'source-over') {
-      return geaDomCanvasDraw(this.id, bytes, sw, sh, dx, dy, dw, dh, this.state.smoothing)
-    }
-    // The source-over fast path always filters magnification. Use Core's
-    // unfiltered copy operation to place the texels in device space, then
-    // composite at 1:1 with the destination's clip, alpha and shadows.
-    const w = this.canvas.width, h = this.canvas.height
-    if (!w || !h) return true
-    if (copySurface === null) copySurface = new DomCanvas(w, h)
-    const layer = copySurface
-    if (layer.width !== w || layer.height !== h) layer.resize(w, h)
-    const ctx = layer.getContext('2d')
-    ctx.resetTransform()
-    ctx.clearRect(0, 0, w, h)
-    ctx.globalCompositeOperation = 'copy'
-    const m = new Float64Array(6)
-    geaDomCanvasGetTransform(this.id, m)
-    ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5])
-    if (!geaDomCanvasDraw(ctx.id, bytes, sw, sh, dx, dy, dw, dh, false)) return false
-    const image = bytesOf(layer.data)
-    geaDomCanvasSave(this.id)
-    this.resetTransform()
-    const drawn = geaDomCanvasDraw(this.id, image, w, h, 0, 0, w, h, true)
-    geaDomCanvasRestore(this.id)
-    return drawn
+    const drawn = destX !== undefined && destY !== undefined && destW !== undefined && destH !== undefined
+      ? geaDomCanvasDraw(this.id, pixels, width, height, x, y, w, h, destX, destY, destW, destH)
+      : geaDomCanvasDraw(this.id, pixels, width, height, 0, 0, width, height, x, y, w, h)
+    if (!drawn) throw new Error('Could not draw the image')
   }
 }
 
@@ -538,8 +397,6 @@ export class DomCanvas implements DomCanvasImageSource {
   }
 }
 
-let textSurface: DomCanvas | null = null
-let copySurface: DomCanvas | null = null
 const namedCanvases = new Map<number, DomCanvas>()
 
 export function domCanvasById(name: string): DomCanvas | null {

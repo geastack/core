@@ -171,8 +171,10 @@ check(ctx.shadowColor === '#111111' && ctx.shadowBlur === 1 && ctx.shadowOffsetX
 ctx.letterSpacing = '1px'
 ctx.font = '12px serif'
 ctx.fillStyle = '#ffffff'
+check(ctx.measureText('aa').width === 2 * ctx.measureText('a').width, 'spaced glyph advances')
 ctx.fillText('Test', 1, 19, 20)
 ctx.restore()
+check(ctx.letterSpacing === '0px', 'restored letter spacing')
 const shadowText = ctx.getImageData(0, 0, canvas.width, canvas.height).data
 let coverage = 0
 let shadow = 0
@@ -183,5 +185,15 @@ for (let i = 3; i < shadowText.length; i += 4) {
 }
 check(coverage > 0 && shadow > 0 && ctx.globalAlpha === 1 && ctx.shadowBlur === 0, 'shadow')
 
+ctx.clearRect(0, 0, canvas.width, canvas.height)
+ctx.font = '12px serif'
+ctx.letterSpacing = '1px'
+ctx.fillText('Test', 1, 19, 10)
+const fitted = ctx.getImageData(0, 0, canvas.width, canvas.height).data
+let right = -1
+for (let i = 3; i < fitted.length; i += 4) {
+  if (fitted[i]) right = Math.max(right, Math.floor(i / 4) % 64)
+}
+check(right >= 1 && right <= 11, 'maxWidth fits the glyphs')
 if (failed > 0) throw new Error('Canvas checks failed')
 console.log('PASS Canvas2D clip, gradients, transforms, RGBA, self-crop, sampling, text, resize')

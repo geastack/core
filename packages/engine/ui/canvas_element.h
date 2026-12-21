@@ -296,6 +296,7 @@ public:
 	void setFontVariantCaps(const std::string & v) { if (v == "normal" || v == "small-caps" || v == "all-small-caps" || v == "petite-caps" || v == "all-petite-caps" || v == "unicase" || v == "titling-caps") state_->paint.fontVariantCaps = v; }
 	std::string textRendering() const { return state_->paint.textRendering; }
 	void setTextRendering(const std::string & v) { if (v == "auto" || v == "optimizeSpeed" || v == "optimizeLegibility" || v == "geometricPrecision") state_->paint.textRendering = v; }
+	double letterSpacingPixels() const { return state_->paint.letterPx; }
 	std::string letterSpacing() const { return state_->paint.letterSpacing; }
 	void setLetterSpacing(const std::string & v);
 	std::string wordSpacing() const { return state_->paint.wordSpacing; }
