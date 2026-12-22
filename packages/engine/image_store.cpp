@@ -114,6 +114,7 @@ void *gea_stbi_realloc_sized(void *ptr, std::size_t oldSize, std::size_t newSize
 
 #if defined(__APPLE__) || defined(_WIN32) || (defined(__linux__) && !defined(ESP_PLATFORM))
 #define GEA_HOST_SVG_IMAGES 1
+#include "ui/svg_bitmap.h"
 #define NANOSVG_IMPLEMENTATION
 #include "vendor/nanosvg/nanosvg.h"
 #define NANOSVGRAST_IMPLEMENTATION
@@ -144,6 +145,20 @@ stbi_uc *rasterizeSvgImage(const std::uint8_t *data, int length, int &width, int
 	constexpr int maxPixels = 4 * 1024 * 1024;
 	if (length > 1024 * 1024) return nullptr;
 	std::string markup(reinterpret_cast<const char *>(data), length);
+	namespace doc = gea::embedded::ui::svg::document;
+	doc::Element root;
+	if (doc::parse(markup, root) && doc::advanced(root)) {
+		float vb[4]{};
+		gea::embedded::ui::svg::parseNumberList(root.value("viewBox").c_str(), vb, 4);
+		auto dimension = [](float n) { return n > 0 && n <= 8192 ? int(std::ceil(n)) : 0; };
+		width = dimension(root.n("width", vb[2], vb[2]));
+		height = dimension(root.n("height", vb[3], vb[3]));
+		auto layer = doc::Renderer(width, height, doc::decodeBitmap).render(root);
+		if (layer.empty()) return nullptr;
+		auto *rgba = static_cast<stbi_uc *>(gea_stbi_malloc(layer.size() * 4));
+		if (rgba) std::memcpy(rgba, layer.data(), layer.size() * 4);
+		return rgba;
+	}
 	std::unique_ptr<NSVGimage, decltype(&nsvgDelete)> image(nsvgParse(markup.data(), "px", 96), nsvgDelete);
 	if (!image || !(image->width > 0 && image->width <= 8192 &&
 	               image->height > 0 && image->height <= 8192)) return nullptr;

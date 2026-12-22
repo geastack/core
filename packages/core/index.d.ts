@@ -138,7 +138,7 @@ export interface GeaIntrinsicElements {
   // A fixed space in a window toolbar: the buttons either side sit on separate glass.
   'toolbar-gap': NativeShellProps
   // An SF Symbol (`data-symbol="play.fill"`) tinted by the CSS color; on macOS an NSImageView.
-  symbol: NativeShellProps
+  symbol: NativeShellProps | SvgRootProps
   // The system's glass material behind its children; on macOS 26 an
   // NSGlassEffectView (Liquid Glass) whose corner radius is the CSS border-radius.
   glass: NativeShellProps
@@ -154,6 +154,40 @@ export interface GeaIntrinsicElements {
   ellipse: SvgEllipseProps
   rect: SvgRectProps
   defs: SvgGroupProps
+  use: SvgReferenceProps
+  image: SvgReferenceProps
+  foreignObject: SvgRectProps
+  clipPath: SvgGroupProps & { clipPathUnits?: SvgUnits }
+  mask: SvgRectProps & { maskUnits?: SvgUnits; maskContentUnits?: SvgUnits; 'mask-type'?: 'alpha' | 'luminance' }
+  marker: SvgRootProps & {
+    markerUnits?: 'userSpaceOnUse' | 'strokeWidth'
+    markerWidth?: SvgNumber
+    markerHeight?: SvgNumber
+    refX?: SvgNumber
+    refY?: SvgNumber
+    orient?: SvgNumber
+  }
+  pattern: SvgRootProps & SvgRectProps & {
+    patternUnits?: SvgUnits
+    patternContentUnits?: SvgUnits
+    patternTransform?: string
+  }
+  radialGradient: SvgCircleProps & {
+    gradientUnits?: SvgUnits
+    gradientTransform?: string
+    spreadMethod?: 'pad' | 'repeat' | 'reflect'
+    href?: string
+  }
+  filter: SvgRectProps & { 'color-interpolation-filters'?: 'sRGB' | 'linearRGB' }
+  feMerge: SvgFilterProps
+  feMergeNode: SvgFilterProps
+  feBlend: SvgFilterProps & { mode?: 'normal' | 'multiply' | 'screen' | 'darken' | 'lighten' }
+  feComposite: SvgFilterProps & { operator?: 'over' | 'in' | 'out' | 'atop' | 'xor' }
+  feFlood: SvgFilterProps & { 'flood-color'?: string; 'flood-opacity'?: SvgNumber }
+  feGaussianBlur: SvgFilterProps & { stdDeviation?: SvgNumber }
+  feOffset: SvgOffsetProps
+  feDropShadow: SvgOffsetProps & { stdDeviation?: SvgNumber; 'flood-color'?: string; 'flood-opacity'?: SvgNumber }
+  feColorMatrix: SvgFilterProps & { type?: 'matrix'; values?: string }
   linearGradient: SvgLinearGradientProps
   stop: SvgStopProps
   title: SvgGroupProps
@@ -1236,8 +1270,26 @@ export interface NativeViewProps extends DataAttributes, NativeEventAttributes {
 export interface TextProps extends NativeViewProps {}
 
 type SvgNumber = number | string
+type SvgUnits = 'userSpaceOnUse' | 'objectBoundingBox'
+export interface SvgFilterProps extends SvgPresentationProps { in?: string; in2?: string; result?: string }
+export interface SvgOffsetProps extends SvgFilterProps { dx?: SvgNumber; dy?: SvgNumber }
+export interface SvgReferenceProps extends SvgRectProps {
+  href?: string
+  'xlink:href'?: string
+  preserveAspectRatio?: string
+}
 /** Presentation attributes every SVG element accepts; CSS overrides them. */
 export interface SvgPresentationProps extends DataAttributes, NativeEventAttributes {
+  'clip-path'?: string
+  'clip-rule'?: 'nonzero' | 'evenodd'
+  mask?: string
+  filter?: string
+  marker?: string
+  'marker-start'?: string
+  'marker-mid'?: string
+  'marker-end'?: string
+  'stroke-dasharray'?: string
+  'stroke-dashoffset'?: SvgNumber
   key?: string | number
   id?: string
   class?: ClassValue
