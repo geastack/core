@@ -186,6 +186,7 @@ void translateItem(Item &item, float dx, float dy)
 
 struct Scene {
 	document::Layer composite;
+	int dx = 0, dy = 0, stride = 0, rows = 0;
 	std::vector<int> owners;
 	bool dirty = true;
 	bool recorded = false;
@@ -765,9 +766,10 @@ bool needsCompositing(int id)
 	if (resourceTag(tagFromId(n.tag_id)) || attr(id, "filter") || attr(id, "clip-path") ||
 	    attr(id, "mask") || attr(id, "stroke-dasharray") || attr(id, "gradientTransform")) return true;
 	if (n.tag_id == tagIds().g && (attr(id, "opacity") || n.computedStyle().opacity != 255)) return true;
-	if (n.tag_id == tagIds().text && kindOf(n.tag_id) == Kind::Skip) return true;
+	if (n.tag_id == tagIds().text && (kindOf(n.tag_id) == Kind::Skip || n.computedStyle().font_weight >= 600)) return true;
+	if (attr(id, "font-weight") || (n.tag_id == tagIds().text && attr(id, "font-family"))) return true;
 	for (int c = n.first_child; c >= 0; c = treeState().nodes[c].next_sibling)
-		if (needsCompositing(c)) return true;
+		if (treeState().nodes[c].tag_id == g_svgTag || needsCompositing(c)) return true;
 	return false;
 }
 
@@ -787,6 +789,7 @@ document::Element snapshotSvg(int id)
 	if (it != g_attrs.end())
 		for (auto &a : it->second.values) el.a[a.first] = a.second;
 	const auto &style = n.computedStyle();
+	if (style.font_weight >= 600) el.a["font-weight"] = std::to_string(style.font_weight);
 	if (style.display == kDisplayNone) el.a["display"] = "none";
 	if (style.visibility) el.a["visibility"] = "hidden";
 	if (style.pointer_events == 1) el.a["pointer-events"] = "none";
@@ -827,9 +830,21 @@ document::Element snapshotSvg(int id)
 
 void buildScene(int root, Scene &scene, int width, int height)
 {
+	const char *overflow = attr(root, "overflow");
+	const bool visible = overflow && !std::strcmp(overflow, "visible");
 	if (needsCompositing(root)) {
 		scene.items.clear();
-		scene.composite = document::Renderer(width, height, document::decodeBitmap).render(snapshotSvg(root), &scene.owners);
+		auto svg = snapshotSvg(root);
+		if (!attr(root, "viewBox") && devicePixelRatio() != 1)
+			svg.a["viewBox"] = "0 0 " + std::to_string(width / devicePixelRatio()) + " " + std::to_string(height / devicePixelRatio());
+		auto *display = visible ? gea::platform::display::Display::canvas() : nullptr;
+		const auto &layout = treeState().nodes[root].layout;
+		scene.dx = display ? layout.x : 0;
+		scene.dy = display ? layout.y : 0;
+		scene.stride = display ? display->width() : width;
+		scene.rows = display ? display->height() : height;
+		scene.composite = document::Renderer(scene.stride, scene.rows, document::decodeBitmap)
+			.render(svg, &scene.owners, width, height, scene.dx, scene.dy);
 		scene.width = width;
 		scene.height = height;
 		scene.dirty = false;
@@ -852,12 +867,13 @@ void buildScene(int root, Scene &scene, int width, int height)
 	float vb[4];
 	if (const char *v = attr(root, "viewBox"); v && parseNumberList(v, vb, 4))
 		ctx.matrix = viewBoxTransform(vb, static_cast<float>(width), static_cast<float>(height), attr(root, "preserveAspectRatio"));
+	else ctx.matrix = Matrix::scaling(devicePixelRatio(), devicePixelRatio());
 	walk(root, ctx, scene.items, cache);
 	cache.finish();
 	scene.dirty = false;
 	scene.built = true;
 	scene.damageValid = true;
-	scene.damageFull = !cache.items || cache.full;
+	scene.damageFull = visible || !cache.items || cache.full;
 	scene.damage = cache.damage;
 }
 
@@ -1353,6 +1369,30 @@ void record(const Node &node)
 	cmd->bw = node.layout.width;
 	cmd->bh = node.layout.height;
 	cmd->svg = {static_cast<std::int16_t>(id), node.layout.x, node.layout.y, node.layout.width, node.layout.height};
+	if (!scene.composite.empty()) {
+		cmd->svg.x = cmd->bx -= scene.dx;
+		cmd->svg.y = cmd->by -= scene.dy;
+		cmd->svg.w = cmd->bw = scene.stride;
+		cmd->svg.h = cmd->bh = scene.rows;
+	} else if (const char *v = attr(id, "overflow"); v && !std::strcmp(v, "visible")) {
+		// Expand the display-list bounds without changing the user-space origin.
+		Bounds box;
+		box.add(Point{0, 0});
+		box.add(Point{float(node.layout.width), float(node.layout.height)});
+		for (const auto &item : scene.items)
+			for (const auto *b : {&item.fillBounds, &item.strokeBounds})
+				if (!b->empty()) {
+					box.add(Point{b->x0, b->y0});
+					box.add(Point{b->x1, b->y1});
+				}
+		auto *display = gea::platform::display::Display::canvas();
+		if (display) {
+			cmd->bx = std::max(0.f, std::floor(box.x0) + node.layout.x);
+			cmd->by = std::max(0.f, std::floor(box.y0) + node.layout.y);
+			cmd->bw = std::min(float(display->width()), std::ceil(box.x1) + node.layout.x) - cmd->bx;
+			cmd->bh = std::min(float(display->height()), std::ceil(box.y1) + node.layout.y) - cmd->by;
+		}
+	}
 	scene.recorded = true;
 }
 
@@ -1366,17 +1406,17 @@ void paint(const DisplayCommand &c)
 	int cx0, cy0, cx1, cy1;
 	canvas->currentClip(&cx0, &cy0, &cx1, &cy1);
 	// The svg viewport clips its content (overflow: hidden is SVG's default).
-	cx0 = std::max(cx0, static_cast<int>(c.svg.x));
-	cy0 = std::max(cy0, static_cast<int>(c.svg.y));
-	cx1 = std::min(cx1 + 1, c.svg.x + c.svg.w);
-	cy1 = std::min(cy1 + 1, c.svg.y + c.svg.h);
+	cx0 = std::max(cx0, static_cast<int>(c.bx));
+	cy0 = std::max(cy0, static_cast<int>(c.by));
+	cx1 = std::min(cx1 + 1, c.bx + c.bw);
+	cy1 = std::min(cy1 + 1, c.by + c.bh);
 	if (cx0 >= cx1 || cy0 >= cy1) return;
 	const auto &scene = it->second;
 	if (!scene.composite.empty()) {
 		RowSink sink{canvas, 0, c.svg.x, c.svg.y};
-		for (int y = cy0 - c.svg.y; y < std::min(scene.height, cy1 - c.svg.y); ++y)
-			for (int x = cx0 - c.svg.x; x < std::min(scene.width, cx1 - c.svg.x); ++x) {
-				auto pixel = scene.composite[y * scene.width + x];
+		for (int y = cy0 - c.svg.y; y < std::min(scene.rows, cy1 - c.svg.y); ++y)
+			for (int x = cx0 - c.svg.x; x < std::min(scene.stride, cx1 - c.svg.x); ++x) {
+				auto pixel = scene.composite[y * scene.stride + x];
 				if (!pixel.a) continue;
 				sink.color = gea::framework::graphics::pixel::nativeColor(pixel.r, pixel.g, pixel.b);
 				sink.lastA = -1;
@@ -1476,8 +1516,9 @@ int hitTest(int rootId, int x, int y)
 	constexpr float kSlop = 3.0f;  // fingers are wider than hairlines
 	if (!it->second.composite.empty()) {
 		const Scene &scene = it->second;
-		if (p.x < 0 || p.y < 0 || p.x >= scene.width || p.y >= scene.height) return -1;
-		return scene.owners[int(p.y) * scene.width + int(p.x)];
+		const float x = p.x + scene.dx, y = p.y + scene.dy;
+		if (x < 0 || y < 0 || x >= scene.stride || y >= scene.rows) return -1;
+		return scene.owners[int(y) * scene.stride + int(x)];
 	}
 	const auto &items = it->second.items;
 	for (auto item = items.rbegin(); item != items.rend(); ++item) {

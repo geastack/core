@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "canvas_element.h"
+#include "glyph_weight.h"
 
 #include "display.h"
 #include "display_present.h"
@@ -7,6 +8,7 @@
 #include "memory.h"
 #include "pixel.h"
 #include "tree_internal.h"
+#include "tree_state.h"
 
 #include <graphics/font.h>
 #include <image.h>
@@ -1909,6 +1911,19 @@ void CanvasRenderingContext2D::setFont(const std::string &font)
 	// skip the CSS parse + FontRegistry family/atlas lookups entirely.
 	if (font == state_->lastFontStr_) return;
 	state_->lastFontStr_ = font;
+	auto &paint = state_->paint;
+	paint.boldText = paint.italicText = false;
+	for (auto start = font.find_first_not_of(" \t"); start != std::string::npos;) {
+		auto end = font.find_first_of(" \t", start);
+		auto token = font.substr(start, end - start);
+		for (char &ch : token) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+		if (token.ends_with("px") || end == std::string::npos) break;
+		if (token == "italic" || token == "oblique") paint.italicText = true;
+		if (token == "bold" || token == "bolder" ||
+		    (token.find_first_not_of("0123456789") == std::string::npos && std::atof(token.c_str()) >= 600))
+			paint.boldText = true;
+		start = font.find_first_not_of(" \t", end);
+	}
 	const int simple = leadingFontPixels(font.c_str());
 	state_->fontScale_ = simple ? simple / 16.0f : fontScaleFromCss(font);
 	const int px = simple ? simple : fontPxFromCss(font);
@@ -1986,7 +2001,8 @@ void CanvasRenderingContext2D::clearRect(double x, double y, double w, double h)
 
 void CanvasRenderingContext2D::fillRect(int x, int y, int w, int h)
 {
-	if (state_->paint.effects()) {
+	if (state_->paint.effects() ||
+	    (GEA_PIXEL_FORMAT_IS_8888 && (state_->globalAlpha_ != 255 || state_->fillAlpha_ != 255))) {
 		Path2D p;
 		p.rect(x,y,w,h);
 		fill(p);
@@ -2588,7 +2604,7 @@ static double textOriginY(const CanvasPaint &paint, double y, double ascent, dou
 }
 void CanvasRenderingContext2D::fillText(const std::string &text, int x, int y)
 {
-	if (state_->paint.effects() || state_->paint.spaced() ||
+	if (state_->paint.effects() || state_->paint.spaced() || (GEA_PIXEL_FORMAT_IS_8888 && state_->fontFamilyId_ >= 0) || state_->paint.boldText || state_->paint.italicText ||
 		(state_->hasTransform_ && transformNeedsResample(state_->transform_)))
 	{
 		fillText(text, double(x), double(y));
@@ -2718,6 +2734,32 @@ void CanvasRenderingContext2D::drawTextMask(const std::string &text, double x, d
 			pen += measureText(part).width;
 		}
 	}
+	// Synthesize missing faces in glyph space before applying the canvas transform.
+	if (paint.boldText || paint.italicText) {
+		const int spread = paint.boldText ? std::max(1, rounded(size / 16.0)) : 0;
+		std::vector<pixel::native_t> row(width);
+		const bool weighted = paint.boldText && state_->fontFamilyId_ >= 0;
+		const auto original = weighted ? mask : std::vector<pixel::native_t>{};
+		for (int j = 0; j < height; ++j) {
+			auto *line = mask.data() + j * width;
+			std::fill(row.begin(), row.end(), 0);
+			const int shift = paint.italicText ? rounded((pad + ascender - j - .5) * .25) : 0;
+			if (weighted) {
+				auto coverage = [&](int x, int y) -> float {
+					if (x < 0 || x >= width || y < 0 || y >= height) return 0;
+					return canvas2d::Color::native(original[y * width + x]).rgb[0];
+				};
+				for (int i = 0; i < width; ++i) {
+					const auto ink = rounded(255 * emboldenGlyph(i - shift, j, size, coverage));
+					row[i] = pixel::nativeColor(ink, ink, ink);
+				}
+			} else for (int i = 0; i < width; ++i)
+				if (line[i])
+					for (int k = std::max(0, i + shift); k <= std::min(width - 1, i + shift + spread); ++k)
+						row[k] = std::max(row[k], line[i]);
+			std::copy(row.begin(), row.end(), line);
+		}
+	}
 	const double left = textOriginX(paint, x, advance * ratio) - pad * ratio;
 	const double top = textOriginY(paint, y, ascender, size) - pad;
 	if (stroke)
@@ -2827,7 +2869,7 @@ void CanvasRenderingContext2D::fillText(const std::string &text, double x, doubl
 	if (text.empty() || !std::isfinite(x) || !std::isfinite(y))
 		return;
 	prepareBitmapOnlyDraw();
-	if (state_->paint.effects() || state_->paint.spaced() ||
+	if (state_->paint.effects() || state_->paint.spaced() || (GEA_PIXEL_FORMAT_IS_8888 && state_->fontFamilyId_ >= 0) || state_->paint.boldText || state_->paint.italicText ||
 		(state_->hasTransform_ && transformNeedsResample(state_->transform_)))
 	{
 		drawTextMask(text, x, y, 1e30, false);
@@ -3975,42 +4017,63 @@ void CanvasRenderer::record(const Node &node)
 	if (!surface || !surface->pixels() || surface->width() <= 0 || surface->height() <= 0)
 		return;
 
-	DisplayCommand *cmd = DisplayList::instance().append();
-	if (!cmd)
-		return;
-	cmd->bx = node.layout.x;
-	cmd->by = node.layout.y;
-	cmd->bw = node.layout.width;
-	cmd->bh = node.layout.height;
+	const std::uint8_t *alpha = nullptr;
+#if GEA_PIXEL_FORMAT_IS_8888
+	if (auto *slot = treeState().canvases.find(id)) alpha = slot->syncAlpha(true);
+#endif
+	int w = node.layout.width, h = node.layout.height;
+	const int sw = surface->width(), sh = surface->height();
 #if !GEA_PIXEL_STORAGE_PACKED
-	// A bitmap smaller than its box (Tree::ensureCanvas: width/height attributes
-	// a whole factor below the layout size) is shown scaled up to the box.
-	if (surface->width() != node.layout.width || surface->height() != node.layout.height)
-	{
-		cmd->type = DisplayCommandType::BlitImageScaled;
-		cmd->scaledBlit.pixels = surface->pixels();
-		cmd->scaledBlit.alpha = nullptr;
-		cmd->scaledBlit.sourceWidth = static_cast<int16_t>(surface->width());
-		cmd->scaledBlit.sourceHeight = static_cast<int16_t>(surface->height());
-		cmd->scaledBlit.dx = node.layout.x;
-		cmd->scaledBlit.dy = node.layout.y;
-		cmd->scaledBlit.dw = node.layout.width;
-		cmd->scaledBlit.dh = node.layout.height;
-		cmd->scaledBlit.tl = cmd->scaledBlit.tr = cmd->scaledBlit.br = cmd->scaledBlit.bl = 0;
-		return;
+	const int fit = node.computedStyle().image_fit;
+	if (fit && w > 0 && h > 0) {
+		const double sx = double(w) / sw, sy = double(h) / sh;
+		double scale = fit == 2 ? std::max(sx, sy) : std::min(sx, sy);
+		if (fit == 3) scale = devicePixelRatio();
+		if (fit == 4) scale = std::min(devicePixelRatio(), scale);
+		w = std::clamp(int(std::round(sw * scale)), 1, 32767);
+		h = std::clamp(int(std::round(sh * scale)), 1, 32767);
 	}
 #endif
-	cmd->type = DisplayCommandType::BlitImage;
-	cmd->blit.pixels = surface->pixels();
-	cmd->blit.alpha = nullptr;
-	cmd->blit.sourceWidth = surface->width();
-	cmd->blit.sourceHeight = surface->height();
-	cmd->blit.dx = node.layout.x;
-	cmd->blit.dy = node.layout.y;
-	// The canvas surface is stored in the framebuffer's native packing; on the
-	// grayscale targets that is sub-byte packed (2 px/byte on GRAY4, 4 px/byte on
-	// GRAY2), so flag it for the blit to unpack.
-	cmd->blit.sourcePacked = GEA_PIXEL_STORAGE_PACKED ? 1 : 0;
+	int x = node.layout.x + node.computedStyle().objectOffset(node.layout.width - w, false, devicePixelRatio());
+	int y = node.layout.y + node.computedStyle().objectOffset(node.layout.height - h, true, devicePixelRatio());
+	const bool crop = x < node.layout.x || y < node.layout.y ||
+		x + w > node.layout.x + node.layout.width || y + h > node.layout.y + node.layout.height;
+	auto &list = DisplayList::instance();
+	if (crop) {
+		auto *begin = list.append();
+		if (!begin) return;
+		begin->type = DisplayCommandType::PushClip;
+		begin->clip = {node.layout.x, node.layout.y, node.layout.width, node.layout.height, static_cast<int16_t>(id)};
+	}
+	DisplayCommand *cmd = list.append();
+	if (!cmd) return;
+	cmd->bx = x;
+	cmd->by = y;
+	cmd->bw = w;
+	cmd->bh = h;
+#if !GEA_PIXEL_STORAGE_PACKED
+	if (sw != w || sh != h) {
+		cmd->type = DisplayCommandType::BlitImageScaled;
+		cmd->scaledBlit = {surface->pixels(), alpha, static_cast<int16_t>(sw), static_cast<int16_t>(sh),
+			static_cast<int16_t>(x), static_cast<int16_t>(y), static_cast<int16_t>(w), static_cast<int16_t>(h), 0, 0, 0, 0};
+	} else
+#endif
+	{
+		cmd->type = DisplayCommandType::BlitImage;
+		cmd->blit.pixels = surface->pixels();
+		cmd->blit.alpha = alpha;
+		cmd->blit.sourceWidth = surface->width();
+		cmd->blit.sourceHeight = surface->height();
+		cmd->blit.dx = x;
+		cmd->blit.dy = y;
+		// The canvas surface is stored in the framebuffer's native packing; on the
+		// grayscale targets that is sub-byte packed (2 px/byte on GRAY4, 4 px/byte on
+		// GRAY2), so flag it for the blit to unpack.
+		cmd->blit.sourcePacked = GEA_PIXEL_STORAGE_PACKED ? 1 : 0;
+	}
+	if (crop) {
+		if (auto *end = list.append()) end->type = DisplayCommandType::PopClip;
+	}
 }
 #endif
 

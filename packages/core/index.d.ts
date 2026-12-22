@@ -593,6 +593,7 @@ export interface Style {
   bottom?: StyleLength
   zIndex?: number
   backgroundColor?: string
+  objectPosition?: string
   objectFit?: 'fill' | 'contain' | 'cover' | 'none' | 'scale-down'
   /** CSS image alignment on web; embedded image fitting currently centers the image. */
   objectPosition?: string
@@ -1313,6 +1314,7 @@ export interface SvgPresentationProps extends DataAttributes, NativeEventAttribu
   'pointer-events'?: 'auto' | 'none' | 'visiblePainted' | 'painted' | 'fill' | 'stroke' | 'all'
 }
 export interface SvgRootProps extends SvgPresentationProps {
+  overflow?: 'visible' | 'hidden'
   width?: SvgNumber
   height?: SvgNumber
   viewBox?: string

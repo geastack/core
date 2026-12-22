@@ -461,6 +461,40 @@ svg::Path CanvasRenderingContext2D::strokeOutline(const svg::Path &path)
 	auto pen = state_->paint.pen;
 	pen.width = float(state_->lineWidth_);
 	svg::strokePath(local, pen, pieces.contours);
+	// A round cap covers the folded inner sector of a tight terminal arc.
+	// Its winding can cancel the backwards offset through individual pixels.
+	// Restore only sectors inside the cap. A butt cap leaves that region open.
+	if (pen.cap == svg::LineCap::Round) {
+		for (std::size_t k = 0; k < local.directions.size() && k < local.contours.size(); ++k) {
+			const auto &points = local.contours[k];
+			if (local.closed[k] || points.empty()) continue;
+			const auto &tangents = local.directions[k];
+			for (std::size_t i = 0; i < tangents.size() && i + 1 < points.size(); ++i) {
+				const auto &t = tangents[i];
+				const float a = std::hypot(t.start.x, t.start.y), b = std::hypot(t.end.x, t.end.y);
+				if (!(a > 0 && b > 0)) continue;
+				const svg::Point u{-t.start.y / a, t.start.x / a}, v{-t.end.y / b, t.end.x / b};
+				const float cross = u.x * v.y - u.y * v.x;
+				if (std::abs(cross) < 1e-6f) continue;
+				const auto p = points[i], q = points[i + 1];
+				const float dx = q.x - p.x, dy = q.y - p.y;
+				const float ru = (dx * v.y - dy * v.x) / cross;
+				const float rv = (dx * u.y - dy * u.x) / cross;
+				const float half = std::copysign(pen.width * .5f, cross);
+				if (!(ru * half > 0 && rv * half > 0 && std::abs(ru) < std::abs(half) && std::abs(rv) < std::abs(half))) continue;
+				const svg::Point center{p.x + ru * u.x, p.y + ru * u.y};
+				svg::Point start{p.x + half * u.x, p.y + half * u.y}, end{q.x + half * v.x, q.y + half * v.y};
+				auto inside = [&](svg::Point point) {
+					const auto last = points.back();
+					const float x = point.x - last.x, y = point.y - last.y;
+					return x * x + y * y <= half * half * 1.00001f;
+				};
+				if (!inside(start) || !inside(end) || !inside(center)) continue;
+				if (cross < 0) std::swap(start, end);
+				pieces.contours.push_back({center, start, end});
+			}
+		}
+	}
 	canvas2d::apply(pieces, m);
 	return pieces;
 }

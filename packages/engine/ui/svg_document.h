@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "graphics/font.h"
+#include "glyph_weight.h"
 #include "svg_geometry.h"
 #include <map>
 #include <string_view>
@@ -296,7 +297,7 @@ inline Path dashes(const Path &path, const String &list, float offset, float sca
 	}
 	return out;
 }
-inline Path lettering(const String &text, Matrix m, float x, float y, float size, const String &anchor) {
+inline Path lettering(const String &text, Matrix m, float x, float y, float size, const String &anchor, bool bold = false) {
 	Path p;
 	if (size <= 0)
 		return p;
@@ -313,7 +314,7 @@ inline Path lettering(const String &text, Matrix m, float x, float y, float size
 		auto rows = font.glyphRows(ch);
 		for (int j = 0; j < 16; ++j)
 			for (int i = 0; i < 8; i++)
-				if (rows[j] & (128 >> i))
+				if ((rows[j] | (bold ? rows[j] >> 1 : 0)) & (128 >> i))
 					addRect(b, x + i * s, y + (j - 12) * s, s, s, 0, 0);
 		x += 8 * s;
 		if (p.contours.size() > 65536)
@@ -384,7 +385,7 @@ struct Renderer {
 		declarations(e.a, e.value("style"));
 		for (auto &[k, v] : parent)
 			if (!e.a.count(k) &&
-				(k == "color" || k == "fill" || k == "stroke" || k.starts_with("stroke-") || k.starts_with("marker") ||
+				(k == "font-family" || k == "font-size" || k == "font-weight" || k == "color" || k == "fill" || k == "stroke" || k.starts_with("stroke-") || k.starts_with("marker") ||
 				 k == "fill-rule" || k == "fill-opacity" || k == "clip-rule" || k == "visibility"))
 				e.a[k] = v;
 	}
@@ -760,6 +761,51 @@ struct Renderer {
 					layer[y * w + x] = {};
 			}
 	}
+#if GEA_EMBEDDED_HAS_GENERATED_FONTS
+	bool paintFont(Layer &out, const Element &e, const String &text, Matrix m, int family, bool clip) {
+		using namespace gea::framework::graphics;
+		const int size = int(std::round(e.n("font-size", 16) * m.d));
+		if (size <= 0 || size > 4096) return false;
+		auto font = FontRegistry::rasterizedFamily(family, size);
+		if (!font.valid()) return false;
+		auto pos = m.apply({e.n("x") + e.n("dx"), e.n("y") + e.n("dy")});
+		auto fill = e.value("fill", "black");
+		if (lower(fill) == "currentcolor") fill = e.value("color", "black");
+		const auto ink = color(clip ? "white" : fill, clip ? 1 : e.n("fill-opacity", 1));
+		const int spread = (e.value("font-weight") == "bold" || e.n("font-weight", 400) >= 600)
+			? int(std::ceil(size / 48.f)) : 0;
+		auto target = targets.find(&out);
+		auto hits = target == targets.end() ? nullptr : target->second;
+		std::vector<Glyph> glyphs;
+		float advance = 0;
+		for (unsigned char ch : text) {
+			Glyph g;
+			if (ch >= 128 || !font.glyph(ch, &g)) return false;
+			glyphs.push_back(g);
+			advance += g.advance;
+		}
+		if (e.value("text-anchor") == "middle") pos.x -= advance / 2;
+		if (e.value("text-anchor") == "end") pos.x -= advance;
+		for (auto &g : glyphs) {
+			for (int y = -spread; y < g.height + spread; ++y) {
+				int dy = int(std::round(pos.y)) - g.bearingY + y;
+				if (dy < 0 || dy >= h) continue;
+				for (int x = -spread; x < g.width + spread; ++x) {
+					int dx = int(std::round(pos.x)) + g.bearingX + x;
+					if (dx < 0 || dx >= w) continue;
+					auto coverage = [&](int j, int row) -> float {
+						return j < 0 || j >= g.width || row < 0 || row >= g.height ? 0.f : font.coverage(g, row, j);
+					};
+					const auto a = spread ? byte(emboldenGlyph(x, y, size, coverage)) : byte(coverage(x, y));
+					if (hits && a && ink.a && owner >= 0) (*hits)[dy * w + dx] = owner;
+					over(out[dy * w + dx], ink, a / 255.f);
+				}
+			}
+			pos.x += g.advance;
+		}
+		return true;
+	}
+#endif
 	void draw(const Element &src, Layer &dst, Matrix m, const Attr &parent, bool instance = false, bool clip = false) {
 		const auto &t = src.tag;
 		if (t == "defs" || t == "style" ||
@@ -781,7 +827,9 @@ struct Renderer {
 			return;
 		auto cl = ref(e.value("clip-path")), mask = ref(e.value("mask"));
 		float opacity = clip ? 1 : e.n("opacity", 1);
-		bool isolate = cl || mask || opacity != 1 || e.a.count("filter");
+		const bool nested = t == "svg" && active.size() > 1 && !instance;
+		const bool clipViewport = nested && e.value("overflow") != "visible";
+		bool isolate = clipViewport || cl || mask || opacity != 1 || e.a.count("filter");
 		size_t charge = isolate ? dst.size() : 0;
 		if (allocated + charge > 16 * 1024 * 1024)
 			return;
@@ -825,11 +873,43 @@ struct Renderer {
 			draw(*target, out, tm, e.a, true, clip);
 		} else if (t == "g" || t == "svg" || t == "symbol" || t == "marker" || t == "pattern" || t == "mask" ||
 				   t == "clippath" || t == "a") {
+			Matrix child = m;
+			const float oldWidth = vw, oldHeight = vh;
+			const float width = e.n("width", vw, vw), height = e.n("height", vh, vh);
+			if (nested) {
+				if (!(width > 0 && height > 0)) return;
+				m = m * Matrix::translate(e.n("x", 0, vw), e.n("y", 0, vh));
+				child = m * viewport(e, width, height);
+				float vb[4];
+				const bool view = parseNumberList(e.value("viewBox").c_str(), vb, 4);
+				vw = view ? vb[2] : width;
+				vh = view ? vb[3] : height;
+			}
 			for (auto &c : src.children)
-				draw(c, out, m, e.a, false, clip);
+				draw(c, out, child, e.a, false, clip);
+			vw = oldWidth;
+			vh = oldHeight;
+			if (clipViewport) {
+				const auto back = inverse(m);
+				for (int y = 0; y < h; ++y)
+					for (int x = 0; x < w; ++x) {
+						auto q = back.apply({x + .5f, y + .5f});
+						if (q.x < 0 || q.y < 0 || q.x >= width || q.y >= height)
+							out[y * w + x] = {};
+					}
+			}
 		} else if (e.value("visibility") != "hidden") {
-			Path p = t == "text" ? lettering(src.text, m, e.n("x") + e.n("dx"), e.n("y") + e.n("dy"),
-											 e.n("font-size", 16), e.value("text-anchor"))
+			bool rendered = false;
+#if GEA_EMBEDDED_HAS_GENERATED_FONTS
+			if (t == "text" && !e.value("font-family").empty() && m.a > 0 && m.d > 0 && !m.b && !m.c &&
+				e.value("stroke", "none") == "none" && !e.value("fill").starts_with("url(")) {
+				const int family = gea::framework::graphics::FontRegistry::familyId(e.value("font-family").c_str());
+				if (family >= 0) rendered = paintFont(out, e, src.text, m, family, clip);
+			}
+#endif
+			Path p = rendered ? Path{} : t == "text" ? lettering(src.text, m, e.n("x") + e.n("dx"), e.n("y") + e.n("dy"),
+											 e.n("font-size", 16), e.value("text-anchor"),
+                                             e.value("font-weight") == "bold" || e.n("font-weight", 400) >= 600)
 								 : geometry(e, m, vw, vh);
 			if (t == "image" && !clip) {
 				auto uri = e.value("href", e.value("xlink:href"));
@@ -938,9 +1018,12 @@ struct Renderer {
 			}
 		}
 	}
-	Layer render(const Element &root, std::vector<int> *hits = nullptr) {
+	Layer render(const Element &root, std::vector<int> *hits = nullptr, int width = 0, int height = 0, int dx = 0, int dy = 0) {
 		if (w <= 0 || h <= 0 || w > 8192 || h > 8192 || w * h > 4194304)
 			return {};
+		if (!width) width = w;
+		if (!height) height = h;
+		vw = width; vh = height;
 		index(root);
 		float v[4];
 		if (parseNumberList(root.value("viewBox").c_str(), v, 4)) {
@@ -952,7 +1035,7 @@ struct Renderer {
 			hits->assign(dst.size(), -1);
 			targets[&dst] = hits;
 		}
-		draw(root, dst, viewport(root, w, h), {});
+		draw(root, dst, Matrix::translate(dx, dy) * viewport(root, width, height), {});
 		targets.clear();
 		return dst;
 	}

@@ -183,6 +183,7 @@ bool isLayoutProperty(Property prop)
 #if GEA_UI_IMAGE_NODES
 	case Property::ImageId:
 #endif
+	case Property::ObjectPosition:
 	case Property::ImageFit:
 		return true;
 	default:
@@ -1085,6 +1086,7 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 		break;
 #endif
 #if GEA_CSS_IMAGE_FIT
+	case Property::ObjectPosition: if (style.object_position != value) { style.object_position = value; changed = 1; } break;
 	case Property::ImageFit:        if (style.image_fit != value) { style.image_fit = value; changed = 1; } break;
 #endif
 #if GEA_CSS_TRANSFORMS

@@ -458,7 +458,7 @@ gea::framework::graphics::Canvas *Tree::ensureCanvas(int id, int width, int heig
 #else
 			const bool anyFactor = false;
 #endif
-			if (attributeWidth > 0 && attributeHeight > 0 && (whole || anyFactor)) {
+			if (attributeWidth > 0 && attributeHeight > 0 && (whole || anyFactor || GEA_PIXEL_FORMAT_IS_8888 || node.computedStyle().image_fit)) {
 				width = attributeWidth;
 				height = attributeHeight;
 			}

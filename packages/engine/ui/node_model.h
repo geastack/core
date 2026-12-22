@@ -934,9 +934,18 @@ struct ComputedStyle {
 #endif
 #if GEA_CSS_IMAGE_FIT
 	int8_t image_fit;
+	int32_t object_position;
 #else
 	static constexpr int8_t image_fit = 0;
+	static constexpr int32_t object_position = 0;
 #endif
+	// Two signed coordinates. Even values are hundredths of a percent
+	// relative to center, odd values are absolute CSS pixels.
+	int objectOffset(int space, bool vertical, float dpr) const {
+		const int code = static_cast<int16_t>(static_cast<uint32_t>(object_position) >> (vertical ? 16 : 0));
+		if (code & 1) return static_cast<int>(((code - 1) / 2) * dpr);
+		return static_cast<int>((space * (10000.0 + code)) / 20000.0);
+	}
 	// CSS `backface-visibility`: 0 = visible (default), 1 = hidden. When hidden, a
 	// flat element's entire painted subtree is culled when its back faces the viewer.
 	// A preserve-3d element keeps its descendants' individual visibility.

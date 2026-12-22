@@ -1187,6 +1187,10 @@ void gea::platform::display::Display::drawTextFontFamily(const char *text, int x
 {
 	gDisplayCanvas.drawTextFontFamily(text, x, y, color, familyId, sizePx);
 }
+void gea::platform::display::Display::drawTextFontFamily(const char *text, int x, int y, gea::framework::graphics::pixel::native_t color, int familyId, int sizePx, int weight, int stretch)
+{
+	gDisplayCanvas.drawTextFontFamily(text, x, y, color, familyId, sizePx, weight, stretch);
+}
 void gea::platform::display::Display::setPixel(int x, int y, gea::framework::graphics::pixel::native_t color) { gDisplayCanvas.fillRect(x, y, 1, 1, color); }
 void gea::platform::display::Display::fillRoundedRect(int x, int y, int w, int h, int tl, int tr, int br, int bl, gea::framework::graphics::pixel::native_t color)
 {

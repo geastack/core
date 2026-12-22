@@ -5577,7 +5577,7 @@ void Canvas::drawImage(
 	}
 
 	auto sourceAxis = [](int dest, int srcSize, int dstSize, int *i0, int *i1, int *frac) {
-		const int coord = (((dest * 2 + 1) * srcSize * 256) / (dstSize * 2)) - 128;
+		const int coord = static_cast<int>((int64_t(dest * 2 + 1) * srcSize * 256) / (dstSize * 2)) - 128;
 		if (coord <= 0 || srcSize == 1) {
 			*i0 = 0;
 			*i1 = 0;
@@ -5595,6 +5595,10 @@ void Canvas::drawImage(
 		*i0 = coord / 256;
 		*i1 = *i0 + 1;
 		*frac = coord - *i0 * 256;
+#if GEA_PIXEL_FORMAT_IS_8888
+		// Browser raster scaling quantizes bilinear phase to 1/16 of a texel.
+		*frac &= ~15;
+#endif
 	};
 
 	const ClipRect *clip = &clipStack_[clipDepth_];

@@ -614,7 +614,7 @@ bool styleEqualExceptTextPaint(const ComputedStyle &a, const ComputedStyle &b)
 	    a.overflow_x != b.overflow_x ||
 	    a.overflow_y != b.overflow_y ||
 	    a.mask_right_fade_width != b.mask_right_fade_width ||
-	    a.image_fit != b.image_fit ||
+	    a.image_fit != b.image_fit || a.object_position != b.object_position ||
 	    a.backface_hidden != b.backface_hidden ||
 	    a.text_decoration != b.text_decoration ||
 	    a.text_transform != b.text_transform ||
@@ -735,7 +735,7 @@ bool styleEqualExceptLocalDisplayCommands(const ComputedStyle &a, const Computed
 	    a.overflow_x != b.overflow_x ||
 	    a.overflow_y != b.overflow_y ||
 	    a.mask_right_fade_width != b.mask_right_fade_width ||
-	    a.image_fit != b.image_fit ||
+	    a.image_fit != b.image_fit || a.object_position != b.object_position ||
 	    a.text_decoration != b.text_decoration ||
 	    a.text_transform != b.text_transform ||
 	    a.letter_spacing != b.letter_spacing ||
@@ -1286,6 +1286,7 @@ CssDeclarationId classifyDeclaration(const char *property)
 	if (std::strcmp(property, "background-repeat") == 0) return CssDeclarationId::BackgroundRepeat;
 	if (std::strcmp(property, "background-attachment") == 0) return CssDeclarationId::BackgroundAttachment;
 	if (std::strcmp(property, "background-origin") == 0) return CssDeclarationId::BackgroundOrigin;
+	if (std::strcmp(property, "object-position") == 0) return CssDeclarationId::ObjectPosition;
 	if (std::strcmp(property, "object-fit") == 0) return CssDeclarationId::ObjectFit;
 	if (std::strcmp(property, "color") == 0) return CssDeclarationId::Color;
 	if (std::strcmp(property, "opacity") == 0) return CssDeclarationId::Opacity;
@@ -5088,6 +5089,33 @@ int displayValue(const std::string &value)
 	return kDisplayBlock;
 }
 
+bool objectPositionValue(const std::string &value, std::int32_t &result)
+{
+	auto words = splitFunctionAwareWords(toLowerAscii(trimCssValue(value)));
+	if (words.empty() || words.size() > 2) return false;
+	if (words.size() == 1) words.push_back("center");
+	if (words[0] == "top" || words[0] == "bottom" || words[1] == "left" || words[1] == "right")
+		std::swap(words[0], words[1]);
+	uint32_t packed = 0;
+	for (int axis = 0; axis < 2; ++axis) {
+		const auto &word = words[axis];
+		int code = 0;
+		if (word == (axis ? "top" : "left")) code = -10000;
+		else if (word == (axis ? "bottom" : "right")) code = 10000;
+		else if (word != "center") {
+			char *end = nullptr;
+			double n = std::strtod(word.c_str(), &end);
+			if (end == word.c_str() || !std::isfinite(n)) return false;
+			if (!std::strcmp(end, "%") && n >= -113 && n <= 213) code = 2 * int(std::round((n - 50) * 100));
+			else if ((!std::strcmp(end, "px") || (!*end && !n)) && std::abs(n) < 16384) code = 2 * int(std::round(n)) + 1;
+			else return false;
+		}
+		packed |= uint32_t(uint16_t(code)) << (16 * axis);
+	}
+	result = static_cast<int32_t>(packed);
+	return true;
+}
+
 int imageFitValue(const std::string &value)
 {
 	const std::string lower = toLowerAscii(trimCssValue(value));
@@ -7505,6 +7533,7 @@ bool compileKeywordValue(CssDeclarationId declaration, const std::string &value,
 	case CssDeclarationId::Display:
 		compiled.values[0] = displayValue(value);
 		return true;
+	case CssDeclarationId::ObjectPosition: return objectPositionValue(value, compiled.values[0]);
 	case CssDeclarationId::ObjectFit:
 		compiled.values[0] = imageFitValue(value);
 		return true;
@@ -8814,6 +8843,7 @@ bool setClassRuleValueFastUnchecked(Node &target, Property property, int value)
 		return true;
 #endif
 #if GEA_CSS_IMAGE_FIT
+	case Property::ObjectPosition: style.object_position = value; return true;
 	case Property::ImageFit: style.image_fit = value; return true;
 #endif
 #if GEA_CSS_TRANSFORMS
@@ -10516,6 +10546,12 @@ bool applyKnownResolvedPropertyWithSource(NodeHandle node, CssDeclarationId decl
 	case CssDeclarationId::BackgroundAttachment:
 	case CssDeclarationId::BackgroundOrigin:
 		return false; // Placement declarations are handled before this switch.
+	case CssDeclarationId::ObjectPosition: {
+		std::int32_t packed;
+		if (!objectPositionValue(value, packed)) return false;
+		setStyleValue(node, Property::ObjectPosition, packed, source);
+		return true;
+	}
 	case CssDeclarationId::ObjectFit:
 		setStyleValue(node, Property::ImageFit, imageFitValue(value), source);
 		return true;
@@ -11775,6 +11811,7 @@ bool applyCompiledCssValueWithSource(NodeHandle node, const CssCompiledValue &co
 		case CssCompiledKind::Keyword:
 		switch (compiled.declaration) {
 		case CssDeclarationId::Display: setStyleValue(node, Property::Display, compiled.values[0], source); return true;
+		case CssDeclarationId::ObjectPosition: setStyleValue(node, Property::ObjectPosition, compiled.values[0], source); return true;
 		case CssDeclarationId::ObjectFit: setStyleValue(node, Property::ImageFit, compiled.values[0], source); return true;
 		case CssDeclarationId::FlexDirection: setStyleValue(node, Property::FlexDirection, compiled.values[0], source); return true;
 		case CssDeclarationId::FlexWrap: setStyleValue(node, Property::FlexWrap, compiled.values[0], source); return true;
@@ -14957,6 +14994,7 @@ bool addCachedKeywordDeclaration(CachedStyleApplyOp &op, CssDeclarationId declar
 {
 	switch (declaration) {
 	case CssDeclarationId::Display: return addCachedStyleApplyProperty(op, Property::Display, value);
+	case CssDeclarationId::ObjectPosition: return addCachedStyleApplyProperty(op, Property::ObjectPosition, value);
 	case CssDeclarationId::ObjectFit: return addCachedStyleApplyProperty(op, Property::ImageFit, value);
 	case CssDeclarationId::FlexDirection: return addCachedStyleApplyProperty(op, Property::FlexDirection, value);
 	case CssDeclarationId::FlexWrap: return addCachedStyleApplyProperty(op, Property::FlexWrap, value);
@@ -15869,6 +15907,7 @@ bool addCompiledValueWrites(const CssCompiledValue &compiled, PropertyWriteMask 
 	case CssCompiledKind::Keyword:
 		switch (compiled.declaration) {
 		case CssDeclarationId::Display: addPropertyWrite(mask, Property::Display); return true;
+		case CssDeclarationId::ObjectPosition: addPropertyWrite(mask, Property::ObjectPosition); return true;
 		case CssDeclarationId::ObjectFit: addPropertyWrite(mask, Property::ImageFit); return true;
 		case CssDeclarationId::FlexDirection: addPropertyWrite(mask, Property::FlexDirection); return true;
 		case CssDeclarationId::FlexWrap: addPropertyWrite(mask, Property::FlexWrap); return true;

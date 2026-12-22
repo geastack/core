@@ -2922,6 +2922,9 @@ namespace gea::embedded::ui
 		auto &state = treeState();
 		if (root < 0 || root >= state.nodeCount)
 			return;
+#if GEA_PIXEL_FORMAT_IS_8888
+		state.canvases.forEach([](CanvasSurfaceState &surface) { surface.syncAlpha(); });
+#endif
 		noteDetachedRootChanges(state);
 		noteMainSyncChanges(state);
 #if GEA_UI_IMAGE_NODES
@@ -3709,7 +3712,7 @@ namespace gea::embedded::ui
 			// Drawing into an unchanged owned bitmap cannot spill beyond its pixels.
 			// CSS antialiasing guards belong to style/geometry changes, not this damage.
 			bool exactCanvasPixelDamage =
-				canvas_dirty &&
+				canvas_dirty && !n->computedStyle().image_fit &&
 				(retained_canvas_dirty || (canvas_surface && !canvas_surface->displayBacked())) &&
 				n->render.canvas_pixels_only_dirty && !n->render.layout_dirty && !n->render.transform_dirty &&
 				n->first_child < 0 && n->layout.x == n->layout.previous_x &&

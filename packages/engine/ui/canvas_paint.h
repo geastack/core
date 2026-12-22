@@ -510,6 +510,7 @@ struct CanvasPaint {
 	double dropX=0,dropY=0,dropBlur=0;
 	std::string direction = "inherit";
 	std::string lang = "inherit";
+	bool boldText = false, italicText = false;
 	std::string fontStretch = "normal";
 	std::string fontKerning = "auto";
 	std::string fontVariantCaps = "normal";
