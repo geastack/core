@@ -363,13 +363,18 @@ inline void gea_dom_canvas_clipPath(double id, gea::embedded::ui::Path2D path, b
 	gea::embedded::ui::CanvasRenderingContext2D ctx{static_cast<int>(id)};
 	ctx.clip(path, evenOdd ? "evenodd" : "nonzero");
 }
+// DOM uses positive infinity for an omitted width. The engine requires a finite limit.
+inline double gea_dom_canvas_textLimit(double width)
+{
+	return std::isinf(width) && width > 0 ? 1e30 : width;
+}
 inline void gea_dom_canvas_fillText(double id, const std::string &text, double x, double y, double maxWidth)
 {
-	gea::embedded::ui::CanvasRenderingContext2D(static_cast<int>(id)).fillText(text, x, y, maxWidth);
+	gea::embedded::ui::CanvasRenderingContext2D(static_cast<int>(id)).fillText(text, x, y, gea_dom_canvas_textLimit(maxWidth));
 }
 inline void gea_dom_canvas_strokeText(double id, const std::string &text, double x, double y, double maxWidth)
 {
-	gea::embedded::ui::CanvasRenderingContext2D(static_cast<int>(id)).strokeText(text, x, y, maxWidth);
+	gea::embedded::ui::CanvasRenderingContext2D(static_cast<int>(id)).strokeText(text, x, y, gea_dom_canvas_textLimit(maxWidth));
 }
 inline void gea_dom_canvas_measure(double id, const std::string &text, const gea::Ref<gea::TypedArray<double>> &metrics)
 {

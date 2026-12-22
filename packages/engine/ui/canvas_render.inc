@@ -470,13 +470,16 @@ static void filterColor(canvas2d::Color &color, const CanvasFilterStep &step)
 		ch = std::clamp(ch, 0., 1.);
 }
 
-void CanvasRenderingContext2D::paintBitmap(const CanvasBitmap &image)
+void CanvasRenderingContext2D::paintBitmap(const CanvasBitmap &image, bool deviceBitmap)
 {
 	if (!image.pixels || image.width <= 0 || image.height <= 0 || !image.w || !image.h)
 		return;
 	Path2D rect;
 	rect.rect(image.x, image.y, image.w, image.h);
-	paintPath(transformed(rect), false, false, &image);
+	if (deviceBitmap)
+		paintPath(*rect.data, false, false, &image, true);
+	else
+		paintPath(transformed(rect), false, false, &image);
 }
 
 svg::Path CanvasRenderingContext2D::strokeOutline(const svg::Path &path)
@@ -671,7 +674,7 @@ void CanvasRenderingContext2D::reset()
 	clear();
 }
 
-void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bool evenOdd, const CanvasBitmap *bitmap)
+void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bool evenOdd, const CanvasBitmap *bitmap, bool deviceBitmap)
 {
 	using canvas2d::Color;
 	using canvas2d::Op;
@@ -730,6 +733,8 @@ void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bo
 		if (!bitmap)
 			return color;
 		const auto &im = *bitmap;
+		// Keep gradient sampling in user space even for a device-resolution mask.
+		if (deviceBitmap) p = {float(x + .5), float(y + .5)};
 		const double u = im.sx + (p.x - im.x) / im.w * (im.sw ? im.sw : im.width);
 		const double v = im.sy + (p.y - im.y) / im.h * (im.sh ? im.sh : im.height);
 		auto fetch = [&](int col, int row) {

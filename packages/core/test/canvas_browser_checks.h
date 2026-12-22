@@ -192,6 +192,35 @@ void browserChecks(CanvasRenderingContext2D &ctx)
 		std::printf("FAIL destination-in retained uncovered pixels\n");
 		++gFailures;
 	}
+	// A fractional CSS size magnified by the transform must retain the
+	// same ink as text rasterized at that size in device pixels. Use the
+	// built-in 8x16 font so the check needs no installed system font.
+	for (double spacing : {0., .6}) {
+		std::vector<std::uint8_t> reference(96 * 96 * 4), scaled(reference.size());
+		for (bool zoom : {false, true}) {
+			ctx.save();
+			background(ctx, kBlack, 96);
+			ctx.setFillStyle("#ffdd99");
+			ctx.setTextAlign("center");
+			ctx.setTextBaseline("middle");
+			ctx.setFont(zoom ? "3.55px TestBitmap" : "15.975px TestBitmap");
+			ctx.setLetterSpacing(std::to_string(zoom ? spacing : spacing * 4.5) + "px");
+			ctx.setShadowColor("#ff0000");
+			ctx.setShadowOffsetY(1.1);
+			ctx.setShadowBlur(3.);
+			const double width = ctx.measureText("HUD").width;
+			if (zoom) ctx.setTransform(4.5, 0, 0, 4.5, 1.5, 2.25);
+			ctx.fillText("HUD", zoom ? 10. : 46.5, zoom ? 9.5 : 45.);
+			ctx.fillText("HUD", zoom ? 10. : 46.5, zoom ? 15.5 : 72., zoom ? 4.5 : 20.25);
+			if (ctx.measureText("HUD").width != width) ++gFailures;
+			ctx.readImageData(0, 0, 96, 96, (zoom ? scaled : reference).data());
+			ctx.restore();
+		}
+		if (reference != scaled || std::none_of(reference.begin(), reference.end(), [](auto v) { return v == 0xdd; })) {
+			std::printf("FAIL scaled masked text or letter spacing %.2f\n", spacing);
+			++gFailures;
+		}
+	}
 #endif
 	for (const auto *op : canvas2d::names) {
 		ctx.save();
