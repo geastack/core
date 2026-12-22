@@ -4,6 +4,8 @@
 #include "ui/node.h"
 #include "ui/tree_state.h"
 #include "ui/style.h"
+#include "ui/style_values.h"
+#include "ui/css_atom.h"
 #include "ui/tree_internal.h"
 #include "ui/internal.h"
 #include "ui/flex_balance.h"
@@ -4751,6 +4753,159 @@ void testSharpInsetShadow()
 	}
 }
 
+// box-shadow keeps every layer: the first outset and first inset in the
+// primary slots, the rest in extra_box_shadows in authored order. Checked for
+// inline styles and class rules, and that `none` and a single compiled inset
+// layer clear what a multi-layer value left behind.
+// background-image: url(...) keeps the URL (a data: URL's `;base64` and an
+// SVG's quoted `url(#n)` included) for renderers to decode, and
+// mix-blend-mode is stored; both through inline styles, class rules and a
+// generated ::after, the shape of a full-window grain overlay.
+void testBackgroundUrlAndBlendMode()
+{
+	const std::string png = "data:image/png;base64,iVBORw0KGgo=";
+	const std::string svg = "data:image/svg+xml,%3Csvg%3E%3Crect filter='url(%23n)'/%3E%3C/svg%3E";
+	for (bool cached : {false, true}) {
+		resetNativeHost();
+		StyleSheet::instance().clear();
+		setNativeDisplaySize(80, 80);
+		setViewportMetrics(80, 80, 1.0);
+		auto &tree = Tree::instance();
+		auto &sheet = StyleSheet::instance();
+		const int root = makeDiv(-1, nullptr);
+		NodeHandle(root).style().width(80);
+		NodeHandle(root).style().height(80);
+		const int box = makeDiv(root, "url-case");
+		auto style = NodeHandle(box).style();
+		style.setProperty("width", "20px");
+		style.setProperty("height", "20px");
+		tree.mount(root, 80, 80);
+		const auto apply = [&](const char *property, const std::string &value) {
+			if (cached) sheet.registerRule("url-case", property, value);
+			else style.setProperty(property, value.c_str());
+			tree.refresh(root, 80, 80);
+		};
+		const auto rare = [&]() -> const RareStyle & { return rstyle(tree.node(box).style); };
+		const char *label = cached ? "class rule" : "inline";
+
+		apply("background-image", "url('" + png + "')");
+		expectEqual(rare().bg_url != 0 ? 1 : 0, 1, label);
+		expectEqual(cssAtomString(rare().bg_url) == png ? 1 : 0, 1, "data URL kept whole, ;base64 included");
+		expectEqual(rare().bg_url_layer, 0, "url layer index");
+		expectEqual(styleHasBackgroundImage(tree.node(box).style) ? 1 : 0, 1, "a url layer is a background image");
+
+		apply("background-image", "linear-gradient(#000, #fff), url(\"" + svg + "\")");
+		expectEqual(cssAtomString(rare().bg_url) == svg ? 1 : 0, 1, "quoted URL holding parentheses");
+		expectEqual(rare().bg_url_layer, 1, "second layer");
+		expectEqual(rare().bg_image_layer_count, 2, "both layers counted");
+
+		apply("background-image", "none");
+		expectEqual(rare().bg_url, 0, "none clears the url");
+
+		apply("mix-blend-mode", "multiply");
+		expectEqual(rare().mix_blend_mode, 1, "multiply");
+		apply("mix-blend-mode", "soft-light");
+		expectEqual(rare().mix_blend_mode, 9, "soft-light");
+		apply("mix-blend-mode", "normal");
+		expectEqual(rare().mix_blend_mode, 0, "normal");
+	}
+
+	resetNativeHost();
+	StyleSheet::instance().clear();
+	setNativeDisplaySize(80, 80);
+	setViewportMetrics(80, 80, 1.0);
+	auto &tree = Tree::instance();
+	auto &sheet = StyleSheet::instance();
+	sheet.registerSelectorRule(".grain-host::after", "content", "''");
+	sheet.registerSelectorRule(".grain-host::after", "position", "fixed");
+	sheet.registerSelectorRule(".grain-host::after", "inset", "0");
+	sheet.registerSelectorRule(".grain-host::after", "opacity", "0.16");
+	sheet.registerSelectorRule(".grain-host::after", "mix-blend-mode", "multiply");
+	sheet.registerSelectorRule(".grain-host::after", "background-size", "14px 14px");
+	// A real tile is ~190 KB of base64; the value must survive whole.
+	const std::string bigPng = "data:image/png;base64," + std::string(190000, 'A');
+	sheet.registerSelectorRule(".grain-host::after", "background-image", "url('" + bigPng + "')");
+	const int root = makeDiv(-1, nullptr);
+	NodeHandle(root).style().width(80);
+	NodeHandle(root).style().height(80);
+	const int host = makeDiv(root, "grain-host");
+	tree.mount(root, 80, 80);
+	tree.refresh(root, 80, 80);
+	const int after = tree.generatedPseudoChild(host, false);
+	expectEqual(after >= 0 ? 1 : 0, 1, "::after generated");
+	if (after >= 0) {
+		const auto &node = tree.node(after);
+		expectEqual(cssAtomString(rstyle(node.style).bg_url) == bigPng ? 1 : 0, 1, "::after url");
+		expectEqual(rstyle(node.style).mix_blend_mode, 1, "::after blend mode");
+		expectEqual(node.layout.width, 80, "::after covers the viewport");
+		const BackgroundPlacement placement = StyleValues::backgroundPlacement(node.style, after, rstyle(node.style).bg_url_layer, 0, 0, node.layout.width, node.layout.height);
+		expectEqual(placement.width, 14, "::after background-size");
+	}
+}
+
+void testBoxShadowLayers()
+{
+	for (bool cached : {false, true}) {
+		resetNativeHost();
+		StyleSheet::instance().clear();
+		setNativeDisplaySize(80, 80);
+		setViewportMetrics(80, 80, 1.0);
+		auto &tree = Tree::instance();
+		auto &sheet = StyleSheet::instance();
+		const int root = makeDiv(-1, nullptr);
+		NodeHandle(root).style().width(80);
+		NodeHandle(root).style().height(80);
+		const int box = makeDiv(root, "layers-case");
+		auto style = NodeHandle(box).style();
+		style.setProperty("width", "20px");
+		style.setProperty("height", "20px");
+		tree.mount(root, 80, 80);
+		const auto apply = [&](const char *value) {
+			if (cached) sheet.registerRule("layers-case", "box-shadow", value);
+			else style.setProperty("box-shadow", value);
+			tree.refresh(root, 80, 80);
+		};
+		const auto rare = [&]() -> const RareStyle & { return rstyle(tree.node(box).style); };
+		const char *label = cached ? "class rule" : "inline";
+
+		apply("0 5px 10px rgba(0,0,0,0.5), 0 0 0 2px #ff0000, inset 0 1px 1px #ffffff, "
+		      "-7px -5px 3px -2px #00ff00, inset 0 -1px 2px #0000ff");
+		expectEqual(rare().outset_shadow_offset_y, 5, label);
+		expectEqual(rare().outset_shadow_blur_radius, 10, label);
+		expectEqual(rare().outset_shadow_alpha >= 127 && rare().outset_shadow_alpha <= 128 ? 1 : 0, 1, "first outset alpha");
+		expectEqual(rare().box_shadow_inset, 1, "first inset kept in primary slot");
+		expectEqual(rare().box_shadow_offset_y, 1, "first inset offset");
+		expectEqual(rare().box_shadow_alpha, 255, "first inset alpha");
+		const auto &x = rare().extra_box_shadows;
+		expectEqual(x[0].alpha, 255, "second outset layer kept");
+		expectEqual(x[0].inset, 0, "second outset layer is outset");
+		expectEqual(x[0].spread, 2, "second outset spread");
+		expectEqual(static_cast<int>(x[0].color), static_cast<int>(StyleValues::pixelFromStyleValue(
+		    static_cast<int>(gea::framework::graphics::pixel::nativeStyleValue(255, 0, 0)))), "second outset color");
+		expectEqual(x[1].offset_x, -7, "negative offset x round-trips");
+		expectEqual(x[1].offset_y, -5, "negative offset y round-trips");
+		expectEqual(x[1].blur_radius, 3, "extra blur");
+		expectEqual(x[1].spread, -2, "negative spread round-trips");
+		expectEqual(x[1].inset, 0, "third outset layer is outset");
+		expectEqual(x[2].inset, 1, "second inset layer kept as inset");
+		expectEqual(x[2].offset_y, -1, "second inset offset");
+		expectEqual(x[2].blur_radius, 2, "second inset blur");
+		expectEqual(x[3].alpha, 0, "list ends after the authored layers");
+
+		apply("inset 0 2px 0 #000000");
+		expectEqual(rare().box_shadow_offset_y, 2, "single inset replaces layers");
+		expectEqual(rare().outset_shadow_alpha, 0, "single inset clears the outset slot");
+		expectEqual(rare().extra_box_shadows[0].alpha, 0, "single inset clears extra layers");
+
+		apply("0 1px 2px #000000, 0 3px 4px #000000");
+		expectEqual(rare().extra_box_shadows[0].offset_y, 3, "two outset layers");
+		apply("none");
+		expectEqual(rare().outset_shadow_alpha, 0, "none clears the outset slot");
+		expectEqual(rare().box_shadow_alpha, 0, "none clears the inset slot");
+		expectEqual(rare().extra_box_shadows[0].alpha, 0, "none clears extra layers");
+	}
+}
+
 void testAlignmentShorthands()
 {
 	resetNativeHost();
@@ -5339,6 +5494,14 @@ int main(int argc, char **argv)
 		testInlineHighlightRelayout();
 		return gFailures ? 1 : 0;
 	}
+	if (argc > 1 && std::strcmp(argv[1], "box-shadow-layers") == 0) {
+		testBoxShadowLayers();
+		return gFailures ? 1 : 0;
+	}
+	if (argc > 1 && std::strcmp(argv[1], "background-url") == 0) {
+		testBackgroundUrlAndBlendMode();
+		return gFailures ? 1 : 0;
+	}
 	if (argc > 1 && std::strcmp(argv[1], "automatic-flex-size") == 0) {
 		testAutomaticFlexGrowIntrinsicSize();
 		return gFailures ? 1 : 0;
@@ -5395,6 +5558,8 @@ int main(int argc, char **argv)
 	testBorderWidthShorthandPixels();
 	testBorderCurrentColor();
 	testSharpInsetShadow();
+	testBoxShadowLayers();
+	testBackgroundUrlAndBlendMode();
 	testAlignmentShorthands();
 	testDistributedAlignment();
 	testFloatReferenceGeometry();

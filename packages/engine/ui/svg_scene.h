@@ -48,6 +48,15 @@ struct Item {
 	// translation out, so a shape that only moved (a scrolling chart) shifts
 	// its edges instead of re-flattening and re-stroking.
 	float tx = 0.0f, ty = 0.0f;
+	// Inline SVG <text> payload. Stored in the same `Scene::items` list so
+	// text paints, hit-tests, and damages in exact document order alongside
+	// shapes. Note: arbitrary-angle rotated SVG <text> is not supported yet
+	// (`Canvas::drawText*` is axis-aligned); scale and translation are honored.
+	bool isText = false;
+	std::string text;
+	float textX = 0.0f, textY = 0.0f;
+	int fontSizePx = 12;
+	int fontFamilyId = -1;
 };
 
 
@@ -169,6 +178,39 @@ GEA_SVG_HOT inline void paintCoverage(gea::framework::graphics::Canvas *canvas, 
 inline void paintItem(const Item &item, gea::framework::graphics::Canvas *canvas, int bank, bool markDirty,
                       int ox, int oy, int x0, int y0, int x1, int y1)
 {
+	if (item.isText) {
+		if (!canvas || item.text.empty() || !item.fill.on || item.fillBounds.empty()) return;
+		const int bx0 = ox + static_cast<int>(std::floor(item.fillBounds.x0)) - 1;
+		const int by0 = oy + static_cast<int>(std::floor(item.fillBounds.y0)) - 1;
+		const int bx1 = ox + static_cast<int>(std::ceil(item.fillBounds.x1)) + 1;
+		const int by1 = oy + static_cast<int>(std::ceil(item.fillBounds.y1)) + 1;
+		if (bx1 <= x0 || bx0 >= x1 || by1 <= y0 || by0 >= y1) return;
+		const int alphaByte = std::clamp(static_cast<int>(std::lround(item.fill.alpha * 255.0f)), 0, 255);
+		if (alphaByte <= 0) return;
+		const std::uint8_t prevAlpha = canvas->globalAlpha();
+		const std::uint8_t combinedAlpha = static_cast<std::uint8_t>((static_cast<int>(prevAlpha) * alphaByte) / 255);
+		if (combinedAlpha == 0) return;
+		canvas->pushClip(x0, y0, x1 - x0, y1 - y0);
+		canvas->setGlobalAlpha(combinedAlpha);
+		const int dx = ox + static_cast<int>(std::round(item.textX));
+		const int dy = oy + static_cast<int>(std::round(item.textY));
+		if (item.fontFamilyId >= 0) {
+			canvas->drawTextFontFamily(item.text.c_str(), dx, dy, item.fill.color, item.fontFamilyId, item.fontSizePx);
+		} else {
+			const float scale = std::max(0.5f, static_cast<float>(item.fontSizePx) / 16.0f);
+			canvas->drawText(item.text.c_str(), dx, dy, item.fill.color, scale);
+		}
+		canvas->setGlobalAlpha(prevAlpha);
+		canvas->popClip();
+		if (markDirty) {
+			const int dx0 = std::max(x0, bx0);
+			const int dy0 = std::max(y0, by0);
+			const int dx1 = std::min(x1, bx1) - 1;
+			const int dy1 = std::min(y1, by1) - 1;
+			if (dx0 <= dx1 && dy0 <= dy1) canvas->markDirty(dx0, dy0, dx1, dy1);
+		}
+		return;
+	}
 	if (item.fill.on)
 		paintCoverage(canvas, bank, markDirty, item.fillEdges, item.fillBounds, item.evenOdd, item.fill, ox, oy, x0, y0, x1, y1);
 	if (!item.strokeEdges.empty())

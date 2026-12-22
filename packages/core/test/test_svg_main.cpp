@@ -636,6 +636,109 @@ void gaugeDamageTests()
 	check(worst > 0 && worstOffHalf <= 2000, "a gauge step with miter joins repaints only around the moving tip");
 }
 
+void svgTextTests()
+{
+	resetNativeHost();
+	setNativeDisplaySize(200, 120);
+	setViewportMetrics(200, 120, 1.0);
+	auto &sheet = StyleSheet::instance();
+	sheet.clear();
+	auto &doc = Document::instance();
+
+	const auto kBlack = pixel::nativeColor(0, 0, 0);
+
+	auto root = doc.createView();
+	root.setTagName("div");
+	root.style().width(200);
+	root.style().height(120);
+	root.style().backgroundColor(kBlack);
+
+	auto svgNode = element("svg", {{"width", "200"}, {"height", "80"}, {"viewBox", "0 0 200 80"}});
+	auto leftText = element("text", {{"x", "10"}, {"y", "30"}, {"fill", "#ffffff"}, {"font-size", "14"}});
+	leftText.setText("HELLO");
+	auto midText = element("text", {{"x", "100"}, {"y", "60"}, {"text-anchor", "middle"}, {"fill", "#ff0000"}, {"font-size", "14"}});
+	midText.setText("MID");
+	svgNode.appendChild(leftText);
+	svgNode.appendChild(midText);
+	root.appendChild(svgNode);
+
+	doc.refresh(root, 200, 120);
+
+	int leftNonBlack = 0;
+	for (int y = 12; y <= 36; ++y)
+		for (int x = 8; x <= 80; ++x)
+			if (displayPixelAt(x, y) != kBlack) ++leftNonBlack;
+	check(leftNonBlack > 10, "svg <text> renders visible pixels for left-aligned text");
+
+	int midNonBlack = 0;
+	int midSumX = 0;
+	for (int y = 42; y <= 66; ++y)
+		for (int x = 70; x <= 130; ++x)
+			if (displayPixelAt(x, y) != kBlack) {
+				++midNonBlack;
+				midSumX += x;
+			}
+	check(midNonBlack > 5, "svg <text text-anchor=middle> renders visible pixels");
+	if (midNonBlack > 0) {
+		const float meanX = static_cast<float>(midSumX) / static_cast<float>(midNonBlack);
+		check(meanX > 85.0f && meanX < 115.0f, "svg <text text-anchor=middle> is centered near x=100");
+	}
+
+	// Hit-test <text> element.
+	const int hitLeft = svg::hitTest(svgNode.id(), 20.0f, 24.0f);
+	check(hitLeft == leftText.id(), "svg::hitTest returns <text> node id");
+
+	// Dynamic text update invalidates SVG scene incrementally (not full 200x80=16000 px box).
+	std::vector<pixel::native_t> beforeText;
+	for (int y = 12; y <= 36; ++y)
+		for (int x = 8; x <= 80; ++x) beforeText.push_back(displayPixelAt(x, y));
+	const int flushBefore = flushPixelCount();
+	leftText.setText("WORLD");
+	doc.refresh(root, 200, 120);
+	const int flushDelta = flushPixelCount() - flushBefore;
+	int changedPx = 0;
+	std::size_t idx = 0;
+	for (int y = 12; y <= 36; ++y)
+		for (int x = 8; x <= 80; ++x)
+			if (displayPixelAt(x, y) != beforeText[idx++]) ++changedPx;
+	check(changedPx > 5, "mutating svg <text> content invalidates scene and repaints");
+	check(flushDelta > 0 && flushDelta < 8000, "mutating svg <text> damages only text bounds, not full svg box");
+
+	// Alpha + document-order paint & hit-test: text under opaque rect vs text over rect.
+	{
+		auto orderSvg = element("svg", {{"width", "200"}, {"height", "40"}, {"viewBox", "0 0 200 40"}});
+		auto dimText = element("text", {{"x", "10"}, {"y", "26"}, {"fill", "#ffffff"}, {"fill-opacity", "0.25"}, {"font-size", "16"}});
+		dimText.setText("DIM");
+		auto underText = element("text", {{"x", "80"}, {"y", "26"}, {"fill", "#ffffff"}, {"font-size", "16"}});
+		underText.setText("UNDER");
+		auto coverRect = element("rect", {{"x", "75"}, {"y", "5"}, {"width", "60"}, {"height", "30"}, {"fill", "#00ff00"}});
+		auto baseRect = element("rect", {{"x", "145"}, {"y", "5"}, {"width", "50"}, {"height", "30"}, {"fill", "#0000ff"}});
+		auto overText = element("text", {{"x", "150"}, {"y", "26"}, {"fill", "#ffffff"}, {"font-size", "16"}});
+		overText.setText("TOP");
+		orderSvg.appendChild(dimText);
+		orderSvg.appendChild(underText);
+		orderSvg.appendChild(coverRect);
+		orderSvg.appendChild(baseRect);
+		orderSvg.appendChild(overText);
+		root.appendChild(orderSvg);
+		doc.refresh(root, 200, 120);
+
+		int dimPx = 0, fullWhitePx = 0;
+		for (int y = 80; y < 120; ++y)
+			for (int x = 8; x < 50; ++x) {
+				const auto p = displayPixelAt(x, y);
+				if (p != kBlack) {
+					++dimPx;
+					if (p == kWhite) ++fullWhitePx;
+				}
+			}
+		check(dimPx > 5 && fullWhitePx == 0, "svg <text> applies fill-opacity when painting");
+		check(pixelIs(95, 96, kGreen, "rect after <text> paints over it"), "document order: rect paints over earlier <text>");
+		check(svg::hitTest(orderSvg.id(), 95, 96) == coverRect.id(), "document order: hitTest picks rect over earlier <text>");
+		check(svg::hitTest(orderSvg.id(), 160, 96) == overText.id(), "document order: hitTest picks later <text> over earlier rect");
+	}
+}
+
 }  // namespace
 
 int main()
@@ -655,6 +758,7 @@ int main()
 	geometryTests();
 	treeTests();
 	gaugeDamageTests();
+	svgTextTests();
 	if (failures) {
 		std::fprintf(stderr, "[svg] %d failure(s)\n", failures);
 		return 1;

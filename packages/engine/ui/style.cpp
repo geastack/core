@@ -397,6 +397,13 @@ bool nodeParticipatesInMountedTree(const TreeState &state, int node)
 	return false;
 }
 
+bool extraBoxShadowsDiffer(const RareStyle &a, const RareStyle &b)
+{
+	for (int i = 0; i < kExtraBoxShadowLayers; ++i)
+		if (a.extra_box_shadows[i] != b.extra_box_shadows[i]) return true;
+	return false;
+}
+
 bool styleEqualExceptTextPaint(const ComputedStyle &a, const ComputedStyle &b)
 {
 	const RareStyle &ar = rstyle(a);
@@ -604,6 +611,15 @@ bool styleEqualExceptTextPaint(const ComputedStyle &a, const ComputedStyle &b)
 	    ar.box_shadow_spread != br.box_shadow_spread ||
 	    ar.box_shadow_color != br.box_shadow_color ||
 	    ar.box_shadow_alpha != br.box_shadow_alpha ||
+	    ar.outset_shadow_offset_x != br.outset_shadow_offset_x ||
+	    ar.outset_shadow_offset_y != br.outset_shadow_offset_y ||
+	    ar.outset_shadow_blur_radius != br.outset_shadow_blur_radius ||
+	    ar.outset_shadow_spread != br.outset_shadow_spread ||
+	    ar.outset_shadow_color != br.outset_shadow_color ||
+	    ar.outset_shadow_alpha != br.outset_shadow_alpha ||
+	    extraBoxShadowsDiffer(ar, br) ||
+	    ar.mix_blend_mode != br.mix_blend_mode ||
+	    ar.bg_url != br.bg_url || ar.bg_url_layer != br.bg_url_layer ||
 	    a.font_id != b.font_id ||
 	    a.font_size != b.font_size ||
 	    a.font_weight != b.font_weight ||
@@ -725,6 +741,15 @@ bool styleEqualExceptLocalDisplayCommands(const ComputedStyle &a, const Computed
 	    ar.box_shadow_spread != br.box_shadow_spread ||
 	    ar.box_shadow_color != br.box_shadow_color ||
 	    ar.box_shadow_alpha != br.box_shadow_alpha ||
+	    ar.outset_shadow_offset_x != br.outset_shadow_offset_x ||
+	    ar.outset_shadow_offset_y != br.outset_shadow_offset_y ||
+	    ar.outset_shadow_blur_radius != br.outset_shadow_blur_radius ||
+	    ar.outset_shadow_spread != br.outset_shadow_spread ||
+	    ar.outset_shadow_color != br.outset_shadow_color ||
+	    ar.outset_shadow_alpha != br.outset_shadow_alpha ||
+	    extraBoxShadowsDiffer(ar, br) ||
+	    ar.mix_blend_mode != br.mix_blend_mode ||
+	    ar.bg_url != br.bg_url || ar.bg_url_layer != br.bg_url_layer ||
 	    a.font_id != b.font_id ||
 	    a.font_size != b.font_size ||
 	    a.font_weight != b.font_weight ||
@@ -996,7 +1021,9 @@ void markClassRecomputeStyleDiff(int node, const ComputedStyle &beforeStyle, int
 
 struct CssText {
 	const char *data = "";
-	std::uint16_t length = 0;
+	// 32-bit: an inlined data: URL (a background image tile) runs to hundreds
+	// of KB, and a 16-bit length cut it short.
+	std::uint32_t length = 0;
 	bool owned = false;
 	bool hasVar = false;
 	bool trimClean = true;
@@ -1125,9 +1152,9 @@ struct CssText {
 	}
 
 private:
-	static std::uint16_t clampLength(std::size_t size)
+	static std::uint32_t clampLength(std::size_t size)
 	{
-		return size > 0xFFFFu ? static_cast<std::uint16_t>(0xFFFFu) : static_cast<std::uint16_t>(size);
+		return size > 0xFFFFFFFFu ? static_cast<std::uint32_t>(0xFFFFFFFFu) : static_cast<std::uint32_t>(size);
 	}
 
 	void reset()
@@ -1140,7 +1167,7 @@ private:
 		trimClean = true;
 	}
 
-	void assign(const char *text, std::uint16_t size, bool copyText)
+	void assign(const char *text, std::uint32_t size, bool copyText)
 	{
 		if (copyText)
 			assignCopy(text, size);
@@ -1167,7 +1194,7 @@ private:
 	{
 		const char *text = c_str();
 		hasVar = false;
-		for (std::uint16_t i = 0; i + 4 <= length; ++i) {
+		for (std::uint32_t i = 0; i + 4 <= length; ++i) {
 			if (std::memcmp(text + i, "var(", 4) == 0) {
 				hasVar = true;
 				break;
@@ -1340,6 +1367,7 @@ CssDeclarationId classifyDeclaration(const char *property)
 	if (std::strcmp(property, "visibility") == 0) return CssDeclarationId::Visibility;
 	if (std::strcmp(property, "backface-visibility") == 0) return CssDeclarationId::BackfaceVisibility;
 	if (std::strcmp(property, "pointer-events") == 0) return CssDeclarationId::PointerEvents;
+	if (std::strcmp(property, "mix-blend-mode") == 0) return CssDeclarationId::MixBlendMode;
 	if (std::strcmp(property, "overflow") == 0) return CssDeclarationId::Overflow;
 	if (std::strcmp(property, "overflow-x") == 0) return CssDeclarationId::OverflowX;
 	if (std::strcmp(property, "overflow-y") == 0) return CssDeclarationId::OverflowY;
@@ -1607,6 +1635,9 @@ struct CssCompiledBackground {
 	std::uint8_t hasGradient = 0;
 	std::uint8_t hasOverlayGradient = 0;
 	std::uint8_t hasRadialGradient = 0;
+	// The first `url(...)` layer: its interned URL (0 = none) and index.
+	CssAtomId url = kInvalidCssAtom;
+	std::uint16_t urlLayer = 0;
 	// Placement lists a `background` shorthand sets per layer
 	// (`<image> <position> / <size> <repeat>`); -1 when no layer sets them.
 	std::int32_t sizeList = -1, positionList = -1, repeatList = -1;
@@ -5317,6 +5348,60 @@ int pointerEventsValue(const std::string &value)
 	return toLowerAscii(trimCssValue(value)) == "none" ? 1 : 0;
 }
 
+// CSS mix-blend-mode keyword -> BlendMode; anything unknown is normal.
+int blendModeValue(const std::string &value)
+{
+	static constexpr const char *kNames[] = {"normal", "multiply", "screen", "overlay", "darken", "lighten",
+	    "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation",
+	    "color", "luminosity", "plus-lighter"};
+	const std::string keyword = toLowerAscii(trimCssValue(value));
+	for (std::size_t i = 0; i < sizeof(kNames) / sizeof(kNames[0]); ++i)
+		if (keyword == kNames[i]) return static_cast<int>(i);
+	return 0;
+}
+
+// The URL of a background layer's `url(...)` image, quotes removed. False
+// when the layer has none. A quoted URL may hold parentheses (an SVG data URL
+// with `filter='url(#n)'`), so the closing quote, not the first `)`, ends it.
+bool backgroundLayerUrl(const std::string &layer, std::string &url, std::size_t *begin = nullptr, std::size_t *end = nullptr)
+{
+	const std::string lower = toLowerAscii(layer);
+	std::size_t at = 0;
+	while ((at = lower.find("url(", at)) != std::string::npos) {
+		if (at == 0 || !(std::isalnum(static_cast<unsigned char>(lower[at - 1])) || lower[at - 1] == '-')) break;
+		at += 4;
+	}
+	if (at == std::string::npos) return false;
+	std::size_t i = at + 4;
+	while (i < layer.size() && std::isspace(static_cast<unsigned char>(layer[i]))) ++i;
+	std::size_t close;
+	if (i < layer.size() && (layer[i] == '"' || layer[i] == '\'')) {
+		const char quote = layer[i];
+		const std::size_t last = layer.find(quote, i + 1);
+		if (last == std::string::npos) return false;
+		url = layer.substr(i + 1, last - i - 1);
+		close = layer.find(')', last + 1);
+	} else {
+		close = layer.find(')', i);
+		if (close == std::string::npos) return false;
+		url = trimCssValue(layer.substr(i, close - i));
+	}
+	if (close == std::string::npos || url.empty()) return false;
+	if (begin) *begin = at;
+	if (end) *end = close + 1;
+	return true;
+}
+
+// A layer with its `url(...)` removed, so word-based parsers (colours,
+// placement) never read the URL's text.
+std::string withoutBackgroundUrl(const std::string &layer)
+{
+	std::string url;
+	std::size_t begin = 0, end = 0;
+	if (!backgroundLayerUrl(layer, url, &begin, &end)) return layer;
+	return trimCssValue(layer.substr(0, begin) + " " + layer.substr(end));
+}
+
 // Drag bindings repeatedly produce short, plain decimal CSS numbers.
 // Up to nine digits both integers are exact in double. One division
 // rounds once, just as strtod does. Leave all other syntax to libc.
@@ -5430,6 +5515,7 @@ ParsedBoxShadow parseInsetBoxShadow(const std::string &value, int nodeId)
 		return out;
 	}
 
+	ParsedBoxShadow firstInset;
 	for (const auto &rawLayer : splitTopLevel(text, ',')) {
 		const auto tokens = splitFunctionAwareWords(rawLayer);
 		bool inset = false;
@@ -5449,18 +5535,21 @@ ParsedBoxShadow parseInsetBoxShadow(const std::string &value, int nodeId)
 			if (lower == "outset") continue;
 			lengths.push_back(token);
 		}
-		if (!inset) continue;
-		out.valid = true;
-		out.inset = true;
-		out.color = color;
-		if (!lengths.empty()) out.offsetX = parseLengthForNode(lengths[0], nodeId, LengthAxis::Horizontal);
-		if (lengths.size() > 1) out.offsetY = parseLengthForNode(lengths[1], nodeId, LengthAxis::Vertical);
-		if (lengths.size() > 2) out.blur = parseLengthForNode(lengths[2], nodeId, LengthAxis::None);
-		if (lengths.size() > 3) out.spread = parseLengthForNode(lengths[3], nodeId, LengthAxis::None);
-		if (out.blur < 0) out.blur = 0;
-		if (out.blur > 96) out.blur = 96;
-		return out;
+		if (lengths.size() < 2 || color.a == 0) continue;
+		ParsedBoxShadow parsedShadow;
+		parsedShadow.valid = true;
+		parsedShadow.inset = inset;
+		parsedShadow.color = color;
+		parsedShadow.offsetX = parseLengthForNode(lengths[0], nodeId, LengthAxis::Horizontal);
+		parsedShadow.offsetY = parseLengthForNode(lengths[1], nodeId, LengthAxis::Vertical);
+		if (lengths.size() > 2) parsedShadow.blur = parseLengthForNode(lengths[2], nodeId, LengthAxis::None);
+		if (lengths.size() > 3) parsedShadow.spread = parseLengthForNode(lengths[3], nodeId, LengthAxis::None);
+		if (parsedShadow.blur < 0) parsedShadow.blur = 0;
+		if (parsedShadow.blur > 96) parsedShadow.blur = 96;
+		if (!inset) return parsedShadow;
+		if (!firstInset.valid) firstInset = parsedShadow;
 	}
+	if (firstInset.valid) return firstInset;
 
 	out.valid = true;
 	out.inset = false;
@@ -5468,10 +5557,76 @@ ParsedBoxShadow parseInsetBoxShadow(const std::string &value, int nodeId)
 	return out;
 }
 
+// Writes the layers after the first outset and first inset into the
+// ExtraShadow* slots in authored order and zeroes the rest (count 0 clears).
+void applyExtraBoxShadowLayers(NodeHandle node, const ParsedBoxShadow *layers, int count, StyleApplicationSource source)
+{
+	for (int i = 0; i < kExtraBoxShadowLayers; ++i) {
+		const Property base = static_cast<Property>(static_cast<int>(Property::ExtraShadow0Offsets) + i * 4);
+		const auto prop = [base](int field) { return static_cast<Property>(static_cast<int>(base) + field); };
+		if (i >= count) {
+			setStyleValue(node, prop(3), 0, source);
+			setStyleValue(node, prop(0), 0, source);
+			setStyleValue(node, prop(1), 0, source);
+			setStyleValue(node, prop(2), 0, source);
+			continue;
+		}
+		const ParsedBoxShadow &layer = layers[i];
+		const auto half = [](int v) { return static_cast<int>(static_cast<std::uint32_t>(static_cast<std::uint16_t>(static_cast<std::int16_t>(std::clamp(v, -32768, 32767))))); };
+		const int blur = std::clamp(layer.blur, 0, 0x7FFF);
+		setStyleValue(node, prop(0), static_cast<int>(static_cast<std::uint32_t>(half(layer.offsetX)) | (static_cast<std::uint32_t>(half(layer.offsetY)) << 16)), source);
+		setStyleValue(node, prop(1), static_cast<int>(static_cast<std::uint32_t>(blur) | (layer.inset ? 0x8000u : 0u) | (static_cast<std::uint32_t>(half(layer.spread)) << 16)), source);
+		setStyleValue(node, prop(2), static_cast<int>(cssColorStyleValue(layer.color)), source);
+		setStyleValue(node, prop(3), layer.color.a, source);
+	}
+}
+
 void applyBoxShadowValue(NodeHandle node, const std::string &value, StyleApplicationSource source)
 {
-	const ParsedBoxShadow shadow = parseInsetBoxShadow(value, node.id());
-	if (!shadow.valid || !shadow.inset || shadow.color.a == 0) {
+	const std::string text = trimCssValue(value);
+	const std::string lowerText = toLowerAscii(text);
+	ParsedBoxShadow firstOutset;
+	ParsedBoxShadow firstInset;
+	ParsedBoxShadow extras[kExtraBoxShadowLayers];
+	int extraCount = 0;
+	if (!text.empty() && lowerText != "none") {
+		const int nodeId = node.id();
+		for (const auto &rawLayer : splitTopLevel(text, ',')) {
+			const auto tokens = splitFunctionAwareWords(rawLayer);
+			bool inset = false;
+			std::vector<std::string> lengths;
+			ParsedCssColor color;
+			color.r = 0; color.g = 0; color.b = 0; color.a = 255; color.valid = true;
+			for (const auto &token : tokens) {
+				const std::string lower = toLowerAscii(trimCssValue(token));
+				if (lower == "inset") { inset = true; continue; }
+				if (isBoxShadowColorToken(token)) {
+					const ParsedCssColor parsed = parseCssColor(firstColorToken(token));
+					if (parsed.valid) color = parsed;
+					continue;
+				}
+				if (lower == "outset") continue;
+				lengths.push_back(token);
+			}
+			if (lengths.size() < 2 || color.a == 0) continue;
+			ParsedBoxShadow parsed;
+			parsed.valid = true;
+			parsed.inset = inset;
+			parsed.color = color;
+			parsed.offsetX = parseLengthForNode(lengths[0], nodeId, LengthAxis::Horizontal);
+			parsed.offsetY = parseLengthForNode(lengths[1], nodeId, LengthAxis::Vertical);
+			if (lengths.size() > 2) parsed.blur = parseLengthForNode(lengths[2], nodeId, LengthAxis::None);
+			if (lengths.size() > 3) parsed.spread = parseLengthForNode(lengths[3], nodeId, LengthAxis::None);
+			if (parsed.blur < 0) parsed.blur = 0;
+			if (parsed.blur > 96) parsed.blur = 96;
+			ParsedBoxShadow &primary = inset ? firstInset : firstOutset;
+			if (!primary.valid) primary = parsed;
+			else if (extraCount < kExtraBoxShadowLayers) extras[extraCount++] = parsed;
+		}
+	}
+	applyExtraBoxShadowLayers(node, extras, extraCount, source);
+
+	if (!firstInset.valid || firstInset.color.a == 0) {
 		setStyleValue(node, Property::BoxShadowInset, 0, source);
 		setStyleValue(node, Property::BoxShadowOffsetX, 0, source);
 		setStyleValue(node, Property::BoxShadowOffsetY, 0, source);
@@ -5479,15 +5634,31 @@ void applyBoxShadowValue(NodeHandle node, const std::string &value, StyleApplica
 		setStyleValue(node, Property::BoxShadowSpread, 0, source);
 		setStyleValue(node, Property::BoxShadowColor, 0, source);
 		setStyleValue(node, Property::BoxShadowAlpha, 0, source);
-		return;
+	} else {
+		setStyleValue(node, Property::BoxShadowOffsetX, firstInset.offsetX, source);
+		setStyleValue(node, Property::BoxShadowOffsetY, firstInset.offsetY, source);
+		setStyleValue(node, Property::BoxShadowBlur, firstInset.blur, source);
+		setStyleValue(node, Property::BoxShadowSpread, firstInset.spread, source);
+		setStyleValue(node, Property::BoxShadowColor, cssColorStyleValue(firstInset.color), source);
+		setStyleValue(node, Property::BoxShadowAlpha, firstInset.color.a, source);
+		setStyleValue(node, Property::BoxShadowInset, 1, source);
 	}
-	setStyleValue(node, Property::BoxShadowOffsetX, shadow.offsetX, source);
-	setStyleValue(node, Property::BoxShadowOffsetY, shadow.offsetY, source);
-	setStyleValue(node, Property::BoxShadowBlur, shadow.blur, source);
-	setStyleValue(node, Property::BoxShadowSpread, shadow.spread, source);
-	setStyleValue(node, Property::BoxShadowColor, cssColorStyleValue(shadow.color), source);
-	setStyleValue(node, Property::BoxShadowAlpha, shadow.color.a, source);
-	setStyleValue(node, Property::BoxShadowInset, 1, source);
+
+	if (!firstOutset.valid || firstOutset.color.a == 0) {
+		setStyleValue(node, Property::OutsetShadowOffsetX, 0, source);
+		setStyleValue(node, Property::OutsetShadowOffsetY, 0, source);
+		setStyleValue(node, Property::OutsetShadowBlur, 0, source);
+		setStyleValue(node, Property::OutsetShadowSpread, 0, source);
+		setStyleValue(node, Property::OutsetShadowColor, 0, source);
+		setStyleValue(node, Property::OutsetShadowAlpha, 0, source);
+	} else {
+		setStyleValue(node, Property::OutsetShadowOffsetX, firstOutset.offsetX, source);
+		setStyleValue(node, Property::OutsetShadowOffsetY, firstOutset.offsetY, source);
+		setStyleValue(node, Property::OutsetShadowBlur, firstOutset.blur, source);
+		setStyleValue(node, Property::OutsetShadowSpread, firstOutset.spread, source);
+		setStyleValue(node, Property::OutsetShadowColor, cssColorStyleValue(firstOutset.color), source);
+		setStyleValue(node, Property::OutsetShadowAlpha, firstOutset.color.a, source);
+	}
 }
 
 int numericLength(double value)
@@ -6833,12 +7004,14 @@ bool compileBoxShadowValue(const std::string &value, CssCompiledValue &compiled)
 			if (!parseCompiledLengthSpec(token, length)) return false;
 			if (lengths.size() < 4) lengths.push_back(length);
 		}
-		if (!inset) continue;
+		if (lengths.size() < 2 || color.a == 0) continue;
+		// The compiled form holds one inset layer. An outset layer or a second
+		// visible layer takes the runtime path, which keeps every layer.
+		if (!inset || compiled.aux != 0) return false;
 		compiled.aux = 1;
 		for (std::size_t i = 0; i < lengths.size(); ++i) compiled.lengths[i] = lengths[i];
 		compiled.values[0] = static_cast<std::int32_t>(cssColorStyleValue(color));
 		compiled.values[1] = color.a;
-		return true;
 	}
 	return true;
 }
@@ -7258,7 +7431,7 @@ ParsedCssColor backgroundBaseColor(const std::string &value)
 {
 	ParsedCssColor color;
 	for (const auto &layer : splitTopLevel(value, ','))
-		for (const auto &word : splitWords(layer)) {
+		for (const auto &word : splitWords(withoutBackgroundUrl(layer))) {
 			const ParsedCssColor candidate = parseCssColor(word);
 			if (candidate.valid) color = candidate;
 		}
@@ -7465,10 +7638,17 @@ bool compileBackgroundValue(const std::string &value, CssCompiledValue &compiled
 		const int clip = compileBackgroundClip(value, true);
 		if (clip < 0) return false;
 		background.clip = clip;
-		compileShorthandBackgroundPlacement(layers, background);
+		std::vector<std::string> placementLayers;
+		for (const auto &layer : layers) placementLayers.push_back(withoutBackgroundUrl(layer));
+		compileShorthandBackgroundPlacement(placementLayers, background);
 	}
 	for (std::size_t layerIndex = 0; layerIndex < layers.size(); ++layerIndex) {
 		const auto &layerValue = layers[layerIndex];
+		std::string layerUrl;
+		if (backgroundLayerUrl(layerValue, layerUrl)) {
+			if (background.url == kInvalidCssAtom) { background.url = internCssAtom(layerUrl); background.urlLayer = layerIndex; }
+			continue;
+		}
 		bool matchedLineLayer = false;
 		if (compileGradientLineLayer(layerValue, background, matchedLineLayer)) continue;
 		if (matchedLineLayer) return false;
@@ -7494,7 +7674,7 @@ bool compileBackgroundValue(const std::string &value, CssCompiledValue &compiled
 		}
 		if (toLowerAscii(layerValue).find("var(") != std::string::npos) return false;
 	}
-	if (!background.hasGradient && !background.hasRadialGradient && !background.gridAxes &&
+	if (!background.hasGradient && !background.hasRadialGradient && !background.gridAxes && background.url == kInvalidCssAtom &&
 	    !color.valid && !(compiled.declaration == CssDeclarationId::Background &&
 	        std::all_of(layers.begin(), layers.end(), [](const auto &layer) {
 		        const auto words = splitWords(layer);
@@ -7603,6 +7783,9 @@ bool compileKeywordValue(CssDeclarationId declaration, const std::string &value,
 		return true;
 	case CssDeclarationId::PointerEvents:
 		compiled.values[0] = pointerEventsValue(value);
+		return true;
+	case CssDeclarationId::MixBlendMode:
+		compiled.values[0] = blendModeValue(value);
 		return true;
 	case CssDeclarationId::Overflow:
 	case CssDeclarationId::OverflowX:
@@ -9529,10 +9712,17 @@ void applyBackgroundValue(NodeHandle node, const std::string &value, StyleApplic
 		const int clip = compileBackgroundClip(value, true);
 		if (clip < 0) return;
 		background.clip = clip;
-		compileShorthandBackgroundPlacement(layers, background);
+		std::vector<std::string> placementLayers;
+		for (const auto &layer : layers) placementLayers.push_back(withoutBackgroundUrl(layer));
+		compileShorthandBackgroundPlacement(placementLayers, background);
 	}
 	for (std::size_t layerIndex = 0; layerIndex < layers.size(); ++layerIndex) {
 		const auto &layer = layers[layerIndex];
+		std::string layerUrl;
+		if (backgroundLayerUrl(layer, layerUrl)) {
+			if (background.url == kInvalidCssAtom) { background.url = internCssAtom(layerUrl); background.urlLayer = layerIndex; }
+			continue;
+		}
 		const auto line = parseGradientLineLayer(layer, node.id());
 		if (line.valid) {
 			background.gridAxes |= line.vertical ? 1 : 2;
@@ -9555,7 +9745,7 @@ void applyBackgroundValue(NodeHandle node, const std::string &value, StyleApplic
 		const auto radial = parseRadialGradient(layer);
 		if (radial.valid) { background.radialLayer = layerIndex; background.radialGradient = compileRadialGradientLayer(radial); background.hasRadialGradient = 1; }
 	}
-	if (!color.valid && !background.hasGradient && !background.hasRadialGradient && !background.gridAxes) return;
+	if (!color.valid && !background.hasGradient && !background.hasRadialGradient && !background.gridAxes && background.url == kInvalidCssAtom) return;
 	const auto handle = storeCompiledCssBackground(background);
 	if (handle != kNoCompiledCssBackground) applyBackgroundHandle(node, handle, shorthand, source);
 }
@@ -10716,6 +10906,9 @@ bool applyKnownResolvedPropertyWithSource(NodeHandle node, CssDeclarationId decl
 	case CssDeclarationId::PointerEvents:
 		setStyleValue(node, Property::PointerEvents, pointerEventsValue(value), source);
 		return true;
+	case CssDeclarationId::MixBlendMode:
+		setStyleValue(node, Property::MixBlendMode, blendModeValue(value), source);
+		return true;
 	case CssDeclarationId::Overflow: {
 		const auto raw = trimCssValue(value);
 		const auto split = raw.find_first_of(" \t\r\n\f");
@@ -11236,6 +11429,8 @@ bool applyBackgroundImageToStyle(ComputedStyle &style, int handle, int nodeId)
 	    current.bg_overlay_gradient_layer == (background ? background->overlayLayer : 0) &&
 	    current.bg_radial_gradient_layer == (background ? background->radialLayer : 0) &&
 	    current.bg_image_layer_count == (background ? background->layerCount : 1) &&
+	    current.bg_url == (background ? background->url : kInvalidCssAtom) &&
+	    current.bg_url_layer == (background ? background->urlLayer : 0) &&
 	    style.bg_fill == (hasGradient ? 1 : 0) &&
 	    (!hasGradient || compiledLinearGradientMatches(current, gradient)) &&
 	    compiledOverlayGradientMatches(current, overlay, background && background->hasOverlayGradient) &&
@@ -11246,6 +11441,8 @@ bool applyBackgroundImageToStyle(ComputedStyle &style, int handle, int nodeId)
 	RareStyle &rs = rstyleMut(style);
 #if GEA_CSS_BACKGROUND_LAYERS
 	rs.bg_image_layer_count = background ? background->layerCount : 1;
+	rs.bg_url = background ? background->url : kInvalidCssAtom;
+	rs.bg_url_layer = background ? background->urlLayer : 0;
 #endif
 #if GEA_EMBEDDED_RENDERER_LINEAR_GRADIENTS || GEA_EMBEDDED_RENDERER_RADIAL_GRADIENTS
 	rs.bg_gradient_layer = background ? background->gradientLayer : 0;
@@ -11704,6 +11901,9 @@ bool applyCompiledBoxShadowValue(NodeHandle node, const CssCompiledValue &compil
 {
 	if (!node || compiled.kind != CssCompiledKind::BoxShadow) return false;
 	const int nodeId = node.id();
+	// A compiled value has no outset or extra layer; clear what an earlier rule set.
+	setStyleValue(node, Property::OutsetShadowAlpha, 0, source);
+	applyExtraBoxShadowLayers(node, nullptr, 0, source);
 	if (compiled.aux == 0 || compiled.values[1] == 0) {
 		setStyleValue(node, Property::BoxShadowInset, 0, source);
 		setStyleValue(node, Property::BoxShadowOffsetX, 0, source);
@@ -11839,6 +12039,7 @@ bool applyCompiledCssValueWithSource(NodeHandle node, const CssCompiledValue &co
 		case CssDeclarationId::Visibility: setStyleValue(node, Property::Visibility, compiled.values[0], source); return true;
 		case CssDeclarationId::BackfaceVisibility: setStyleValue(node, Property::Backface, compiled.values[0], source); return true;
 		case CssDeclarationId::PointerEvents: setStyleValue(node, Property::PointerEvents, compiled.values[0], source); return true;
+		case CssDeclarationId::MixBlendMode: setStyleValue(node, Property::MixBlendMode, compiled.values[0], source); return true;
 		case CssDeclarationId::Overflow: setStyleValue(node, Property::Overflow, compiled.values[0], source); return true;
 		case CssDeclarationId::OverflowX: setStyleValue(node, Property::OverflowX, compiled.values[0], source); return true;
 		case CssDeclarationId::OverflowY: setStyleValue(node, Property::OverflowY, compiled.values[0], source); return true;
@@ -12440,6 +12641,7 @@ bool removeInlineStyleProperty(NodeHandle node, const std::string &property)
 	if (property == "visibility") return removeInlineStyleProperties(id, {Property::Visibility});
 	if (property == "backface-visibility") return removeInlineStyleProperties(id, {Property::Backface});
 	if (property == "pointer-events") return removeInlineStyleProperties(id, {Property::PointerEvents});
+	if (property == "mix-blend-mode") return removeInlineStyleProperties(id, {Property::MixBlendMode});
 	if (property == "overflow") return removeInlineStyleProperties(id, {Property::Overflow, Property::OverflowX, Property::OverflowY});
 	if (property == "overflow-x") return removeInlineStyleProperties(id, {Property::OverflowX});
 	if (property == "overflow-y") return removeInlineStyleProperties(id, {Property::OverflowY});
@@ -15022,6 +15224,7 @@ bool addCachedKeywordDeclaration(CachedStyleApplyOp &op, CssDeclarationId declar
 	case CssDeclarationId::Visibility: return addCachedStyleApplyProperty(op, Property::Visibility, value);
 	case CssDeclarationId::BackfaceVisibility: return addCachedStyleApplyProperty(op, Property::Backface, value);
 	case CssDeclarationId::PointerEvents: return addCachedStyleApplyProperty(op, Property::PointerEvents, value);
+	case CssDeclarationId::MixBlendMode: return addCachedStyleApplyProperty(op, Property::MixBlendMode, value);
 	case CssDeclarationId::Overflow: return addCachedStyleApplyProperty(op, Property::Overflow, value);
 	case CssDeclarationId::OverflowX: return addCachedStyleApplyProperty(op, Property::OverflowX, value);
 	case CssDeclarationId::OverflowY: return addCachedStyleApplyProperty(op, Property::OverflowY, value);
@@ -15935,6 +16138,7 @@ bool addCompiledValueWrites(const CssCompiledValue &compiled, PropertyWriteMask 
 		case CssDeclarationId::Visibility: addPropertyWrite(mask, Property::Visibility); return true;
 		case CssDeclarationId::BackfaceVisibility: addPropertyWrite(mask, Property::Backface); return true;
 		case CssDeclarationId::PointerEvents: addPropertyWrite(mask, Property::PointerEvents); return true;
+		case CssDeclarationId::MixBlendMode: addPropertyWrite(mask, Property::MixBlendMode); return true;
 		case CssDeclarationId::Overflow: addPropertyWrite(mask, Property::Overflow); return true;
 		case CssDeclarationId::OverflowX: addPropertyWrite(mask, Property::OverflowX); return true;
 		case CssDeclarationId::OverflowY: addPropertyWrite(mask, Property::OverflowY); return true;

@@ -97,6 +97,7 @@ void clearAll();
 void validateScenes();
 
 // Rendering.
+void ensureScene(const Node &svgNode);
 void record(const Node &svgNode);
 void paint(const DisplayCommand &command);
 #if GEA_SVG_PARALLEL_PAINT
@@ -111,12 +112,16 @@ struct StrokeStyle;
 // of `geometry` (svg-local pixels), or with `stroke` set its stroke outline.
 // A gradient paint is only flagged.
 struct ScenePaint {
-	const Path *geometry;
-	const StrokeStyle *stroke;
-	bool evenOdd;
-	bool gradient;
-	std::uint32_t color;  // native
-	float alpha;
+	const Path *geometry = nullptr;
+	const StrokeStyle *stroke = nullptr;
+	bool evenOdd = false;
+	bool gradient = false;
+	std::uint32_t color = 0;  // native
+	float alpha = 1.0f;
+	const char *text = nullptr;
+	float textX = 0.0f;
+	float textY = 0.0f;
+	int fontSizePx = 12;
 };
 // The paints of an svg root's scene as last recorded, in paint order.
 void visitScene(int root, void (*visit)(void *user, const ScenePaint &paint), void *user);

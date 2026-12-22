@@ -5,6 +5,7 @@
 #include "canvas_element.h"
 #include "display.h"
 #include "display_underlay.h"
+#include <graphics/font.h>
 #include <image.h>
 #include "document.h"
 #include "internal.h"

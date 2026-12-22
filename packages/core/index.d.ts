@@ -153,6 +153,7 @@ export interface GeaIntrinsicElements {
   circle: SvgCircleProps
   ellipse: SvgEllipseProps
   rect: SvgRectProps
+  text: SvgTextProps
   defs: SvgGroupProps
   use: SvgReferenceProps
   image: SvgReferenceProps
@@ -1329,6 +1330,17 @@ export interface SvgCircleProps extends SvgPresentationProps { cx?: SvgNumber; c
 export interface SvgEllipseProps extends SvgPresentationProps { cx?: SvgNumber; cy?: SvgNumber; rx?: SvgNumber; ry?: SvgNumber }
 export interface SvgRectProps extends SvgPresentationProps {
   x?: SvgNumber; y?: SvgNumber; width?: SvgNumber; height?: SvgNumber; rx?: SvgNumber; ry?: SvgNumber
+}
+export interface SvgTextProps extends SvgPresentationProps {
+  x?: SvgNumber
+  y?: SvgNumber
+  dx?: SvgNumber
+  dy?: SvgNumber
+  'text-anchor'?: 'start' | 'middle' | 'end'
+  'dominant-baseline'?: 'auto' | 'middle' | 'central' | 'hanging' | 'alphabetic'
+  'font-size'?: SvgNumber
+  'font-family'?: string
+  'font-weight'?: string | number
 }
 // A paint server for fill/stroke="url(#id)": x1..y2 are fractions of the
 // painted shape's box (objectBoundingBox, the default) or user-space units.

@@ -206,6 +206,24 @@ inline bool isNativeButtonNodeType(NodeType type)
 	return type == NodeType::Button;
 }
 
+// One box-shadow layer beyond the two primary slots of RareStyle.
+struct BoxShadowLayer {
+	int16_t offset_x = 0;
+	int16_t offset_y = 0;
+	int16_t blur_radius = 0;
+	int16_t spread = 0;
+	style_color_t color = 0;
+	uint8_t alpha = 0;
+	uint8_t inset = 0;
+};
+inline bool operator==(const BoxShadowLayer &a, const BoxShadowLayer &b)
+{
+	return a.offset_x == b.offset_x && a.offset_y == b.offset_y && a.blur_radius == b.blur_radius &&
+	       a.spread == b.spread && a.color == b.color && a.alpha == b.alpha && a.inset == b.inset;
+}
+inline bool operator!=(const BoxShadowLayer &a, const BoxShadowLayer &b) { return !(a == b); }
+inline constexpr int kExtraBoxShadowLayers = 6;
+
 // Cold/rare style fields. Pooled by default (referenced via ComputedStyle::rare_style),
 // or embedded inline in ComputedStyle when GEA_EMBEDDED_RARE_STYLE_INLINE is set (defined
 // BEFORE ComputedStyle so it can be a by-value member).
@@ -415,8 +433,32 @@ struct RareStyle {
 #endif
 #if GEA_CSS_BOX_SHADOW
 	uint8_t box_shadow_alpha = 0;
+	int16_t outset_shadow_offset_x = 0;
+	int16_t outset_shadow_offset_y = 0;
+	int16_t outset_shadow_blur_radius = 0;
+	int16_t outset_shadow_spread = 0;
+	style_color_t outset_shadow_color = 0;
+	uint8_t outset_shadow_alpha = 0;
+	// Every box-shadow layer after the first outset and the first inset, in
+	// authored order (CSS paints the first layer on top). The two slots above
+	// stay the first of each kind, so renderers that draw one shadow are
+	// unchanged. Filled from index 0; alpha 0 ends the list.
+	BoxShadowLayer extra_box_shadows[kExtraBoxShadowLayers] = {};
 #else
 	static constexpr uint8_t box_shadow_alpha = 0;
+	static constexpr int16_t outset_shadow_offset_x = 0;
+	static constexpr int16_t outset_shadow_offset_y = 0;
+	static constexpr int16_t outset_shadow_blur_radius = 0;
+	static constexpr int16_t outset_shadow_spread = 0;
+	static constexpr style_color_t outset_shadow_color = 0;
+	static constexpr uint8_t outset_shadow_alpha = 0;
+	static constexpr BoxShadowLayer extra_box_shadows[kExtraBoxShadowLayers] = {};
+#endif
+#if GEA_CSS_BLEND_MODES
+	// CSS mix-blend-mode, a MixBlendMode value (0 = normal).
+	uint8_t mix_blend_mode = 0;
+#else
+	static constexpr uint8_t mix_blend_mode = 0;
 #endif
 
 	// --- per-side borders (default white/opaque, matching NodeLifecycle::init;
@@ -459,10 +501,16 @@ struct RareStyle {
 	//     center/extent 500/1000) ---
 #if GEA_CSS_BACKGROUND_LAYERS
 	uint16_t bg_image_layer_count = 1; // Includes none layers.
+	// A `url(...)` image layer: the interned URL text exactly as written (0 =
+	// none) and its index in the layer list. Renderers resolve and decode it.
+	uint16_t bg_url = 0;
+	uint16_t bg_url_layer = 0;
 	int32_t bg_size_list = -1, bg_position_list = -1, bg_repeat_list = -1;
 	int32_t bg_attachment_list = -1, bg_origin_list = -1;
 #else
 	static constexpr uint16_t bg_image_layer_count = 1; // Includes none layers.
+	static constexpr uint16_t bg_url = 0;
+	static constexpr uint16_t bg_url_layer = 0;
 	static constexpr int32_t bg_size_list = -1, bg_position_list = -1, bg_repeat_list = -1;
 	static constexpr int32_t bg_attachment_list = -1, bg_origin_list = -1;
 #endif
@@ -569,7 +617,7 @@ inline int composedTranslateZ(const RareStyle &s) { return int(s.transform_trans
 inline int composedTranslateXPercent(const RareStyle &s) { return int(s.transform_translate_x_percent) + s.translate_x_percent; }
 inline int composedTranslateYPercent(const RareStyle &s) { return int(s.transform_translate_y_percent) + s.translate_y_percent; }
 
-#define GEA_CSS_RARE_STYLE (GEA_CSS_ASPECT_RATIO || GEA_CSS_BACKGROUND_LAYERS || GEA_CSS_BORDER_RELIEF || GEA_CSS_BOX_EXPRESSIONS || GEA_CSS_BOX_SHADOW || GEA_CSS_CONTAINMENT || GEA_CSS_FILTERS || GEA_CSS_FLEX_BASIS_EXPRESSIONS || GEA_CSS_FLEX_LINE_COUNT || GEA_CSS_GRID || GEA_CSS_JUSTIFY_SELF || GEA_CSS_LINE_HEIGHT_EXPRESSIONS || GEA_CSS_MARGIN_TRIM || GEA_CSS_SIDE_BORDERS || GEA_CSS_TRANSFORMS || GEA_EMBEDDED_RENDERER_LINEAR_GRADIENTS || GEA_EMBEDDED_RENDERER_RADIAL_GRADIENTS || GEA_UI_SVG)
+#define GEA_CSS_RARE_STYLE (GEA_CSS_BLEND_MODES || GEA_CSS_ASPECT_RATIO || GEA_CSS_BACKGROUND_LAYERS || GEA_CSS_BORDER_RELIEF || GEA_CSS_BOX_EXPRESSIONS || GEA_CSS_BOX_SHADOW || GEA_CSS_CONTAINMENT || GEA_CSS_FILTERS || GEA_CSS_FLEX_BASIS_EXPRESSIONS || GEA_CSS_FLEX_LINE_COUNT || GEA_CSS_GRID || GEA_CSS_JUSTIFY_SELF || GEA_CSS_LINE_HEIGHT_EXPRESSIONS || GEA_CSS_MARGIN_TRIM || GEA_CSS_SIDE_BORDERS || GEA_CSS_TRANSFORMS || GEA_EMBEDDED_RENDERER_LINEAR_GRADIENTS || GEA_EMBEDDED_RENDERER_RADIAL_GRADIENTS || GEA_UI_SVG)
 static_assert(GEA_CSS_RARE_STYLE || std::is_empty<RareStyle>::value, "An unguarded rare field requires a reachability family");
 
 struct ComputedStyle {
@@ -1166,7 +1214,7 @@ void resetRareStylePool();               // drops all entries (or no-op when emb
 inline bool styleHasBackgroundImage(const ComputedStyle &style)
 {
 	const auto &rare = rstyle(style);
-	return style.bg_fill != 0 || rare.bg_radial_gradient || rare.bg_overlay_gradient || rare.bg_grid_axes;
+	return style.bg_fill != 0 || rare.bg_radial_gradient || rare.bg_overlay_gradient || rare.bg_grid_axes || rare.bg_url != 0;
 }
 
 // CSS border-style, one bit per side: set = a style that draws (solid, double,

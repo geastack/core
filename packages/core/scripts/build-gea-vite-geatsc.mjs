@@ -3928,8 +3928,7 @@ function emitCssRules(cssText, mediaCondition, calls) {
     for (const selector of selectorRules) {
       calls.push(...staticSelectorPlanRegistration(selector))
     }
-    const declarations = ruleMatch[2]
-      .split(';')
+    const declarations = splitTopLevelCss(ruleMatch[2], ';')
       .map((decl) => decl.trim())
       .filter(Boolean)
     for (const declaration of declarations) {
@@ -4042,8 +4041,7 @@ function emitCssKeyframes(blocks, calls) {
         .map(keyframeOffsetPermille)
         .filter(offset => offset !== null)
       if (offsets.length === 0) continue
-      const declarations = frameMatch[2]
-        .split(';')
+      const declarations = splitTopLevelCss(frameMatch[2], ';')
         .map(decl => decl.trim())
         .filter(Boolean)
       for (const declaration of declarations) {

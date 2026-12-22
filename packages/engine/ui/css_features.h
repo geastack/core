@@ -151,6 +151,12 @@
 #define GEA_CSS_POINTER_EVENTS 1
 #endif
 
+// CSS `mix-blend-mode`. Stored and handed to renderers that composite with
+// blend modes (the macOS renderer); others draw such a node normally.
+#ifndef GEA_CSS_BLEND_MODES
+#define GEA_CSS_BLEND_MODES 1
+#endif
+
 #ifndef GEA_CSS_MASK
 #define GEA_CSS_MASK 1
 #endif

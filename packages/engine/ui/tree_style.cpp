@@ -1020,6 +1020,11 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 #if GEA_CSS_TRANSFORMS
 	case Property::Backface:        if (style.backface_hidden != static_cast<int8_t>(value)) { style.backface_hidden = static_cast<int8_t>(value); changed = 1; } break;
 #endif
+#if GEA_CSS_BLEND_MODES
+	case Property::MixBlendMode:
+		if (rstyle(style).mix_blend_mode != static_cast<uint8_t>(value)) { rstyleMut(style).mix_blend_mode = static_cast<uint8_t>(value); changed = 1; }
+		break;
+#endif
 #if GEA_CSS_POINTER_EVENTS
 	case Property::PointerEvents:   if (style.pointer_events != static_cast<int8_t>(value)) { style.pointer_events = static_cast<int8_t>(value); changed = 1; } break;
 #endif
@@ -1167,6 +1172,64 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 	case Property::BoxShadowAlpha: {
 		const uint8_t next = static_cast<uint8_t>(value < 0 ? 0 : value > 255 ? 255 : value);
 		if (rstyle(style).box_shadow_alpha != next) { rstyleMut(style).box_shadow_alpha = next; changed = 1; }
+		break;
+	}
+	case Property::OutsetShadowOffsetX: if (rstyle(style).outset_shadow_offset_x != value) { rstyleMut(style).outset_shadow_offset_x = value; changed = 1; } break;
+	case Property::OutsetShadowOffsetY: if (rstyle(style).outset_shadow_offset_y != value) { rstyleMut(style).outset_shadow_offset_y = value; changed = 1; } break;
+	case Property::OutsetShadowBlur: if (rstyle(style).outset_shadow_blur_radius != value) { rstyleMut(style).outset_shadow_blur_radius = value; changed = 1; } break;
+	case Property::OutsetShadowSpread: if (rstyle(style).outset_shadow_spread != value) { rstyleMut(style).outset_shadow_spread = value; changed = 1; } break;
+	case Property::OutsetShadowColor: {
+		const style_color_t next = StyleValues::pixelFromStyleValue(value);
+		if (rstyle(style).outset_shadow_color != next) { rstyleMut(style).outset_shadow_color = next; changed = 1; }
+		break;
+	}
+	case Property::OutsetShadowAlpha: {
+		const uint8_t next = static_cast<uint8_t>(value < 0 ? 0 : value > 255 ? 255 : value);
+		if (rstyle(style).outset_shadow_alpha != next) { rstyleMut(style).outset_shadow_alpha = next; changed = 1; }
+		break;
+	}
+	case Property::ExtraShadow0Offsets:
+	case Property::ExtraShadow0Size:
+	case Property::ExtraShadow0Color:
+	case Property::ExtraShadow0Alpha:
+	case Property::ExtraShadow1Offsets:
+	case Property::ExtraShadow1Size:
+	case Property::ExtraShadow1Color:
+	case Property::ExtraShadow1Alpha:
+	case Property::ExtraShadow2Offsets:
+	case Property::ExtraShadow2Size:
+	case Property::ExtraShadow2Color:
+	case Property::ExtraShadow2Alpha:
+	case Property::ExtraShadow3Offsets:
+	case Property::ExtraShadow3Size:
+	case Property::ExtraShadow3Color:
+	case Property::ExtraShadow3Alpha:
+	case Property::ExtraShadow4Offsets:
+	case Property::ExtraShadow4Size:
+	case Property::ExtraShadow4Color:
+	case Property::ExtraShadow4Alpha:
+	case Property::ExtraShadow5Offsets:
+	case Property::ExtraShadow5Size:
+	case Property::ExtraShadow5Color:
+	case Property::ExtraShadow5Alpha:
+	{
+		const int rel = static_cast<int>(prop) - static_cast<int>(Property::ExtraShadow0Offsets);
+		const int layer = rel / 4;
+		BoxShadowLayer next = rstyle(style).extra_box_shadows[layer];
+		switch (rel % 4) {
+		case 0:
+			next.offset_x = static_cast<int16_t>(value & 0xFFFF);
+			next.offset_y = static_cast<int16_t>((value >> 16) & 0xFFFF);
+			break;
+		case 1:
+			next.blur_radius = static_cast<int16_t>(value & 0x7FFF);
+			next.inset = (value & 0x8000) != 0 ? 1 : 0;
+			next.spread = static_cast<int16_t>((value >> 16) & 0xFFFF);
+			break;
+		case 2: next.color = StyleValues::pixelFromStyleValue(value); break;
+		default: next.alpha = static_cast<uint8_t>(value < 0 ? 0 : value > 255 ? 255 : value); break;
+		}
+		if (rstyle(style).extra_box_shadows[layer] != next) { rstyleMut(style).extra_box_shadows[layer] = next; changed = 1; }
 		break;
 	}
 #endif
@@ -1328,7 +1391,13 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 		           prop == Property::BoxShadowBlur ||
 		           prop == Property::BoxShadowSpread ||
 		           prop == Property::BoxShadowColor ||
-		           prop == Property::BoxShadowAlpha) {
+		           prop == Property::BoxShadowAlpha ||
+		           prop == Property::OutsetShadowOffsetX ||
+		           prop == Property::OutsetShadowOffsetY ||
+		           prop == Property::OutsetShadowBlur ||
+		           prop == Property::OutsetShadowSpread ||
+		           (static_cast<int>(prop) >= static_cast<int>(Property::OutsetShadowOffsetX) &&
+		            static_cast<int>(prop) <= static_cast<int>(Property::ExtraShadow5Alpha))) {
 			forceFull = true;
 		}
 		if (forceFull) {
