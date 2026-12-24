@@ -101,7 +101,8 @@ enum class CanvasPresentCommandType : std::uint8_t {
 	DrawImageRotated90CW,
 	DrawImageTiledX,
 	FillText,
-	FillTrianglesRgb565
+	FillTrianglesRgb565,
+	PaintRows
 };
 
 struct CanvasPresentCommand {
@@ -141,6 +142,8 @@ struct CanvasPresentCommand {
 	std::vector<gea::framework::graphics::pixel::native_t> colors;
 	// FillTrianglesRgb565: entries pre-packed in painter's (depth) order.
 	std::vector<gea::framework::graphics::TriangleEntry> triangles;
+	// PaintRows: held until the batch ends.
+	std::shared_ptr<const gea::platform::display::DisplayRowPaint> painter;
 };
 
 void canvasPerfStatsReset();
@@ -518,6 +521,12 @@ public:
 	// Like putImageData, it ignores globalAlpha.
 	void drawPixelRows(const gea::framework::graphics::pixel::native_t *pixels, int stride, int width, int height, int dx, int dy);
 	void drawImage(int imageId, double sx, double sy, double sw, double sh, double dx, double dy, double dw, double dh);
+	// Repaints the whole canvas, a strip of rows at a time, with `painter`. In a
+	// batch the display runs it as the frame is sent, straight into its transfer
+	// buffers; what the batch draws afterwards lands on top.
+	// `changed` holds `count` numbers, pairs of a first row and the row after the
+	// last, that name what differs from the last drawRows; null: anything may.
+	void drawRows(gea::platform::display::DisplayRowPainter painter, const std::int32_t *changed = nullptr, std::size_t count = 0);
 	void putPixels(const gea::framework::graphics::pixel::native_t *pixels, int width, int height, int dx, int dy,
 				   int rx, int ry, int rw, int rh);
 	void drawImage(int imageId, double dx, double dy);
@@ -573,6 +582,7 @@ private:
 	gea::framework::graphics::Canvas *drawingCanvas();
 	bool recordingPresentBatch() const;
 	void prepareBitmapOnlyDraw();
+	static void paintRowsOn(gea::framework::graphics::Canvas &surface, const gea::platform::display::DisplayRowPainter &painter);
 	bool retainNumericBatch();
 	std::vector<gea::platform::display::DisplayPresentCommand> displayPresentCommands(bool compact = false) const;
 	void appendPresentClear(gea::framework::graphics::pixel::native_t color);

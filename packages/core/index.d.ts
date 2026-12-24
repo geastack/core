@@ -2326,6 +2326,23 @@ export interface CanvasRenderingContext2D {
   // or bilinear sampling at 2×2 block centres. Clear to the current fillStyle
   // first: flat blocks of that colour may be skipped.
   drawImageData(image: ImageData565, dx: number, dy: number, width: number, height: number, bilinearBlocksOnFill?: boolean): void
+  /**
+   * Repaint the whole canvas from code, a strip of rows at a time: `paint` is
+   * called from the top down with `rows` rows starting at `y`, and fills
+   * `pixels` with that many canvas widths of standard RGB565 words. Whatever
+   * the batch drew before is covered; what it draws afterwards lands on top.
+   *
+   * On a display that is sent in strips, a batch's `paint` runs inside
+   * `endBatch()`, straight into the transfer buffers, so a full-screen effect
+   * needs no frame buffer. `paint` may run again for the same frame (a
+   * screenshot does), so it must only read what it draws from, and `pixels` is
+   * valid only during the call.
+   *
+   * `changed` names the rows that differ from the last `drawRows`, as up to four
+   * pairs of a first row and the row after the last. A display then sends only
+   * those, but `paint` may still be asked for any other row.
+   */
+  drawRows(paint: (pixels: Uint16Array, y: number, rows: number) => void, changed?: Int32Array): void
   /** Draw only the dirty rectangle of an `ImageData565`, at (dx + dirtyX, dy + dirtyY). */
   putImageData(
     image: ImageData565,

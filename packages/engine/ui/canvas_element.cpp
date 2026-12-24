@@ -22,6 +22,9 @@
 #include <new>
 #if defined(ESP_PLATFORM)
 extern "C" bool gea_display_vertical_runs() __attribute__((weak));
+// Displays that rasterize a presented batch strip by strip on the presenting
+// task, before present() returns: there, app code may paint the strips.
+extern "C" bool gea_display_paints_rows() __attribute__((weak));
 // Async-present displays fill each draw buffer with the frame's backdrop off the
 // app's thread (targets/esp32/display.cpp); absent elsewhere.
 extern "C" bool gea_display_backdrop(int imageId, const std::uint16_t *pixels, int width, int height, int dx, int dy)
@@ -1088,8 +1091,10 @@ CanvasPresentCommand &CanvasRenderingContext2D::appendPresentCommand(CanvasPrese
 
 void CanvasRenderingContext2D::resetPresentCommands()
 {
-	for (std::size_t i = 0; i < state_->presentCommandCount_; ++i)
+	for (std::size_t i = 0; i < state_->presentCommandCount_; ++i) {
 		state_->presentCommands_[i].imageReference = gea::framework::graphics::ImageReference{};
+		state_->presentCommands_[i].painter.reset();
+	}
 	state_->presentCommandCount_ = 0;
 }
 
@@ -1643,6 +1648,9 @@ void CanvasRenderingContext2D::replayPresentBatchToCanvas(gea::framework::graphi
 			else
 				surface.drawText(command.text.c_str(), command.x, command.y, command.color, command.scale);
 			break;
+		case CanvasPresentCommandType::PaintRows:
+			if (command.painter) paintRowsOn(surface, command.painter->paint);
+			break;
 		}
 	}
 	surface.setGlobalAlpha(state_->globalAlpha_);
@@ -1748,6 +1756,10 @@ CanvasRenderingContext2D::displayPresentCommands(bool compact) const
 									   command.color,		 command.scale, command.fontFamilyId,
 									   command.fontSizePx,	 command.alpha};
 			break;
+		case CanvasPresentCommandType::PaintRows:
+			displayCommand.type = gea::platform::display::DisplayPresentCommandType::PaintRows;
+			displayCommand.paintRows = {&command.painter, command.w, command.h};
+			break;
 		}
 		if (command.type == CanvasPresentCommandType::FillRectRgb565 && grouped(command)) {
 			displayCommand.fillRectRgb565.extraRuns = command.extraStrokes.data();
@@ -1770,6 +1782,13 @@ bool CanvasRenderingContext2D::presentBatch()
 {
 	if (state_->presentCommandCount_ == 0)
 		return false;
+	// drawRows starts the batch over, so a painter is always its first command.
+	if (state_->presentCommands_[0].type == CanvasPresentCommandType::PaintRows) {
+#if defined(ESP_PLATFORM)
+		if (!gea_display_paints_rows || !gea_display_paints_rows())
+#endif
+			return false;
+	}
 	gTotalPresentBatchOk++;
 #if defined(ESP_PLATFORM)
 	auto commands = displayPresentCommands(gea_display_vertical_runs && gea_display_vertical_runs());
@@ -3135,6 +3154,58 @@ void CanvasRenderingContext2D::drawPixelRows(const gea::framework::graphics::pix
 		markDrawDirty();
 	}
 	state_->globalAlpha_ = previousAlpha;
+}
+
+void CanvasRenderingContext2D::drawRows(gea::platform::display::DisplayRowPainter painter, const std::int32_t *changed, std::size_t count)
+{
+	if (!painter) return;
+	prepareBitmapOnlyDraw();
+	if (recordingPresentBatch()) {
+		// Everything drawn so far in this batch would be painted over.
+		resetPresentCommands();
+		CanvasPresentCommand &command = appendPresentCommand(CanvasPresentCommandType::PaintRows);
+		gea::platform::display::DisplayRowPaint rows{std::move(painter)};
+		if (changed && count / 2 <= gea::platform::display::DisplayRowPaint::kMaxChanged) {
+			rows.changedCount = static_cast<int>(count / 2);
+			std::copy_n(changed, rows.changedCount * 2, rows.changed);
+		}
+		command.painter = std::make_shared<const gea::platform::display::DisplayRowPaint>(std::move(rows));
+		command.alpha = 255;
+#if GEA_CANVAS_SCREEN_ONLY
+		command.w = gea::platform::display::kWidth;
+		command.h = gea::platform::display::kHeight;
+#else
+		const auto &node = Tree::instance().node(nodeId_);
+		command.w = node.layout.width;
+		command.h = node.layout.height;
+#endif
+		state_->batchDirty_ = true;
+		return;
+	}
+	auto *surface = drawingCanvas();
+	if (!surface) return;
+	paintRowsOn(*surface, painter);
+	markDrawDirty();
+}
+
+// Without strips to paint into, the rows go through a few of their own.
+void CanvasRenderingContext2D::paintRowsOn(gea::framework::graphics::Canvas &surface,
+										   const gea::platform::display::DisplayRowPainter &painter)
+{
+	constexpr int blockRows = 16;
+	const int width = surface.width();
+	const int height = surface.height();
+	if (width <= 0 || height <= 0) return;
+	std::vector<std::uint16_t> block(static_cast<std::size_t>(width) * std::min(blockRows, height));
+	std::vector<gea::framework::graphics::pixel::native_t> pixels(block.size());
+	surface.setGlobalAlpha(255);
+	for (int y = 0; y < height; y += blockRows) {
+		const int rows = std::min(blockRows, height - y);
+		const std::size_t count = static_cast<std::size_t>(width) * rows;
+		painter(block.data(), width, y, rows);
+		for (std::size_t i = 0; i < count; ++i) pixels[i] = gea::framework::graphics::pixel::standard565ToNative(block[i]);
+		surface.drawImage(pixels.data(), nullptr, width, rows, 0, y);
+	}
 }
 
 // putImageData writes device pixels. Neither a drawing transform nor the

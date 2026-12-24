@@ -598,6 +598,10 @@ inline native_t toNative(std::uint16_t rgb565)
 #endif
 }
 
+// `toNative` takes a colour as the framework carries it, already in the panel's
+// byte order. This takes a standard RGB565 word, as app code computes one.
+inline native_t standard565ToNative(std::uint16_t word) { return toNative(fromRgb565(word)); }
+
 constexpr std::uint32_t rgba8888ToArgb8888(std::uint32_t rgba)
 {
 	return (rgba & 0xFF000000u) | ((rgba & 0x000000FFu) << 16) |
@@ -890,6 +894,45 @@ inline void copyRgb565ToNative(native_t *dst, const std::uint16_t *src, int coun
 	for (int i = 0; i < count; i++) dst[i] = toNative(src[i]);
 #else
 	copyNative(dst, src, count);
+#endif
+}
+
+// Turns a run of standard RGB565 words into the order an RGB565 framebuffer
+// holds, in place: a painter does its arithmetic in standard order, and a panel
+// that wants the high byte first gets its exchange here, once per strip.
+inline void rgb565ToPanelOrder(std::uint16_t *pixels, int count)
+{
+#if GEA_EMBEDDED_PIXEL_PANEL_ENDIAN
+	while (count > 0 && (reinterpret_cast<std::uintptr_t>(pixels) & 0xFu) != 0) {
+		*pixels = byteSwap16(*pixels);
+		++pixels;
+		--count;
+	}
+#if GEA_PIXEL_PIE_FILL16
+	// Parting 32 bytes into low and high halves and zipping them back the other
+	// way round exchanges 16 pixels. Task-safe for fillNativePie's reasons.
+	const int groups = count >> 4;
+	if (groups > 0) {
+		std::uint16_t *source = pixels;
+		asm volatile(
+			"loopnez %[groups], 1f\n"
+			"ee.vld.128.ip q0, %[source], 16\n"
+			"ee.vld.128.ip q1, %[source], 16\n"
+			"ee.vunzip.8 q0, q1\n"
+			"ee.vzip.8 q1, q0\n"
+			"ee.vst.128.ip q1, %[pixels], 16\n"
+			"ee.vst.128.ip q0, %[pixels], 16\n"
+			"1:\n"
+			: [pixels] "+r"(pixels), [source] "+r"(source)
+			: [groups] "r"(groups)
+			: "memory");
+		count -= groups << 4;
+	}
+#endif
+	for (int i = 0; i < count; i++) pixels[i] = byteSwap16(pixels[i]);
+#else
+	(void)pixels;
+	(void)count;
 #endif
 }
 

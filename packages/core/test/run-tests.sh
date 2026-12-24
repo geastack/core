@@ -36,9 +36,11 @@ NATIVE_TESTS=(
   run-text-sprite-cache.sh
   run-canvas-rounded-rect-alpha.sh
   run-canvas-opaque-fill.sh
+  run-canvas-draw-rows.sh
   run-transformed-rounded-rect.sh
   run-renderer-features.sh
   run-rotated-projected-text.sh
+  run-unsized-text.sh
   run-position-storage.sh
   run-canvas-overlay.sh
   run-native-jpeg.sh
