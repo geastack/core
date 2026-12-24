@@ -4567,6 +4567,9 @@ let stagedEntryFile = null
 // their original depth so relative url()s still resolve), so point the scan at
 // that instead. Identical for an app that is its own staging root.
 let fontSourceDir = appDir
+// The app dir's staged copy (compat builds): the module graph names assets by
+// their staged paths, which the asset generator maps back to the app.
+let stagedAppDir = ''
 // Compiled Lottie programs, written by the Vite plugin and embedded by
 // generate-gea-embedded-assets. Cleared so a removed animation is not embedded.
 const lottieDir = path.join(outDir, 'lottie')
@@ -4598,7 +4601,10 @@ if (geaEmbeddedCompat) {
     for (const dir of escapedDirs) copyCompatSourceTree(dir, path.join(compatSrcDir, path.relative(stagingRoot, dir)), envDefines)
     compatEntry = path.join(path.relative(stagingRoot, appDir), entry)
   }
-  linkCompatNodeModules(appDir, path.join(compatSrcDir, path.dirname(compatEntry)), compatSrcDir)
+  // The staged app dir mirrors appDir level for level (the entry may sit in a
+  // subdirectory such as src/, which is not where the app's node_modules lives).
+  stagedAppDir = path.join(compatSrcDir, path.relative(stagingRoot, appDir))
+  linkCompatNodeModules(appDir, stagedAppDir, compatSrcDir)
   stateRuntimeAliasToTypeScript(path.join(compatSrcDir, path.relative(stagingRoot, appDir)), compatSrcDir, stagingRoot)
   if (moduleGraphCompile) {
     compatEntry = writeAppendJsCompatEntry({ compatSrcDir, compatEntry, appendFiles: appendJsFiles })
@@ -4694,6 +4700,7 @@ run('node', [
   ...(moduleGraphOutDir && fs.existsSync(path.join(moduleGraphOutDir, 'gea-module-graph.json'))
     ? ['--module-graph', path.join(moduleGraphOutDir, 'gea-module-graph.json')]
     : []),
+  ...(stagedAppDir ? ['--staged-app-dir', stagedAppDir] : []),
 ])
 const typeHints = collectBundledTypeHints(appDir, entry)
 const typeHintsPath = path.join(path.dirname(bundlePath), 'gea-type-hints.d.ts')
