@@ -354,9 +354,13 @@ function isCompileTimeOnly(rel) {
 // as an unknown path.
 const excludedGraphAssets = []
 
+// A second lookup name for an embedded asset: a file outside the app with the
+// bytes of one already embedded is found by its own name, and emitted once.
+const graphAliases = new Map()
 function collectGraphAssets(scanned) {
   if (!moduleGraphPath || !fs.existsSync(moduleGraphPath)) return []
   const graph = JSON.parse(fs.readFileSync(moduleGraphPath, 'utf8'))
+  const byUrl = new Map(scanned.map((file) => [describeStaticAsset(file).url, relPath(file)]))
   const known = new Set(scanned.map((file) => path.resolve(file)))
   const found = []
   for (const asset of graph.assets ?? []) {
@@ -372,7 +376,16 @@ function collectGraphAssets(scanned) {
     }
     if (known.has(file)) continue
     known.add(file)
-    found.push({ file, rel: app !== null ? app.rel : `sha256/${describeStaticAsset(file).sha256}/${path.basename(file)}` })
+    // A staged copy never gets here: it is its app file, skipped above. This
+    // is a file outside the app, named by its content.
+    const { url, sha256 } = describeStaticAsset(file)
+    const name = app !== null ? app.rel : `sha256/${sha256}/${path.basename(file)}`
+    if (app === null && byUrl.has(url)) {
+      graphAliases.set(byUrl.get(url), name)
+      continue
+    }
+    byUrl.set(url, name)
+    found.push({ file, rel: name })
   }
   excludedGraphAssets.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))
   return found.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))
@@ -496,6 +509,7 @@ if (assets.length === 0) {
   for (const { file, rel } of assets) {
     const sym = assetSymbol(rel)
     const aliases = [rel, describeStaticAsset(file).url]
+    if (graphAliases.has(rel)) aliases.push(graphAliases.get(rel))
     if (rel.startsWith('public/')) aliases.push(rel.slice('public/'.length))
     for (const alias of aliases) parts.push(`  {${JSON.stringify(alias)}, ${sym}, &${sym}_len},`)
   }
