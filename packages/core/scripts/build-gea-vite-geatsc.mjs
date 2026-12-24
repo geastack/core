@@ -6,6 +6,7 @@ import process from 'node:process'
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { build as viteBuild } from 'vite'
 import { resolveAppGeaVitePlugin } from './gea-vite-plugin-resolution.mjs'
 import { resolveGeaBuildTarget } from './gea-build-target.mjs'
 import { inlineJsonImports, transformGeaEmbeddedCompatSource } from './gea-embedded-compat-transform.mjs'
@@ -28,6 +29,8 @@ import {
 } from './gea-bundle-type-hints.mjs'
 
 const nativeModules = new Map()
+// The staged entries of the native modules that each staged source starts.
+const nativeModulesByStagedSource = new Map()
 let nativeModuleSources = new Map()
 // Every staged source the build may rewrite: staged file -> the file it was staged from.
 const stagedCompatSources = new Map()
@@ -226,9 +229,21 @@ function copyCssUrlAssets(srcCss, dstCss) {
     if (!raw || raw.startsWith('#') || raw.startsWith('/') || /^[a-z][a-z0-9+.-]*:/i.test(raw)) continue
     const clean = raw.split(/[?#]/, 1)[0]
     if (!clean) continue
-    const srcAsset = path.resolve(srcDir, clean)
-    if (!fs.existsSync(srcAsset) || !fs.statSync(srcAsset).isFile()) continue
-    const dstAsset = path.resolve(dstDir, clean)
+    // A url is percent-encoded (`My%20Font.ttf`), unless the file's own name
+    // has the plain % in it.
+    const names = [clean]
+    try {
+      names.unshift(decodeURIComponent(clean))
+    } catch {
+      // Not percent-encoded.
+    }
+    const name = names.find((candidate) => {
+      const file = path.resolve(srcDir, candidate)
+      return fs.existsSync(file) && fs.statSync(file).isFile()
+    })
+    if (!name) continue
+    const srcAsset = path.resolve(srcDir, name)
+    const dstAsset = path.resolve(dstDir, name)
     if (dstAsset === srcAsset) continue
     fs.mkdirSync(path.dirname(dstAsset), { recursive: true })
     copyAssetAtomically(srcAsset, dstAsset)
@@ -311,7 +326,9 @@ function copyCompatSourceTree(srcDir, dstDir, envDefines = {}, linkOnly = () => 
         // compiles carry the value — Vite's `define` only rewrites the bundle.
         const native = nativeModuleSources.get(src) ?? { code, modules: [] }
         for (const module of native.modules) {
-          nativeModules.set(`${module.kind}:${module.url}`, { ...module, stagedEntry: path.resolve(path.dirname(dst), path.relative(path.dirname(src), module.entry)) })
+          const stagedEntry = path.resolve(path.dirname(dst), path.relative(path.dirname(src), module.entry))
+          nativeModules.set(`${module.kind}:${module.url}`, { ...module, stagedEntry })
+          nativeModulesByStagedSource.set(dst, [...(nativeModulesByStagedSource.get(dst) ?? []), stagedEntry])
         }
         let debugMap
         const preparedSource = inlineJsonImports(rewriteLottieSources(native.code, src, { target: 'native', assetDir: lottieDir, cacheDir: `${lottieDir}-cache` }), src)
@@ -423,8 +440,8 @@ function linkCompatNodeModules(appDir, stagedAppDir, compatSrcDir) {
 // examples/shared component trees). Outermost-only: a nested hit is covered by
 // staging its containing directory wholesale (which also brings the css/asset
 // files discoverLocalImport skips).
-function escapedCompatImportDirs(appDir, entry) {
-  const escaped = [...new Set([...collectReachableSourceFiles(appDir, entry), ...nativeModuleSources.keys()])].filter((file) => path.relative(appDir, file).startsWith('..'))
+function escapedCompatImportDirs(appDir, reachableFiles) {
+  const escaped = reachableFiles.filter((file) => path.relative(appDir, file).startsWith('..'))
   const dirs = [...new Set(escaped.map((file) => path.dirname(file)))].sort()
   return dirs.filter((dir, index) => !dirs.slice(0, index).some((outer) => outer !== dir && !path.relative(outer, dir).startsWith('..')))
 }
@@ -524,7 +541,10 @@ function stateRuntimeAliasToTypeScript(stagedAppDir, compatSrcDir, stagingRoot) 
   fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`)
 }
 
-function resolveAppleNativeAliasModules(appDir) {
+// `nativeModule` is the native package's module that the program imports, if known.
+// A package that wraps the native one can have it installed for itself alone, where
+// the app does not find it: the package then resolves its other modules itself.
+function resolveAppleNativeAliasModules(appDir, nativeModule = null) {
   const appPackageBoundary = path.join(appDir, 'package.json')
   const appRequire = createRequire(appPackageBoundary)
   let threeSrcDir = ''
@@ -533,15 +553,24 @@ function resolveAppleNativeAliasModules(appDir) {
   let threeWebXRManagerModule = ''
   let troikaThreeTextModule = ''
   let browserTroikaModule = ''
+  const resolveNative = (subpath) => {
+    const specifier = '@geastack/native-webgl-angle/' + subpath
+    try {
+      return fs.realpathSync(appRequire.resolve(specifier))
+    } catch (error) {
+      if (!nativeModule) throw error
+      return fs.realpathSync(createRequire(nativeModule).resolve(specifier))
+    }
+  }
   try {
     threeSrcDir = path.dirname(fs.realpathSync(appRequire.resolve('three/src/Three.js')))
   } catch {
     // Native apps that do not use Three need no source-identity alias.
   }
   try {
-    threeWebGLAnimationModule = fs.realpathSync(appRequire.resolve('@geastack/native-webgl-angle/nativeWebGLAnimation'))
-    threeWebXRManagerModule = fs.realpathSync(appRequire.resolve('@geastack/native-webgl-angle/nativeWebXRManager'))
-    threeUtilsModule = fs.realpathSync(appRequire.resolve('@geastack/native-webgl-angle/nativeThreeUtils'))
+    threeWebGLAnimationModule = resolveNative('nativeWebGLAnimation')
+    threeWebXRManagerModule = resolveNative('nativeWebXRManager')
+    threeUtilsModule = resolveNative('nativeThreeUtils')
   } catch {
     // A native app that does not use the ANGLE package needs no Three XR replacement.
   }
@@ -551,7 +580,7 @@ function resolveAppleNativeAliasModules(appDir) {
     // No browser Troika package means there is no package surface to replace.
   }
   try {
-    troikaThreeTextModule = fs.realpathSync(appRequire.resolve('@geastack/native-webgl-angle/troika-three-text'))
+    troikaThreeTextModule = resolveNative('troika-three-text')
   } catch {
     if (browserTroikaModule) {
       fail(
@@ -596,22 +625,25 @@ function resolveAppModuleAliases(appDir, stagedAppDir = appDir) {
   return aliases
 }
 
-// The gea-threejs port, when the application depends on it: its src/ directory,
-// and the native troika text module when the application uses troika.
 // Opt-in: an application that sets `"gea": { "geaThreejs": true }` in its
 // package.json. Depending on the port is not enough on its own, so an app that
 // installs it for some other reason keeps compiling three.js itself.
+function optsIntoGeaThree(appDir) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(appDir, 'package.json'), 'utf8')).gea?.geaThreejs === true
+  } catch {
+    // An unreadable manifest opts into nothing; the build reports it elsewhere.
+    return false
+  }
+}
+
+// The gea-threejs port, when the application depends on it: its src/ directory,
+// and the native troika text module when the application uses troika.
 function resolveGeaThreeAliasModules(appDir) {
   const appRequire = createRequire(path.join(appDir, 'package.json'))
   let geaThreeSrcDir = ''
   let troikaThreeTextModule = ''
-  let optedIn = false
-  try {
-    optedIn = JSON.parse(fs.readFileSync(path.join(appDir, 'package.json'), 'utf8')).gea?.geaThreejs === true
-  } catch {
-    // An unreadable manifest opts into nothing; the build reports it elsewhere.
-  }
-  if (!optedIn) return { geaThreeSrcDir, troikaThreeTextModule }
+  if (!optsIntoGeaThree(appDir)) return { geaThreeSrcDir, troikaThreeTextModule }
   try {
     geaThreeSrcDir = path.join(path.dirname(fs.realpathSync(appRequire.resolve('@geastack/gea-threejs/package.json'))), 'src')
   } catch {
@@ -634,7 +666,7 @@ function resolveGeaThreeAliasModules(appDir) {
   return { geaThreeSrcDir, troikaThreeTextModule }
 }
 
-function writeCompatViteConfig({ configPath, compatSrcDir, appDir, stagedAppDir, entry, viteOutDir, geaIrPath, appleNative, moduleGraphOutDir, envDefines, lottieDir }) {
+function writeCompatViteConfig({ configPath, compatSrcDir, appDir, stagedAppDir, entry, viteOutDir, geaIrPath, appleNative, nativeWebGL, nativeWebGLModule, moduleGraphOutDir, envDefines, lottieDir }) {
   const geaPluginResolved = resolveAppGeaVitePlugin(appDir, corePackageJson)
   const engineComponentsPath = path.join(engineRoot, 'components/index.ts')
   const engineComponentSubpath = path.join(engineRoot, 'components/$1')
@@ -648,11 +680,16 @@ function writeCompatViteConfig({ configPath, compatSrcDir, appDir, stagedAppDir,
   const appleRuntimeSubpath = applePackageRoot ? path.join(applePackageRoot, 'runtime/$1.js') : ''
   const applePackagePath = applePackageRoot ? path.join(applePackageRoot, 'dist/index.js') : ''
   const moduleGraphPluginPath = path.join(coreRoot, 'scripts/gea-vite-module-graph-plugin.mjs')
-  const { threeSrcDir, threeUtilsModule, threeWebGLAnimationModule, threeWebXRManagerModule, troikaThreeTextModule } = appleNative
-    ? resolveAppleNativeAliasModules(appDir)
+  // three.js compiled against @geastack/native-webgl-angle needs the package's
+  // native modules in place of three's browser-only ones. An apple-native app
+  // always got them; an app that mounts a gea root and draws its scene through
+  // the package (an interface over a WebGL surface) needs them just the same.
+  const nativeThree = appleNative || nativeWebGL
+  const { threeSrcDir, threeUtilsModule, threeWebGLAnimationModule, threeWebXRManagerModule, troikaThreeTextModule } = nativeThree
+    ? resolveAppleNativeAliasModules(appDir, nativeWebGLModule)
     : { threeSrcDir: '', threeUtilsModule: '', threeWebGLAnimationModule: '', threeWebXRManagerModule: '', troikaThreeTextModule: '' }
-  // Apple-native keeps three.js itself (it renders through ANGLE).
-  const geaThree = appleNative ? { geaThreeSrcDir: '', troikaThreeTextModule: '' } : resolveGeaThreeAliasModules(appDir)
+  // Such an app keeps three.js itself (it renders through ANGLE).
+  const geaThree = nativeThree ? { geaThreeSrcDir: '', troikaThreeTextModule: '' } : resolveGeaThreeAliasModules(appDir)
   const q = (value) => JSON.stringify(value)
   const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
   const appModuleAliases = resolveAppModuleAliases(appDir, stagedAppDir)
@@ -687,16 +724,19 @@ function writeCompatViteConfig({ configPath, compatSrcDir, appDir, stagedAppDir,
 import { geaPlugin } from ${q(geaPluginResolved)}
 import { geaNativeStylePlugin } from ${q(path.join(coreRoot, 'scripts/gea-native-style-plugin.mjs'))}
 import { geaLottieVitePlugin } from ${q(path.join(coreRoot, 'scripts/gea-vite-lottie-plugin.mjs'))}
-import { geaAppleNativeModuleAliases, geaModuleGraphPlugins, geaThreeModuleAliases } from ${q(moduleGraphPluginPath)}
+import { geaAppleNativeModuleAliases, geaModuleGraphPlugins, geaNativeThreePlugin, geaThreeModuleAliases } from ${q(moduleGraphPluginPath)}
 
 const root = ${q(compatSrcDir)}
 const geaModuleGraph = geaModuleGraphPlugins({ outDir: ${q(moduleGraphOutDir || '')}, entryReachableOnly: true })
 const geaAppleNativeAliases = geaAppleNativeModuleAliases({
   threeSrcDir: ${q(threeSrcDir)},
+  troikaThreeTextModule: ${q(troikaThreeTextModule)},
+})
+const geaNativeThree = geaNativeThreePlugin({
+  threeSrcDir: ${q(threeSrcDir)},
   threeUtilsModule: ${q(threeUtilsModule)},
   threeWebGLAnimationModule: ${q(threeWebGLAnimationModule)},
   threeWebXRManagerModule: ${q(threeWebXRManagerModule)},
-  troikaThreeTextModule: ${q(troikaThreeTextModule)},
 })
 const geaThreeAliases = geaThreeModuleAliases({
   geaThreeSrcDir: ${q(geaThree.geaThreeSrcDir)},
@@ -708,7 +748,7 @@ export default {
   define: {
 ${defineEntries}
   },
-  plugins: [geaLottieVitePlugin({ target: 'native', assetDir: ${q(lottieDir)}, cacheDir: ${q(lottieDir + '-cache')} }), geaNativeStylePlugin({ runtimeEntry: ${q(compilerRuntimeEntry)} }), geaPlugin({ ir: { enabled: true, outFile: ${q(geaIrPath)} } }), ...geaModuleGraph],
+  plugins: [${nativeThree ? 'geaNativeThree, ' : ''}geaLottieVitePlugin({ target: 'native', assetDir: ${q(lottieDir)}, cacheDir: ${q(lottieDir + '-cache')} }), geaNativeStylePlugin({ runtimeEntry: ${q(compilerRuntimeEntry)} }), geaPlugin({ ir: { enabled: true, outFile: ${q(geaIrPath)} } }), ...geaModuleGraph],
   resolve: {
     alias: [
 ${appModuleAliases}      ...geaThreeAliases,
@@ -722,7 +762,7 @@ ${compilerRuntimeAlias}
       { find: new RegExp('^@geastack/elements/components$'), replacement: ${q(elementsPath)} },
       { find: new RegExp('^@geastack/elements/components/(.+)$'), replacement: ${q(elementSubpath)} },
       { find: new RegExp('^gea-embedded$'), replacement: ${q(runtimePath)} },
-${appleAliases}${appleNative ? '      ...geaAppleNativeAliases,\n' : ''}    ],
+${appleAliases}${nativeThree ? '      ...geaAppleNativeAliases,\n' : ''}    ],
   },
   build: {
     lib: {
@@ -895,6 +935,80 @@ function usesAppleNative(appDir) {
     }
   }
   return false
+}
+
+const NATIVE_WEBGL_PACKAGE = '@geastack/native-webgl-angle'
+
+// The app's own runtime, which the build aliases and which never draws natively.
+const GEA_RUNTIME_IMPORT = /^(?:@geastack\/(?:core|engine|elements|apple)|@geajs\/[^/]+|gea-embedded|embedded:io)(?:\/|$)/
+
+// An import of a file's text or URL, which runs nothing in it. Vite looks for a
+// worker first: `?worker&url` is the URL of a worker that it builds.
+const isTextOrUrlImport = (id) => /[?&](?:raw|url)(?:&|$)/.test(id) && !/[?&](?:shared)?worker(?:&|$)/.test(id)
+
+// The module of @geastack/native-webgl-angle through which the program draws: the
+// first one that it imports, or null. Vite itself reads the staged program, with
+// the app's aliases, so what counts as an import and where it leads is what the
+// build that follows makes of it. `workers` has the entries of the workers that a
+// staged source starts: staging leaves Vite no import of them to follow, so they
+// are read when that source is.
+async function findNativeWebGLModule({ root, entries, workers, aliases }) {
+  let nativeModule = null
+  const workersOf = new Map([...workers].map(([file, started]) => [fs.realpathSync(file), started]))
+  const packageNames = new Map()
+  const packageName = (dir) => {
+    if (!packageNames.has(dir)) {
+      let name
+      try {
+        name = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).name
+      } catch {
+        // No package starts here.
+      }
+      packageNames.set(dir, name ?? (dir === path.dirname(dir) ? null : packageName(path.dirname(dir))))
+    }
+    return packageNames.get(dir)
+  }
+  const scan = {
+    name: 'gea-native-webgl-scan',
+    enforce: 'pre',
+    async resolveId(source, importer, options) {
+      if (!importer || source.startsWith('\0')) return null
+      if (GEA_RUNTIME_IMPORT.test(source)) return { id: source, external: true }
+      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true })
+      // What does not resolve is for the build to report. Styles and assets import no
+      // modules.
+      const file = resolved?.id.split('?', 1)[0]
+      if (!file || !path.isAbsolute(file)) return resolved ?? { id: source, external: true }
+      if (isTextOrUrlImport(resolved.id)) return { id: source, external: true }
+      if (packageName(path.dirname(file)) === NATIVE_WEBGL_PACKAGE) {
+        nativeModule ??= file
+        return { id: source, external: true }
+      }
+      return /\.(?:[cm]?[jt]s|jsx|tsx)$/i.test(file) ? resolved : { id: source, external: true }
+    },
+    transform(_code, id) {
+      for (const worker of workersOf.get(path.normalize(id.split('?', 1)[0])) ?? []) this.emitFile({ type: 'chunk', id: worker })
+    },
+  }
+  const nodeEnv = process.env.NODE_ENV
+  try {
+    await viteBuild({
+      root, configFile: false, envFile: false, publicDir: false, logLevel: 'silent',
+      // Whatever an app's tsconfig.json says: "preserve" would leave JSX to the bundler.
+      // The gea plugin also takes JSX in a .js file, which `moduleTypes` states below.
+      oxc: { jsx: { runtime: 'automatic' } },
+      plugins: [scan],
+      worker: { format: 'es', plugins: () => [scan] },
+      resolve: { alias: aliases.map(({ specifier, replacement }) => ({ find: new RegExp(`^${escapeRegExp(specifier)}$`), replacement })) },
+      build: { write: false, minify: false, modulePreload: false, rollupOptions: { input: entries, moduleTypes: { '.js': 'jsx' }, treeshake: false, output: { format: 'es' } } },
+    })
+  } catch (error) {
+    // The build that follows stops at a mistake in the program, and reports it.
+    process.stderr.write(`could not look for ${NATIVE_WEBGL_PACKAGE} (--native-webgl states that the app uses it): ${error.message}\n`)
+  }
+  // Vite sets it, and the build's own commands inherit it.
+  if (nodeEnv === undefined) delete process.env.NODE_ENV
+  return nativeModule
 }
 
 function escapeRegExp(value) {
@@ -1459,7 +1573,7 @@ function writeAppleNativeViteConfig({ configPath, baseConfigPath, appDir, module
   fs.writeFileSync(
     configPath,
     `import baseConfig from ${q(baseConfigPath)}
-import { geaAppleNativeModuleAliases, geaModuleGraphPlugins } from ${q(moduleGraphPluginPath)}
+import { geaAppleNativeModuleAliases, geaModuleGraphPlugins, geaNativeThreePlugin } from ${q(moduleGraphPluginPath)}
 import { geaLottieVitePlugin } from ${q(path.join(coreRoot, 'scripts/gea-vite-lottie-plugin.mjs'))}
 
 const appleAliases = [
@@ -1471,10 +1585,13 @@ const appleAliases = [
 const geaModuleGraph = geaModuleGraphPlugins({ outDir: ${q(moduleGraphOutDir || '')}, entryReachableOnly: true })
 const geaAppleNativeAliases = geaAppleNativeModuleAliases({
   threeSrcDir: ${q(threeSrcDir)},
+  troikaThreeTextModule: ${q(troikaThreeTextModule)},
+})
+const geaNativeThree = geaNativeThreePlugin({
+  threeSrcDir: ${q(threeSrcDir)},
   threeUtilsModule: ${q(threeUtilsModule)},
   threeWebGLAnimationModule: ${q(threeWebGLAnimationModule)},
   threeWebXRManagerModule: ${q(threeWebXRManagerModule)},
-  troikaThreeTextModule: ${q(troikaThreeTextModule)},
 })
 
 function normalizeAlias(alias) {
@@ -1493,7 +1610,7 @@ export default async function geaAppleNativeViteConfig(env) {
       alias: [...geaAppleNativeAliases, ...appleAliases, ...normalizeAlias(baseResolve.alias)],
     },
     // Lottie first: it reads the JSX before the app's own plugins compile it.
-    plugins: [geaLottieVitePlugin({ target: 'native', assetDir: ${q(lottieDir)}, cacheDir: ${q(lottieDir + '-cache')} }), ...(resolved.plugins ?? []), ...geaModuleGraph],
+    plugins: [geaNativeThree, geaLottieVitePlugin({ target: 'native', assetDir: ${q(lottieDir)}, cacheDir: ${q(lottieDir + '-cache')} }), ...(resolved.plugins ?? []), ...geaModuleGraph],
   }
 }
 `
@@ -4624,7 +4741,8 @@ if (geaEmbeddedCompat) {
   // Mirror the escaped trees at their original depth below the common
   // ancestor so the staged sources keep resolving each other, and aim the
   // vite entry at the app's staged location.
-  const escapedDirs = escapedCompatImportDirs(appDir, entry)
+  const reachableFiles = [...new Set([...collectReachableSourceFiles(appDir, entry), ...nativeModuleSources.keys()])]
+  const escapedDirs = escapedCompatImportDirs(appDir, reachableFiles)
   // The build system watches the app dir for edits that should rerun this
   // step; sources imported from outside it (a benchmark's shared scenes, an
   // examples/shared component) are listed here so its depfile covers them too.
@@ -4655,7 +4773,18 @@ if (geaEmbeddedCompat) {
   }
   stagedEntryFile = path.join(compatSrcDir, compatEntry)
   fontSourceDir = compatSrcDir
-  writeCompatViteConfig({ configPath: viteConfig, compatSrcDir, appDir, stagedAppDir: path.join(compatSrcDir, path.relative(stagingRoot, appDir)), entry: compatEntry, viteOutDir, geaIrPath, appleNative, moduleGraphOutDir, envDefines, lottieDir })
+  // An app that chose the three.js port keeps it, whatever else it imports and
+  // also with --native-webgl.
+  const portsThree = optsIntoGeaThree(appDir)
+  const nativeWebGLModule = portsThree ? null : await findNativeWebGLModule({
+    root: compatSrcDir,
+    // The wrapper holds the appended files, unless they go onto the bundle.
+    entries: [stagedEntryFile, ...(moduleGraphCompile ? [] : appendJsFiles)],
+    workers: nativeModulesByStagedSource,
+    aliases: resolveAppModuleAliases(appDir, stagedAppDir),
+  })
+  const nativeWebGL = !portsThree && (hasFlag('--native-webgl') || nativeWebGLModule !== null)
+  writeCompatViteConfig({ configPath: viteConfig, compatSrcDir, appDir, stagedAppDir: path.join(compatSrcDir, path.relative(stagingRoot, appDir)), entry: compatEntry, viteOutDir, geaIrPath, appleNative, nativeWebGL, nativeWebGLModule, moduleGraphOutDir, envDefines, lottieDir })
 } else if (reactApp) {
   const baseConfigPath = fs.existsSync(viteConfig) ? viteConfig : null
   viteConfig = path.join(outDir, 'gea-react.vite.config.mjs')
@@ -4712,6 +4841,7 @@ run('node', [
   path.join(coreRoot, 'scripts/generate-gea-embedded-fonts.mjs'),
   '--app-dir',
   fontSourceDir,
+  ...(stagedAppDir ? ['--staged-app-dir', stagedAppDir] : []),
   '--css-dir',
   viteOutDir,
   '--out-cpp',
@@ -4726,6 +4856,11 @@ run('node', [
   ...(fontSymbolPrefix ? ['--symbol-prefix', fontSymbolPrefix] : []),
   ...(runtimeTtfFonts ? ['--runtime-ttf-fonts'] : []),
   ...(defaultFontFace ? ['--default-font-face', defaultFontFace] : []),
+  // The stylesheets the program imports from outside its own folder (a
+  // package's @font-face) are named by the module graph alone.
+  ...(moduleGraphOutDir && fs.existsSync(path.join(moduleGraphOutDir, 'gea-module-graph.json'))
+    ? ['--module-graph', path.join(moduleGraphOutDir, 'gea-module-graph.json')]
+    : []),
 ])
 // Embed app assets (images referenced as `<img src="...">`) as `.rodata` linked
 // into the app binary, registered by path. Like the font TU above, this always

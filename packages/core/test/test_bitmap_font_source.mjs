@@ -212,8 +212,8 @@ const atlases = new Map([
   ["MontserratBold", "factory-montserrat-semibold.json"],
 ]);
 
-test("actual application font tuples resolve exact source sizes with generated fixed-point metadata", () => {
-  const faces = current.collectSourceFontFaces();
+test("actual application font tuples resolve exact source sizes with generated fixed-point metadata", async () => {
+  const faces = await current.collectSourceFontFaces();
   const tuples = current.collectUsedFontTuples(faces);
   const fonts = tuples.map((tuple, id) =>
     buildBitmapFont(
