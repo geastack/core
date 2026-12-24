@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "node.h"
 #include "child_node_list.h"
+#include "text_content_observer.h"
 #include "document.h"
 #include "tree_state.h"
 #include "internal.h"
@@ -630,6 +631,13 @@ const std::string *NodeHandle::characterData() const
 	return &Tree::instance().node(id()).text.str();
 }
 
+static TextContentObserver textContentObserver = nullptr;
+
+TextContentObserver setTextContentObserver(TextContentObserver observer)
+{
+	return std::exchange(textContentObserver, observer);
+}
+
 void NodeHandle::setDomTextContent(const char *text) const
 {
 	const int type = static_cast<int>(nodeType);
@@ -648,6 +656,7 @@ void NodeHandle::setDomTextContent(const char *text) const
 	setText("");
 	while (auto child = firstChildHandle()) removeChild(child);
 	if (replacement) appendChild(replacement);
+	if (type == 1 && textContentObserver) textContentObserver(*this);
 }
 
 void NodeHandle::setCharacterData(const char *text) const
