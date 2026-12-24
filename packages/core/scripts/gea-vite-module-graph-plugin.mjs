@@ -74,6 +74,83 @@ export function geaAppleNativeModuleAliases(options = {}) {
 // every `three/src/*.js` and `three/addons/*.js` path (to its `.ts` source), and `troika-three-text`
 // (to the native atlas text, whose own `three/src` imports land on the port
 // through the same aliases).
+const GEA_THREE_PACKAGE = '@geastack/gea-threejs'
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+// An `exports` target: a path string, or the first usable condition of a
+// conditional entry (import, then default). null marks a blocked subpath.
+function exportTarget(value) {
+  if (typeof value === 'string') return value
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  for (const condition of ['import', 'default']) {
+    const target = exportTarget(value[condition])
+    if (target !== null) return target
+  }
+  return null
+}
+
+// Aliases for the port's package specifiers, from the `exports` map of the
+// package.json found at or above geaThreeSrcDir. Exact subpaths come first,
+// then patterns with the longest prefix first, as Node picks the most
+// specific match. `name` is the specifier the subpaths hang off: the package's
+// own name, or `three` for an app that imports the port as three.
+function geaThreePackageAliases(geaThreeSrcDir, name = GEA_THREE_PACKAGE) {
+  let dir = geaThreeSrcDir
+  let manifest = null
+  for (;;) {
+    const file = path.join(dir, 'package.json')
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (parsed.name === GEA_THREE_PACKAGE) {
+        manifest = { root: dir, exports: parsed.exports }
+        break
+      }
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) return []
+    dir = parent
+  }
+  // `exports` may be a bare target or a conditional entry for `.` alone.
+  const declared = manifest.exports
+  if (declared === null || declared === undefined) return []
+  const sugar = typeof declared === 'string' || (typeof declared === 'object' && !Object.keys(declared).some((key) => key.startsWith('.')))
+  const map = sugar ? { '.': declared } : declared
+  const exact = []
+  const patterns = []
+  for (const [key, value] of Object.entries(map)) {
+    const target = exportTarget(value)
+    if (target === null || !key.startsWith('.')) continue
+    const specifier = name + key.slice(1)
+    const star = key.indexOf('*')
+    if (star < 0) {
+      exact.push({ sample: specifier, alias: { find: new RegExp('^' + escapeRegExp(specifier) + '$'), replacement: path.join(manifest.root, target) } })
+      continue
+    }
+    const prefix = name + key.slice(1, star)
+    const suffix = key.slice(star + 1)
+    patterns.push({
+      prefix,
+      // A specifier the pattern matches, to test it against earlier rules.
+      sample: prefix + 'x' + (suffix || '.js'),
+      alias: {
+        find: new RegExp('^' + escapeRegExp(prefix) + '(.+)' + escapeRegExp(suffix) + '$'),
+        replacement: path.join(manifest.root, target.replace('*', '$1')),
+      },
+    })
+  }
+  patterns.sort((a, b) => b.prefix.length - a.prefix.length)
+  return [...exact, ...patterns]
+}
+
+// The rules of `entries` whose subpaths no rule in `earlier` already serves,
+// so every specifier keeps exactly one rule.
+function uncoveredAliases(entries, earlier) {
+  return entries.filter((entry) => !earlier.some((rule) => rule.find.test(entry.sample))).map((entry) => entry.alias)
+}
+
 export function geaThreeModuleAliases(options = {}) {
   const aliases = []
   if (!options.geaThreeSrcDir) return aliases
@@ -90,6 +167,13 @@ export function geaThreeModuleAliases(options = {}) {
     find: /^three\/(?:addons|examples\/jsm)\/(.+)\.js$/,
     replacement: path.join(options.geaThreeSrcDir, 'addons/$1.ts'),
   })
+  // The port's own specifiers (`@geastack/gea-threejs` and its subpaths), as its
+  // package.json `exports` map them: the build compiles a copied source tree
+  // with no node_modules beside it, so package resolution cannot find them.
+  aliases.push(...geaThreePackageAliases(options.geaThreeSrcDir).map((entry) => entry.alias))
+  // `three/<subpath>` for the port's other subpaths (three/addons-gpu/*); the
+  // upstream spellings above keep theirs.
+  aliases.push(...uncoveredAliases(geaThreePackageAliases(options.geaThreeSrcDir, 'three'), aliases))
   if (options.troikaThreeTextModule) {
     if (!path.isAbsolute(options.troikaThreeTextModule)) {
       throw new TypeError('troikaThreeTextModule must be an absolute module resolved from the application package boundary')
