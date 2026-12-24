@@ -274,8 +274,7 @@ async function testNativeEmbedding() {
     .split(',')
     .map(Number)
   assert.ok(Buffer.from(bytes).equals(golden('heart')), 'the embedded symbol holds the program bytes')
-  assert.ok(cpp.includes(`std::strcmp(path, ${JSON.stringify(url)})`), 'the lookup resolves the exported URL')
-  assert.ok(cpp.includes(`*data = ${symbol};`), 'the lookup returns the program symbol')
+  assert.ok(cpp.includes(`{${JSON.stringify(url)}, ${symbol}, &${symbol}_len}`), 'the lookup resolves the exported URL to the program symbol')
 }
 
 async function testCompileError() {

@@ -204,12 +204,20 @@ test("bitmap source fails closed for unavailable sizes, malformed coverage and d
   );
 });
 
+// The app draws its text from the TTFs; its bitmap atlases stay as fixtures.
+const atlases = new Map([
+  ["Montserrat", "factory-montserrat.json"],
+  ["Maple", "factory-maple.json"],
+  ["Commissioner", "factory-commissioner.json"],
+  ["MontserratBold", "factory-montserrat-semibold.json"],
+]);
+
 test("actual application font tuples resolve exact source sizes with generated fixed-point metadata", () => {
   const faces = current.collectSourceFontFaces();
   const tuples = current.collectUsedFontTuples(faces);
   const fonts = tuples.map((tuple, id) =>
     buildBitmapFont(
-      loadBitmapFontSource(faces.embeddedSources.get(tuple.family)),
+      loadBitmapFontSource(path.join(app, "assets", atlases.get(tuple.family))),
       { ...tuple, id, familyId: 0 },
       current.packGlyphAtlas,
     ),

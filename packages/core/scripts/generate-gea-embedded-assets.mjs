@@ -487,23 +487,30 @@ if (assets.length === 0) {
     parts.push(...fileAssetLoader(bundle, 'prepareImageAssets'))
     parts.push('extern "C" bool gea_embedded_assets_prepare() { return prepareImageAssets(); }')
   }
-  parts.push('extern "C" __attribute__((weak)) bool gea_embedded_asset_lookup(const char *path, const unsigned char **data, unsigned long *length) {')
-  parts.push('  if (!path || !data || !length) return false;')
-  parts.push(...excludedLookupLines())
-  if (bundle) parts.push('  if (!prepareImageAssets()) return false;')
+  // A table, not one branch per name: compiled compares cost about eight times
+  // the bytes, 33 KB for 191 assets on an ESP32-S3. Lengths are addresses since
+  // another app's weak definition may be the one that is linked.
+  parts.push('namespace {')
+  parts.push('struct GeaAssetName { const char *name; const unsigned char *data; const unsigned long *length; };')
+  parts.push('const GeaAssetName kGeaAssetNames[] = {')
   for (const { file, rel } of assets) {
     const sym = assetSymbol(rel)
     const aliases = [rel, describeStaticAsset(file).url]
     if (rel.startsWith('public/')) aliases.push(rel.slice('public/'.length))
-    const condition = aliases
-      .map((alias) => `(std::strcmp(path, ${JSON.stringify(alias)}) == 0 || (path[0] == '/' && std::strcmp(path + 1, ${JSON.stringify(alias)}) == 0))`)
-      .join(' || ')
-    parts.push(`  if (${condition}) {`)
-    parts.push(`    *data = ${sym};`)
-    parts.push(`    *length = ${sym}_len;`)
-    parts.push('    return true;')
-    parts.push('  }')
+    for (const alias of aliases) parts.push(`  {${JSON.stringify(alias)}, ${sym}, &${sym}_len},`)
   }
+  parts.push('};')
+  parts.push('}  // namespace')
+  parts.push('extern "C" __attribute__((weak)) bool gea_embedded_asset_lookup(const char *path, const unsigned char **data, unsigned long *length) {')
+  parts.push('  if (!path || !data || !length) return false;')
+  parts.push(...excludedLookupLines())
+  if (bundle) parts.push('  if (!prepareImageAssets()) return false;')
+  parts.push('  for (const GeaAssetName &asset : kGeaAssetNames) {')
+  parts.push("    if (std::strcmp(path, asset.name) != 0 && (path[0] != '/' || std::strcmp(path + 1, asset.name) != 0)) continue;")
+  parts.push('    *data = asset.data;')
+  parts.push('    *length = *asset.length;')
+  parts.push('    return true;')
+  parts.push('  }')
   parts.push('  return false;')
   parts.push('}')
   parts.push('')
