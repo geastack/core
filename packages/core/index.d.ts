@@ -65,7 +65,11 @@ declare global {
   }
 }
 
-export interface GeaJsxElement {}
+declare const geaJsxElementBrand: unique symbol
+
+export interface GeaJsxElement {
+  readonly [geaJsxElementBrand]: true
+}
 
 export interface GeaJsxElementChildrenAttribute {
   children: {}

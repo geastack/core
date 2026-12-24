@@ -180,8 +180,9 @@ extern "C" __attribute__((weak)) int gea_current_render_core() { return 0; }
 // rebuilding for a different gradient (Sonora's album glow, drawn half-wide and
 // streaked on the first frame of every background fade).
 constexpr int kRenderScratchBanks = 2;
-// Keep the per-pixel scratch placement change local to the S31 measured on Mosaico.
-#if defined(CONFIG_IDF_TARGET_ESP32S31)
+// Apps that do not paint UI gradients can reserve internal RAM for larger
+// staging strips. Keep the S31 default and the fast buffers on other apps.
+#if defined(CONFIG_IDF_TARGET_ESP32S31) || (defined(GEA_EMBEDDED_GRADIENT_ROWS_EXTERNAL) && GEA_EMBEDDED_GRADIENT_ROWS_EXTERNAL)
 #define GEA_GRADIENT_ROW_BSS GEA_EXT_BSS
 #else
 #define GEA_GRADIENT_ROW_BSS
@@ -14373,7 +14374,10 @@ int gLastScrollUiFrame = -1000;
 			}
 			const bool protectForegroundDuringFill = fastInterior;
 			constexpr int kMaxProtectedBoxes = 128;
-			RecolorProtectedBox protectedBoxes[kMaxProtectedBoxes];
+			// Raw storage: the collector writes every box it counts.
+			struct ProtectedBoxStorage { alignas(RecolorProtectedBox) unsigned char bytes[sizeof(RecolorProtectedBox) * kMaxProtectedBoxes]; };
+			GEA_EXT_SCRATCH ProtectedBoxStorage protectedBoxStorage;
+			auto *protectedBoxes = reinterpret_cast<RecolorProtectedBox *>(protectedBoxStorage.bytes);
 			int protectedBoxCount = 0;
 			if (protectForegroundDuringFill)
 			{
@@ -15069,8 +15073,9 @@ int gLastScrollUiFrame = -1000;
 		// recorders fill, so constructing 96 commands per re-record (a few KB of
 		// zeroing, every changed node, every frame) bought nothing.
 		constexpr int kTmpCommands = 96;
-		alignas(DisplayCommand) unsigned char tmpStorage[sizeof(DisplayCommand) * kTmpCommands];
-		DisplayCommand *tmp = reinterpret_cast<DisplayCommand *>(tmpStorage);
+		struct TmpStorage { alignas(DisplayCommand) unsigned char bytes[sizeof(DisplayCommand) * kTmpCommands]; };
+		GEA_EXT_SCRATCH TmpStorage tmpStorage;
+		DisplayCommand *tmp = reinterpret_cast<DisplayCommand *>(tmpStorage.bytes);
 		int tmp_len = 0;
 		DisplayCommand *prev_override = state.appendOverride;
 		int *prev_override_len = state.appendOverrideCount;

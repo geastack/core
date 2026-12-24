@@ -74,6 +74,12 @@ int resolvedPositionOffset(const Node &child, int basis)
 	return offset;
 }
 
+bool hasMargin(const Node &node)
+{
+	const auto &margin = node.computedStyle().margin;
+	return margin[0] || margin[1] || margin[2] || margin[3];
+}
+
 template <int side>
 bool hasPositionOffset(const Node &node)
 {
@@ -115,8 +121,7 @@ bool retainableAbsoluteLayoutNode(const Node &node)
 	    node.computedStyle().padding[1] ||
 	    node.computedStyle().padding[2] ||
 	    node.computedStyle().padding[3]) return false;
-	if (node.computedStyle().margin[0] || node.computedStyle().margin[1] || node.computedStyle().margin[2] || node.computedStyle().margin[3]) return false;
-	return true;
+	return !hasMargin(node);
 }
 
 bool retainableAbsoluteNode(const Node &node)
@@ -210,6 +215,8 @@ int AbsoluteLeafRefresh::mode()
 			if (hasTransformState(*n)) return reject(i, 3);
 			if (rstyle(n->computedStyle()).transform_origin_x != n->render.previous_transform_origin_x ||
 			    rstyle(n->computedStyle()).transform_origin_y != n->render.previous_transform_origin_y) return reject(i, 4);
+			// refreshPositions() places a box from its offsets alone.
+			if (n->computedStyle().position == 1 && hasMargin(*n)) return reject(i, 6);
 			if (n->computedStyle().position != 1 &&
 			    (n->layout.x != n->layout.previous_x ||
 			     n->layout.y != n->layout.previous_y ||

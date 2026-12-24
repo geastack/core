@@ -910,7 +910,7 @@ document::Element snapshotSvg(int id)
 	if (style.display == kDisplayNone) el.a["display"] = "none";
 	if (style.visibility) el.a["visibility"] = "hidden";
 	if (style.pointer_events == 1) el.a["pointer-events"] = "none";
-	if (style.opacity != 255 && el.tag != "svg") el.a["opacity"] = std::to_string(style.opacity / 255.0f);
+	if (style.opacity != 255 && el.tag != "svg") el.a["opacity"] = document::numberText(style.opacity / 255.0f);
 	if (!el.a.count("color")) {
 		int r, g, b, a;
 		gea::framework::graphics::pixel::unpackNative8(style.text_color, &r, &g, &b, &a);
@@ -932,9 +932,9 @@ document::Element snapshotSvg(int id)
 	};
 	cssPaint("fill", rare.svg_fill);
 	cssPaint("stroke", rare.svg_stroke);
-	if (rare.svg_stroke_width >= 0) el.a["stroke-width"] = std::to_string(rare.svg_stroke_width / 100.0f);
-	if (rare.svg_fill_opacity >= 0) el.a["fill-opacity"] = std::to_string(rare.svg_fill_opacity / 1000.0f);
-	if (rare.svg_stroke_opacity >= 0) el.a["stroke-opacity"] = std::to_string(rare.svg_stroke_opacity / 1000.0f);
+	if (rare.svg_stroke_width >= 0) el.a["stroke-width"] = document::numberText(rare.svg_stroke_width / 100.0f);
+	if (rare.svg_fill_opacity >= 0) el.a["fill-opacity"] = document::numberText(rare.svg_fill_opacity / 1000.0f);
+	if (rare.svg_stroke_opacity >= 0) el.a["stroke-opacity"] = document::numberText(rare.svg_stroke_opacity / 1000.0f);
 	if (rare.svg_fill_rule >= 0) el.a["fill-rule"] = rare.svg_fill_rule ? "evenodd" : "nonzero";
 	if (rare.svg_stroke_linecap >= 0)
 		el.a["stroke-linecap"] = rare.svg_stroke_linecap == 1 ? "round" : rare.svg_stroke_linecap == 2 ? "square" : "butt";
@@ -953,7 +953,7 @@ void buildScene(int root, Scene &scene, int width, int height)
 		scene.items.clear();
 		auto svg = snapshotSvg(root);
 		if (!attr(root, "viewBox") && devicePixelRatio() != 1)
-			svg.a["viewBox"] = "0 0 " + std::to_string(width / devicePixelRatio()) + " " + std::to_string(height / devicePixelRatio());
+			svg.a["viewBox"] = "0 0 " + document::numberText(width / devicePixelRatio()) + " " + document::numberText(height / devicePixelRatio());
 		auto *display = visible ? gea::platform::display::Display::canvas() : nullptr;
 		const auto &layout = treeState().nodes[root].layout;
 		scene.dx = display ? layout.x : 0;

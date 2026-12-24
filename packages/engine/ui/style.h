@@ -717,6 +717,13 @@ public:
 	static StyleSheet &instance();
 
 	void clear();
+	// A host that shows documents (a browser, an app loader) registers the
+	// program's own rules first, then calls beginDocumentRules() before each
+	// document's. clearDocumentRules() removes exactly the rules, keyframes and
+	// compiled values registered since, and leaves the program's own in place.
+	// beginDocumentRules() drops the previous document's rules first.
+	void beginDocumentRules();
+	void clearDocumentRules();
 	void beginRuleRegistrationBatch();
 	void endRuleRegistrationBatch();
 	void registerRule(const std::string &className, const std::string &property, const std::string &value, const std::string &media = std::string());

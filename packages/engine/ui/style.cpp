@@ -17118,6 +17118,33 @@ void applyFirstLineBackground(int node, const ActiveRulePlan &plan)
 }
 
 #if GEA_CSS_PSEUDO_ELEMENTS
+// The index of the first rule of the document on show (StyleSheet::
+// beginDocumentRules), or the largest index while there is none.
+std::size_t g_documentRuleStart = static_cast<std::size_t>(-1);
+
+// Whether the rules of one pseudo-element bucket give the element a box. A
+// document's rules follow CSS: ::before and ::after exist only where a rule
+// sets `content`, so `*::before { box-sizing: border-box }` makes no box (and
+// no extra flex or grid item). The program's own rules keep making one.
+bool pseudoBucketGeneratesBox(const ActiveRulePlan &plan, int ruleBucket)
+{
+	const auto generates = [](int ri) {
+		if (ri < 0 || static_cast<std::size_t>(ri) >= rules().size()) return false;
+		if (static_cast<std::size_t>(ri) < g_documentRuleStart) return true;
+		return rules()[static_cast<std::size_t>(ri)].declaration == CssDeclarationId::Content;
+	};
+	if (plan.cachedEntry) {
+		const CachedRuleApplyBucketSpan cached = activeRulePlanCachedRuleSpan(plan, ruleBucket);
+		for (std::size_t i = 0; i < cached.count; ++i)
+			if (generates(cached.data[i].ruleIndex)) return true;
+		return false;
+	}
+	const DenseRuleBucketSpan bucket = activeRulePlanBucketSpan(plan, ruleBucket);
+	for (std::size_t i = 0; i < bucket.count; ++i)
+		if (generates(bucket.data[i])) return true;
+	return false;
+}
+
 void syncPseudoElementsForNode(int node, const ActiveRulePlan &plan)
 {
 	const struct {
@@ -17129,7 +17156,8 @@ void syncPseudoElementsForNode(int node, const ActiveRulePlan &plan)
 	    {CssRule::PseudoElement::After, kActiveAfterCustom, kActiveAfterRule},
 	};
 	for (const auto &entry : pseudoBuckets) {
-		const bool hasMatchingRule = plan.has(entry.customBucket) || plan.has(entry.ruleBucket);
+		const bool hasMatchingRule = (plan.has(entry.customBucket) || plan.has(entry.ruleBucket)) &&
+		    (g_documentRuleStart == static_cast<std::size_t>(-1) || pseudoBucketGeneratesBox(plan, entry.ruleBucket));
 		if (!hasMatchingRule) {
 			const int stalePseudoNode = findPseudoChild(node, entry.pseudo);
 			if (stalePseudoNode >= 0) Tree::instance().removeNode(stalePseudoNode);
@@ -19251,8 +19279,35 @@ void forgetNodeCssAnimations(int node)
 #endif
 }
 
+// Where the document's rules start in every table a rule can add to. The
+// tables only ever append, so everything a document registered sits past these
+// sizes and nothing registered before them refers to it.
+struct DocumentRuleMark {
+	bool active = false;
+	std::size_t rules = 0;
+	std::size_t ruleTexts = 0;
+	std::size_t values = 0;
+	std::size_t backgrounds = 0;
+	std::size_t backgroundClips = 0;
+	std::size_t backgroundPlacements = 0;
+	std::size_t gridTemplates = 0;
+	std::size_t lengthExpressions = 0;
+	std::size_t mediaPlans = 0;
+	std::size_t selectorPlans = 0;
+#if GEA_CSS_ANIMATIONS
+	std::size_t keyframes = 0;
+	std::size_t animationSpecs = 0;
+#endif
+};
+
+static DocumentRuleMark g_documentRuleMark;
+
 void StyleSheet::clear()
 {
+	g_documentRuleMark.active = false;
+#if GEA_CSS_PSEUDO_ELEMENTS
+	g_documentRuleStart = static_cast<std::size_t>(-1);
+#endif
 	rules().clear();
 	selectorConditionsTable().clear();
 #if GEA_CSS_ANIMATIONS
@@ -19307,6 +19362,99 @@ void StyleSheet::clear()
 	activeRulePlanCache().release();
 	activeRulePlanCacheLastHit() = static_cast<std::size_t>(-1);
 	release(cachedStyleApplyOps());
+	g_ruleIndex = RuleIndex{};
+	recomputeAllClassStyles();
+}
+
+void StyleSheet::beginDocumentRules()
+{
+	clearDocumentRules();
+	auto &mark = g_documentRuleMark;
+	mark.active = true;
+	mark.rules = rules().size();
+#if GEA_CSS_PSEUDO_ELEMENTS
+	g_documentRuleStart = mark.rules;
+#endif
+	mark.ruleTexts = cssRuleTexts().size();
+	mark.values = compiledCssValues().size();
+	mark.backgrounds = compiledCssBackgrounds().size();
+	mark.backgroundClips = backgroundClipLists().size();
+	mark.backgroundPlacements = backgroundPlacementLists().size();
+	mark.gridTemplates = compiledCssGridTemplates().size();
+	mark.lengthExpressions = compiledCssLengthExpressions().size();
+	mark.mediaPlans = compiledMediaConditionPlans().size();
+	mark.selectorPlans = selectorPlans().size();
+#if GEA_CSS_ANIMATIONS
+	mark.keyframes = keyframeRules().size();
+	mark.animationSpecs = compiledCssAnimationSpecs().size();
+#endif
+}
+
+void StyleSheet::clearDocumentRules()
+{
+	auto &mark = g_documentRuleMark;
+	if (!mark.active) return;
+	mark.active = false;
+#if GEA_CSS_PSEUDO_ELEMENTS
+	g_documentRuleStart = static_cast<std::size_t>(-1);
+#endif
+	const auto truncate = [](auto &table, std::size_t size) {
+		if (table.size() > size) table.erase(table.begin() + static_cast<std::ptrdiff_t>(size), table.end());
+	};
+	// A text-to-handle cache keeps the handles that still exist.
+	const auto forget = [](auto &cache, std::size_t size) {
+		for (auto it = cache.begin(); it != cache.end();) {
+			if (it->second >= size) it = cache.erase(it);
+			else ++it;
+		}
+	};
+	truncate(rules(), mark.rules);
+	truncate(cssRuleTexts(), mark.ruleTexts);
+	truncate(compiledCssValues(), mark.values);
+	truncate(compiledCssBackgrounds(), mark.backgrounds);
+	truncate(backgroundClipLists(), mark.backgroundClips);
+	truncate(backgroundPlacementLists(), mark.backgroundPlacements);
+	truncate(compiledCssGridTemplates(), mark.gridTemplates);
+	truncate(compiledCssLengthExpressions(), mark.lengthExpressions);
+	truncate(compiledMediaConditionPlans(), mark.mediaPlans);
+	forget(mediaConditionPlanCache(), mark.mediaPlans);
+	truncate(selectorPlans(), mark.selectorPlans);
+	forget(selectorPlanCache(), mark.selectorPlans);
+#if GEA_CSS_ANIMATIONS
+	truncate(keyframeRules(), mark.keyframes);
+	truncate(compiledCssAnimationSpecs(), mark.animationSpecs);
+	nodeCssAnimations().clear();
+	nodeCssTransitions().clear();
+	clearKeyframeRuleIndex();
+	gea::css::AnimationEngine::instance().clear();
+#endif
+	g_ruleRegistrationBatchDepth = 0;
+	g_ruleRegistrationRulesChanged = false;
+	g_ruleRegistrationKeyframesChanged = false;
+	// Everything derived from the tables is rebuilt from what is left, exactly
+	// as after clear(): these hold handles or rule positions that may be gone.
+	clearInlineCompiledStyleCache();
+	boxLengthExpressionCache().clear();
+	clearStaticLengthExpressionResolutionCache();
+	clearCompiledCssLengthCache();
+	clearCompiledCssColorCache();
+	invalidateRuleIndex();
+#if GEA_CSS_CUSTOM_PROPERTIES
+	g_nodeRefOverflow.clear();
+#endif
+	clearCustomPropertyLookupCache();
+#if GEA_CSS_CUSTOM_PROPERTIES
+	for (auto &refs : g_nodeRefs) refs.reset();
+#elif GEA_EMBEDDED_SHARED_STYLES
+	for (auto &node : treeState().nodes) node.class_style_tracked = false;
+#else
+	std::fill(std::begin(g_nodeStyleTracked), std::end(g_nodeStyleTracked), false);
+#endif
+	g_pendingRecomputeMark.clear();
+	g_forceFullSubtreeMark.clear();
+	activeRulePlanCache().release();
+	activeRulePlanCacheLastHit() = static_cast<std::size_t>(-1);
+	cachedStyleApplyOps() = std::remove_reference_t<decltype(cachedStyleApplyOps())>{};
 	g_ruleIndex = RuleIndex{};
 	recomputeAllClassStyles();
 }

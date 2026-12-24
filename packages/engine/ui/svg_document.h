@@ -3,6 +3,7 @@
 #include "graphics/font.h"
 #include "glyph_weight.h"
 #include "svg_geometry.h"
+#include <cstdio>
 #include <map>
 #include <string_view>
 #include <utility>
@@ -25,6 +26,13 @@ inline String lower(String s) {
 inline String get(const Attr &a, std::string_view k, String d = {}) {
 	auto i = a.find(k);
 	return i == a.end() ? d : i->second;
+}
+// The text of a number that `number` reads back exactly. C++26's std::to_string
+// formats through std::to_chars, which links 125 KB of conversion tables.
+inline String numberText(float value) {
+	char text[24];
+	std::snprintf(text, sizeof text, "%.9g", static_cast<double>(value));
+	return text;
 }
 inline float number(const String &s, float d = 0, float unit = 1) {
 	char *end = nullptr;
@@ -954,9 +962,9 @@ struct Renderer {
 					auto bg = div.value("background-color", div.value("background", "none"));
 					float dh = std::min(height, div.n("height", height, height));
 					div.a["x"] = e.value("x", "0");
-					div.a["y"] = std::to_string(y);
-					div.a["width"] = std::to_string(std::min(width, div.n("width", width, width)));
-					div.a["height"] = std::to_string(dh);
+					div.a["y"] = numberText(y);
+					div.a["width"] = numberText(std::min(width, div.n("width", width, width)));
+					div.a["height"] = numberText(dh);
 					div.a["fill"] = bg;
 					paint(out, div, geometry(div, m, vw, vh), m, false, clip);
 					if (!c.text.empty()) {

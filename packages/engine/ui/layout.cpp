@@ -187,6 +187,22 @@ struct FirstLineFragmentCandidate {
 	int trailingSpace = 0;
 };
 
+#if GEA_CSS_GRID
+// The track arrays of one grid's layout, 5 KB together. Laying out a grid lays
+// out its children, so on the stack every grid on the path from the root holds
+// a set at once: one grid took 5 KB of an ESP32 main task's 32 KB.
+struct GridScratch {
+	uint64_t occupied[kMaxGridLayoutTracks][2];
+	int rowCursor[kMaxGridLayoutTracks];
+	int autoColumns[kMaxGridLayoutTracks], autoRows[kMaxGridLayoutTracks];
+	int planned[kMaxGridLayoutTracks];
+	int columnSizes[kMaxGridLayoutTracks], rowSizes[kMaxGridLayoutTracks];
+	int columnX[kMaxGridLayoutTracks], rowY[kMaxGridLayoutTracks];
+	int16_t columnValues[kMaxGridLayoutTracks], rowValues[kMaxGridLayoutTracks];
+	int8_t columnTypes[kMaxGridLayoutTracks], rowTypes[kMaxGridLayoutTracks];
+};
+#endif
+
 class LayoutScratch {
 public:
 	static LayoutScratch &instance()
@@ -233,6 +249,20 @@ public:
 		return measuredWidths_ + (children - children_);
 	}
 
+#if GEA_CSS_GRID
+	// Zeroed track arrays for the frame entered last. A depth gets its own set
+	// the first time it lays out a grid, so an app pays only for the depths its
+	// grids sit at.
+	GridScratch *grid()
+	{
+		const int depth = depth_ - 1;
+		if (depth < 0 || depth >= kScratchDepth) return nullptr;
+		if (!grids_[depth]) grids_[depth] = static_cast<GridScratch *>(allocateOrReport(sizeof(GridScratch), "grid tracks"));
+		if (grids_[depth]) std::memset(grids_[depth], 0, sizeof(GridScratch));
+		return grids_[depth];
+	}
+#endif
+
 private:
 	static void *allocate(size_t size)
 	{
@@ -261,6 +291,9 @@ private:
 	int *children_ = nullptr;
 	FlexLine *lines_ = nullptr;
 	int16_t *measuredWidths_ = nullptr;
+#if GEA_CSS_GRID
+	GridScratch *grids_[kScratchDepth] = {};
+#endif
 };
 
 class ScratchFrame {
@@ -2028,6 +2061,34 @@ private:
 		const int explicitMin = isRow_ ? childNode.computedStyle().min_width : childNode.computedStyle().min_height;
 		if (explicitMin != kUnset) return 0;
 		if (isScrollableOverflow(isRow_ ? overflowX(childNode.computedStyle()) : overflowY(childNode.computedStyle()))) return 0;
+		// A zero-basis `flex: 1` grid measured its `fr` columns against the parent's
+		// full available width during `measureChildren`; using those stretched cells
+		// as its automatic minimum floors the grid at the entire row width.
+		if (isRow_ && isDisplayGrid(childNode.computedStyle()) && zeroBasisGrowItem(childNode)) return 0;
+		// Likewise, a zero-basis `flex: 1` row flex container containing a `flex: 1`
+		// child stretched that child across the parent's full width during initial
+		// measurement; sum the children's own minimums + gaps instead of reading
+		// stretched `grand.layout.x + grand.layout.width`.
+		if (isRow_ && childNode.computedStyle().display == kDisplayFlex && usesRowLayout(childNode.computedStyle()) &&
+		    zeroBasisGrowItem(childNode)) {
+			const Node *nodes = Tree::instance().nodes();
+			const int gap = resolvedGap(childNode, false, childNode.layout.width, childNode.layout.height);
+			int sum = 0;
+			int items = 0;
+			for (int c = childNode.first_child; c >= 0; c = nodes[c].next_sibling) {
+				const Node &grand = nodes[c];
+				if (isLayoutExcluded(grand) || isOutOfFlowPosition(grand.computedStyle().position) ||
+				    suppressAnonymousWhitespace(nodes, grand.parent, c)) continue;
+				const int itemMin = zeroBasisGrowItem(grand) ? automaticMinimumMainSize(grand) : grand.layout.width;
+				sum += itemMin + grand.computedStyle().margin[1] + grand.computedStyle().margin[3];
+				if (items > 0) sum += gap;
+				++items;
+			}
+			int total = sum + boxInset(childNode.computedStyle(), 1) + boxInset(childNode.computedStyle(), 3);
+			const int max = childNode.computedStyle().max_width;
+			if (max != kUnset) total = std::min(total, contentSizeToBorderSize(childNode.computedStyle(), max, true));
+			return total;
+		}
 		const Node *nodes = Tree::instance().nodes();
 		int extent = 0;
 		for (int c = childNode.first_child; c >= 0; c = nodes[c].next_sibling) {
@@ -3482,6 +3543,15 @@ private:
 			if (allowAutosizeParent) autosizeEmptyNode();
 			return;
 		}
+		GridScratch *scratch = LayoutScratch::instance().grid();
+		if (!scratch) return;
+		auto &occupied = scratch->occupied;
+		auto &rowCursor = scratch->rowCursor, &planned = scratch->planned;
+		auto &autoColumns = scratch->autoColumns, &autoRows = scratch->autoRows;
+		auto &columnSizes = scratch->columnSizes, &rowSizes = scratch->rowSizes;
+		auto &columnX = scratch->columnX, &rowY = scratch->rowY;
+		auto &columnValues = scratch->columnValues, &rowValues = scratch->rowValues;
+		auto &columnTypes = scratch->columnTypes, &rowTypes = scratch->rowTypes;
 		const bool vertical = writingMode(node_) != 0;
 		int columnCount = std::max(childCount ? 1 : 0, int(rstyle(node_.computedStyle()).grid_column_count));
 		int rowCount = std::max(childCount ? 1 : 0, int(rstyle(node_.computedStyle()).grid_row_count));
@@ -3514,7 +3584,6 @@ private:
 		rowOrigin = std::min(rowOrigin, kMaxGridLayoutTracks - 1);
 		columnCount = std::min(kMaxGridLayoutTracks, columnCount + columnOrigin);
 		rowCount = std::min(kMaxGridLayoutTracks, rowCount + rowOrigin);
-		uint64_t occupied[kMaxGridLayoutTracks][2] = {};
 		auto fits = [&](int row, int column, int rows, int columns) {
 			if (row + rows > kMaxGridLayoutTracks || column + columns > kMaxGridLayoutTracks) return false;
 			for (int y = row; y < row + rows; ++y)
@@ -3538,7 +3607,6 @@ private:
 			if (p.column.start != kUnset) p.column.start = std::clamp(p.column.start + columnOrigin, 0, kMaxGridLayoutTracks - p.column.span);
 			if (p.row.start != kUnset && p.column.start != kUnset) occupy(p);
 		}
-		int rowCursor[kMaxGridLayoutTracks] = {};
 		for (auto &p : placements) {
 			if (p.row.start == kUnset || p.column.start != kUnset) continue;
 			int x = rowCursor[p.row.start];
@@ -3571,10 +3639,6 @@ private:
 		const int rowGap = resolvedGap(node_, true, padWidth, padHeight);
 		measureGridChildren(children, childCount, padWidth, padHeight);
 
-		int8_t columnTypes[kMaxGridLayoutTracks] = {0};
-		int8_t rowTypes[kMaxGridLayoutTracks] = {0};
-		int16_t columnValues[kMaxGridLayoutTracks] = {0};
-		int16_t rowValues[kMaxGridLayoutTracks] = {0};
 		for (int i = 0; i < columnCount; ++i) {
 			const int track = i - columnOrigin;
 			columnTypes[i] = track >= 0 && track < rstyle(node_.computedStyle()).grid_column_count ? rstyle(node_.computedStyle()).grid_column_type[track] : 0;
@@ -3586,8 +3650,6 @@ private:
 			rowValues[i] = track >= 0 && track < rstyle(node_.computedStyle()).grid_row_count ? rstyle(node_.computedStyle()).grid_row_value[track] : 0;
 		}
 
-		int autoColumns[kMaxGridLayoutTracks] = {0};
-		int autoRows[kMaxGridLayoutTracks] = {0};
 		// Resolve increasing span lengths. Contributions with the same span
 		// share one set of base sizes and commit their maximum planned growth
 		// together, so source order cannot bias overlapping spans.
@@ -3602,7 +3664,6 @@ private:
 			int maxSpan = 0;
 			for (const auto &p : placements) maxSpan = std::max(maxSpan, columns ? p.column.span : p.row.span);
 			for (int span = 1; span <= maxSpan; ++span) {
-				int planned[kMaxGridLayoutTracks] = {};
 				std::copy(sizes, sizes + count, planned);
 				for (int i = 0; i < childCount; ++i) {
 					const auto &p = columns ? placements[i].column : placements[i].row;
@@ -3639,8 +3700,6 @@ private:
 			}
 		}
 
-		int columnSizes[kMaxGridLayoutTracks] = {0};
-		int rowSizes[kMaxGridLayoutTracks] = {0};
 		computeTrackSizes(columnCount, columnTypes, columnValues, autoColumns, vertical ? padHeight : padWidth, columnGap, columnSizes);
 		computeTrackSizes(rowCount, rowTypes, rowValues, autoRows, vertical ? padWidth : padHeight, rowGap, rowSizes, indefiniteRows);
 		if (allowAutosizeParent && !hasExplicitWidth(node_) &&
@@ -3670,8 +3729,6 @@ private:
 		stretchAutoGridTracks(columnCount, columnTypes, columnSizes, vertical ? padHeight : padWidth, columnGap, node_.computedStyle().justify_content);
 		stretchAutoGridTracks(rowCount, rowTypes, rowSizes, vertical ? padWidth : padHeight, rowGap, node_.computedStyle().align_content);
 
-		int rowY[kMaxGridLayoutTracks] = {0};
-		int columnX[kMaxGridLayoutTracks] = {0};
 		const int columnTotal = gridTrackTotalSize(columnCount, columnSizes, columnGap);
 		const int rowTotal = gridTrackTotalSize(rowCount, rowSizes, rowGap);
 		int columnPosition = 0, rowPosition = 0;

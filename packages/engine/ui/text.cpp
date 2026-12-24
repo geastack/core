@@ -889,6 +889,8 @@ public:
 				return m;
 			}
 		}
+		// Text without a font size is drawn at this one, so it is measured at it too.
+		if (fontSize <= 0) fontSize = kBitmapFontHeight;
 #ifdef GEA_EMBEDDED_HAS_GENERATED_FONTS
 		if (fontId >= 0) {
 			const TextMeasure measured = measureRasterized(text, maxWidth, fontId, fontSize, lineHeight, fontWeight, fontStretch);
@@ -897,7 +899,7 @@ public:
 #else
 		(void)fontId;
 #endif
-		const float scale = fontSize > 0 ? static_cast<float>(fontSize) / kBitmapFontHeight : 1.0f;
+		const float scale = static_cast<float>(fontSize) / kBitmapFontHeight;
 		return measureBitmap(text, maxWidth, scale, lineHeight);
 	}
 

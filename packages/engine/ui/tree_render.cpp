@@ -10,11 +10,13 @@
 #include "document.h"
 #include "internal.h"
 #include "layout_snapshot.h"
+#include "memory.h"
 #include "refresh_perf.h"
 #include "root_scroll_refresh.h"
 #include "tree_state.h"
 #include "svg_element.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -318,8 +320,12 @@ namespace gea::embedded::ui
 		// at the default limit it fits the stack, but an app that raises the
 		// limit (a document viewer, a browser) would put tens of kilobytes on
 		// a task stack that is not that large, so past a few kilobytes the pass
-		// borrows one static table instead, and a nested pass allocates.
-		constexpr bool kScrollOffsetsOnStack = sizeof(PreservedScrollOffset) * kMaxNodes <= 8192;
+		// borrows one static table instead, and a nested pass allocates. Where
+		// that table can live in PSRAM it costs nothing, so the stack is for
+		// small tables only: 1024 nodes are 8 KB of a 32 KB task stack, held
+		// for the whole refresh.
+		constexpr bool kScrollOffsetsOnStack =
+			sizeof(PreservedScrollOffset) * kMaxNodes <= (GEA_HAS_EXT_BSS ? 1024 : 8192);
 
 		class ScrollOffsetScratch
 		{
@@ -332,13 +338,15 @@ namespace gea::embedded::ui
 					sharedBusy() = true;
 					offsets_ = shared();
 				} else {
-					offsets_ = new PreservedScrollOffset[kMaxNodes];
+					// Null when out of memory: this pass then keeps no offsets.
+					offsets_ = static_cast<PreservedScrollOffset *>(gea::framework::memory::Allocator::allocatePreferSpiram(
+						sizeof(PreservedScrollOffset) * kMaxNodes));
 					owned_ = true;
 				}
 			}
 			~ScrollOffsetScratch()
 			{
-				if (owned_) delete[] offsets_;
+				if (owned_) gea::framework::memory::Allocator::free(offsets_);
 				else if (!kScrollOffsetsOnStack) sharedBusy() = false;
 			}
 			ScrollOffsetScratch(const ScrollOffsetScratch &) = delete;
@@ -348,7 +356,7 @@ namespace gea::embedded::ui
 		private:
 			static PreservedScrollOffset *shared()
 			{
-				static PreservedScrollOffset table[kScrollOffsetsOnStack ? 1 : kMaxNodes];
+				GEA_EXT_BSS static PreservedScrollOffset table[kScrollOffsetsOnStack ? 1 : kMaxNodes];
 				return table;
 			}
 			static bool &sharedBusy()
@@ -372,6 +380,9 @@ namespace gea::embedded::ui
 				offsets[i].x = state.nodes[i].layout.scroll_x;
 				offsets[i].y = state.nodes[i].layout.scroll_y;
 			}
+			// The table is reused between passes. A node this layout creates starts
+			// unscrolled, not at the offset another node left there.
+			std::fill(offsets + n, offsets + count, PreservedScrollOffset{});
 		}
 
 		void restoreScrollOffsetsAfterLayout(const PreservedScrollOffset *offsets, int count)
