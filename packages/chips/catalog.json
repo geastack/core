@@ -230,7 +230,8 @@
       "adapters": {
         "esp32-idf": {
           "mcus": [
-            "esp32s3"
+            "esp32s3",
+            "esp32s31"
           ],
           "bindingSources": [
             "chip_bindings/audio/es8311.cpp"
@@ -267,6 +268,32 @@
           "path": "pins.powerAmplifier",
           "label": "Power-amplifier enable pin",
           "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "i2c.sda",
+          "label": "SDA of the codec's own control bus (leave unset when it sits on the board's bus)",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "i2c.scl",
+          "label": "SCL of the codec's own control bus",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "mclkUnused",
+          "label": "Clock the codec from BCLK and hold the master-clock pin low",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "path": "micGainDb",
+          "label": "Microphone gain in dB",
+          "type": "integer",
+          "min": 0,
+          "max": 42,
           "optional": true
         }
       ]
@@ -1051,6 +1078,44 @@
       },
       "configuration": []
     },
+    "jd9165": {
+      "label": "JD9165 TFT LCD controller (MIPI-DSI video mode)",
+      "category": "display",
+      "interfaces": [
+        "mipi-dsi"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32p4"
+          ],
+          "bindingSources": [
+            "chip_bindings/displays/rgb_panel.cpp"
+          ],
+          "requires": [
+            "esp_driver_ledc"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "width",
+          "label": "Display width",
+          "type": "integer",
+          "min": 1,
+          "max": 4096
+        },
+        {
+          "path": "height",
+          "label": "Display height",
+          "type": "integer",
+          "min": 1,
+          "max": 4096
+        }
+      ]
+    },
     "st7102": {
       "label": "ST7102 TFT LCD controller (MIPI-DSI video mode)",
       "category": "display",
@@ -1137,6 +1202,216 @@
           "label": "Mirror the touch Y axis",
           "type": "boolean",
           "default": false
+        }
+      ]
+    },
+    "gc9b72": {
+      "label": "GC9B72 LCD display controller",
+      "category": "display",
+      "interfaces": [
+        "qspi"
+      ],
+      "sources": [],
+      "headers": [
+        "displays/gc9b72/gc9b72.h"
+      ],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32s31"
+          ],
+          "bindingSources": [
+            "chip_bindings/displays/gc9b72.cpp"
+          ],
+          "requires": [
+            "esp_driver_ledc",
+            "esp_driver_spi"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "width",
+          "label": "Display width",
+          "type": "integer",
+          "min": 1,
+          "max": 4096
+        },
+        {
+          "path": "height",
+          "label": "Display height",
+          "type": "integer",
+          "min": 1,
+          "max": 4096
+        },
+        {
+          "path": "spiHost",
+          "label": "SPI host",
+          "type": "choice",
+          "values": [
+            "spi2",
+            "spi3"
+          ],
+          "default": "spi2"
+        },
+        {
+          "path": "rotation",
+          "label": "Rotation of the glass in its housing, in degrees",
+          "type": "choice",
+          "values": [
+            0,
+            180
+          ],
+          "default": 0
+        },
+        {
+          "path": "pins.cs",
+          "label": "Chip-select pin",
+          "type": "pin"
+        },
+        {
+          "path": "pins.pclk",
+          "label": "Pixel-clock pin",
+          "type": "pin"
+        },
+        {
+          "path": "pins.data0",
+          "label": "QSPI data 0 pin",
+          "type": "pin"
+        },
+        {
+          "path": "pins.data1",
+          "label": "QSPI data 1 pin",
+          "type": "pin"
+        },
+        {
+          "path": "pins.data2",
+          "label": "QSPI data 2 pin",
+          "type": "pin"
+        },
+        {
+          "path": "pins.data3",
+          "label": "QSPI data 3 pin",
+          "type": "pin"
+        },
+        {
+          "path": "pins.reset",
+          "label": "Display reset pin",
+          "type": "pin"
+        },
+        {
+          "path": "pins.te",
+          "label": "Tearing-effect pin",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "tePullUp",
+          "label": "Pull the tearing-effect pin up inside the MCU",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "path": "pins.backlight",
+          "label": "Backlight PWM pin",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "backlightPwmHz",
+          "label": "Backlight PWM frequency in hertz",
+          "type": "integer",
+          "min": 100,
+          "max": 100000,
+          "default": 25000
+        }
+      ]
+    },
+    "cst826": {
+      "label": "CST826 capacitive touch controller",
+      "category": "touch",
+      "interfaces": [
+        "i2c"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32s31"
+          ],
+          "bindingSources": [
+            "chip_bindings/touch/cst826.cpp"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "pins.reset",
+          "label": "Touch reset pin",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "pins.interrupt",
+          "label": "Touch interrupt pin",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "swapXy",
+          "label": "Swap the touch X and Y axes",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "path": "mirrorX",
+          "label": "Mirror the touch X axis",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "path": "mirrorY",
+          "label": "Mirror the touch Y axis",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    },
+    "adc_battery": {
+      "label": "Battery voltage on an ADC pin",
+      "category": "power",
+      "interfaces": [
+        "adc"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32s31"
+          ],
+          "bindingSources": [
+            "chip_bindings/power/adc_battery.cpp"
+          ],
+          "requires": [
+            "esp_adc"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "pins.sense",
+          "label": "ADC pin the divided battery voltage arrives on",
+          "type": "pin"
+        },
+        {
+          "path": "dividerMilli",
+          "label": "Battery voltage over pin voltage, times 1000",
+          "type": "integer",
+          "min": 1000,
+          "max": 20000,
+          "default": 2000
         }
       ]
     },
