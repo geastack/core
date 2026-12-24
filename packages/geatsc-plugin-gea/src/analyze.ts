@@ -213,13 +213,26 @@ function addBindingsForHostGlobals(text: string, bindings: Set<string>): void {
   }
 }
 
+// Hardware the firmware links only for a program that uses the value. A core
+// namespace handed on whole selects the two LoRa radios and nothing else here:
+// the Bluetooth speaker excludes Bluetooth LE from the build, so an app must
+// name it.
+const valueSelectedBindings = new Map<string, string>([
+  ['LoRa', 'lora'],
+  ['LoRaWAN', 'lorawan'],
+  ['EspNow', 'espnow'],
+  ['Ieee802154', 'ieee802154'],
+  ['UsbDrive', 'usb-drive'],
+  ['BluetoothSpeaker', 'bluetooth-speaker'],
+])
+
 function addRuntimeCapabilities(file: string, text: string, bindings: Set<string>, features: Set<string>): void {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
   // Resolve radio imports before walking value references. An unused import,
   // a type, or a label containing "LoRa" must not initialize the transceiver.
   const radios = new Map<string, string>()
   const namespaces = new Set<string>()
-  const radioBinding = (name: string) => name === 'LoRa' ? 'lora' : name === 'LoRaWAN' ? 'lorawan' : undefined
+  const radioBinding = (name: string) => valueSelectedBindings.get(name)
   for (const statement of source.statements) {
     if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue
     const spec = statement.moduleSpecifier
@@ -438,6 +451,14 @@ function discoverSourceFiles(entry: string): { files: string[]; unknown: boolean
       if (/^(?:gea-embedded|@geastack\/(?:core|engine)|@geajs\/core)(?:\/|$)/.test(specifier)) continue
       // The ECMA-419 I2C module is the same host binding as `I2C`.
       if (specifier === 'embedded:io/i2c') continue
+      // `?raw` imports a file's text as one string: data, like imported JSON,
+      // whatever the file's own type is. Its use as markup or CSS is still
+      // observed at the call site.
+      const raw = specifier.endsWith('?raw') && specifier.slice(0, -'?raw'.length)
+      if (raw) {
+        if (!(raw.startsWith('.') ? resolveRelativeModule(resolved, raw) : resolvePackageModule(resolved, raw))) unknown = true
+        continue
+      }
       const aliased = aliasedModule(aliases, specifier)
       const dependency = aliased ?? (specifier.startsWith('.') ? resolveRelativeModule(resolved, specifier) : resolvePackageModule(resolved, specifier))
       if (dependency) visit(dependency)

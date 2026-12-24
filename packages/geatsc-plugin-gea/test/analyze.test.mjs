@@ -712,6 +712,33 @@ test('device-service imports from core create no nodes', t => {
   assert.deepEqual(nativeNodes(entry), ['node-analysis-v1'])
 })
 
+test('variables and methods named input or select need no native text input', t => {
+  const entry = app(t, { 'index.tsx': `class Menu { select(index: number) { return index } }
+    const input = new Float32Array(4); const textarea = input[0]; new Menu().select(textarea)
+    export const view = <div><button>{textarea}</button></div>` })
+  assert.deepEqual(nativeNodes(entry), ['node-analysis-v1'])
+})
+
+test('image loaders keep the image payload and no input, video or svg', t => {
+  for (const loader of ['loadImage', 'loadImageFile', 'loadAssetImage']) {
+    const entry = app(t, { 'index.tsx': `import { Display, ${loader}, Simd } from '@geastack/core'; Display.ctx.drawImage(${loader}(source), 0, 0); Simd.fill(row, 0)` })
+    assert.deepEqual(nativeNodes(entry), ['node-analysis-v1', 'node-images'])
+    assert.deepEqual(videoNodes(entry), ['node-video-analysis-v1'])
+    assert.deepEqual(svgNodes(entry), ['node-svg-analysis-v1'])
+  }
+})
+
+test('a ?raw import is text, not an unknown module', t => {
+  const page = '<style>div { display: grid }</style><video></video><script>eval(code)</script>'
+  const source = `import page from './page.html?raw'; export const length = page.length`
+  const known = analyzeAllFeatures(app(t, { 'index.tsx': source, 'page.html': page })).features
+  assert.ok(!known.includes('css-grid') && !known.includes('node-videos') && !known.includes('css-ranges-unknown'))
+  const missing = analyzeAllFeatures(app(t, { 'index.tsx': source })).features
+  assert.ok(missing.includes('css-grid') && missing.includes('node-videos'))
+  const markup = analyzeAllFeatures(app(t, { 'index.tsx': `import page from './page.html?raw'; element.innerHTML = page`, 'page.html': page })).features
+  assert.ok(markup.includes('node-videos') && markup.includes('node-inputs'))
+})
+
 test('a known bracket-access factory keeps ordinary nodes compact', t => {
   assert.deepEqual(nativeNodes(app(t, { 'index.tsx': `document['createElement']('button')` })), ['node-analysis-v1'])
 })
@@ -1465,3 +1492,12 @@ for (const [label, code, expected] of [
     assert.deepEqual(analyzeAllFeatures(entry).bindings.filter(binding => binding.startsWith('lora')), expected)
   })
 }
+
+test('ESP-NOW, the 802.15.4 radio, USB drive and Bluetooth speaker are selected by name only', t => {
+  const selected = code => analyzeAllFeatures(app(t, { 'index.tsx': code })).bindings
+    .filter(binding => ['espnow', 'ieee802154', 'usb-drive', 'bluetooth-speaker'].includes(binding)).sort()
+  assert.deepEqual(selected("import { Ieee802154 as radio, UsbDrive, type BluetoothSpeaker } from '@geastack/core'; radio.close(); UsbDrive.stop()"), ['ieee802154', 'usb-drive'])
+  assert.deepEqual(selected("import * as host from '@geastack/core'; host.BluetoothSpeaker.stop()"), ['bluetooth-speaker'])
+  assert.deepEqual(selected("import { EspNow } from '@geastack/core'; EspNow.open(6)"), ['espnow'])
+  assert.deepEqual(selected("import * as host from '@geastack/core'; console.log(host)"), [])
+})

@@ -8,6 +8,7 @@
 // POSITION_UNAVAILABLE / TIMEOUT, which our host object never sets.
 import type {
   LoRaRawOptions, LoRaSecureOptions, LoRaPacket, LoRaWANPacket, LoRaWANOptions,
+  Ieee802154Options, Ieee802154SendStatus,
   UartOptions,
   MagnetometerReading,
   CanvasRenderingContext2D,
@@ -467,6 +468,48 @@ declare const __gea_EspNow: {
   addPeer(address: Uint8Array, key: Uint8Array): boolean
   send(address: Uint8Array, bytes: Uint8Array): number
   receive(source: Uint8Array, bytes: Uint8Array): number
+}
+declare const __gea_Ieee802154: {
+  available(): boolean
+  open(channel: number, panId: number, address: number, transmitPower: number, promiscuous: boolean): boolean
+  isOpen(): boolean
+  close(): void
+  setChannel(channel: number): boolean
+  extendedAddress(address: Uint8Array): boolean
+  send(frame: Uint8Array): number
+  sent(): number
+  receive(buffer: Uint8Array): number
+  rssi(): number
+  lqi(): number
+  dropped(): number
+  measure(milliseconds: number): boolean
+  energy(): number
+}
+declare const __gea_UsbDrive: {
+  available(): boolean
+  start(): boolean
+  stop(): void
+  isRunning(): boolean
+  connected(): boolean
+}
+declare const __gea_BluetoothSpeaker: {
+  available(): boolean
+  start(name: string): boolean
+  stop(): void
+  isRunning(): boolean
+  connected(): boolean
+  playing(): boolean
+  device(): string
+  title(): string
+  artist(): string
+  album(): string
+  play(): boolean
+  pause(): boolean
+  next(): boolean
+  previous(): boolean
+  volume(): number
+  setVolume(percent: number): void
+  seq(): number
 }
 declare const __gea_Led: {
   // A WS2812/NeoPixel strand on one pin — what "the onboard LED" is on most
@@ -1508,6 +1551,75 @@ export const EspNow = {
   receive(source: Uint8Array, bytes: Uint8Array): number {
     return typeof __gea_EspNow !== 'undefined' ? __gea_EspNow.receive(source, bytes) : -1
   },
+}
+
+// The order of gea::platform::ieee802154::Sent.
+const ieee802154SendStatuses: Ieee802154SendStatus[] = ['none', 'pending', 'sent', 'acknowledged', 'busy', 'unacknowledged', 'failed']
+
+export const Ieee802154 = {
+  available(): boolean { return typeof __gea_Ieee802154 !== 'undefined' && __gea_Ieee802154.available() },
+  open(options: Ieee802154Options): boolean {
+    if (typeof __gea_Ieee802154 === 'undefined') return false
+    const panId = options.panId ?? 0xffff
+    const address = options.address ?? 0xffff
+    const power = options.transmitPower ?? 10
+    const promiscuous = options.promiscuous ?? false
+    return __gea_Ieee802154.open(options.channel, panId, address, power, promiscuous)
+  },
+  isOpen(): boolean { return typeof __gea_Ieee802154 !== 'undefined' && __gea_Ieee802154.isOpen() },
+  close(): void { if (typeof __gea_Ieee802154 !== 'undefined') __gea_Ieee802154.close() },
+  setChannel(channel: number): boolean {
+    return typeof __gea_Ieee802154 !== 'undefined' && __gea_Ieee802154.setChannel(channel)
+  },
+  extendedAddress(): Uint8Array {
+    const address = new Uint8Array(8)
+    if (typeof __gea_Ieee802154 === 'undefined' || !__gea_Ieee802154.extendedAddress(address)) return new Uint8Array(0)
+    return address
+  },
+  send(frame: Uint8Array): number {
+    return typeof __gea_Ieee802154 !== 'undefined' ? __gea_Ieee802154.send(frame) : -1
+  },
+  sendStatus(): Ieee802154SendStatus {
+    return typeof __gea_Ieee802154 !== 'undefined' ? ieee802154SendStatuses[__gea_Ieee802154.sent()] : 'none'
+  },
+  receive(buffer: Uint8Array): number {
+    return typeof __gea_Ieee802154 !== 'undefined' ? __gea_Ieee802154.receive(buffer) : -1
+  },
+  rssi(): number { return typeof __gea_Ieee802154 !== 'undefined' ? __gea_Ieee802154.rssi() : 0 },
+  lqi(): number { return typeof __gea_Ieee802154 !== 'undefined' ? __gea_Ieee802154.lqi() : 0 },
+  dropped(): number { return typeof __gea_Ieee802154 !== 'undefined' ? __gea_Ieee802154.dropped() : 0 },
+  measureEnergy(milliseconds: number = 10): boolean {
+    return typeof __gea_Ieee802154 !== 'undefined' && __gea_Ieee802154.measure(milliseconds)
+  },
+  energy(): number { return typeof __gea_Ieee802154 !== 'undefined' ? __gea_Ieee802154.energy() : NaN },
+}
+
+export const UsbDrive = {
+  available(): boolean { return typeof __gea_UsbDrive !== 'undefined' && __gea_UsbDrive.available() },
+  start(): boolean { return typeof __gea_UsbDrive !== 'undefined' && __gea_UsbDrive.start() },
+  stop(): void { if (typeof __gea_UsbDrive !== 'undefined') __gea_UsbDrive.stop() },
+  isRunning(): boolean { return typeof __gea_UsbDrive !== 'undefined' && __gea_UsbDrive.isRunning() },
+  connected(): boolean { return typeof __gea_UsbDrive !== 'undefined' && __gea_UsbDrive.connected() },
+}
+
+export const BluetoothSpeaker = {
+  available(): boolean { return typeof __gea_BluetoothSpeaker !== 'undefined' && __gea_BluetoothSpeaker.available() },
+  start(name: string): boolean { return typeof __gea_BluetoothSpeaker !== 'undefined' && __gea_BluetoothSpeaker.start(name) },
+  stop(): void { if (typeof __gea_BluetoothSpeaker !== 'undefined') __gea_BluetoothSpeaker.stop() },
+  isRunning(): boolean { return typeof __gea_BluetoothSpeaker !== 'undefined' && __gea_BluetoothSpeaker.isRunning() },
+  connected(): boolean { return typeof __gea_BluetoothSpeaker !== 'undefined' && __gea_BluetoothSpeaker.connected() },
+  playing(): boolean { return typeof __gea_BluetoothSpeaker !== 'undefined' && __gea_BluetoothSpeaker.playing() },
+  device(): string { return typeof __gea_BluetoothSpeaker !== 'undefined' ? __gea_BluetoothSpeaker.device() : '' },
+  title(): string { return typeof __gea_BluetoothSpeaker !== 'undefined' ? __gea_BluetoothSpeaker.title() : '' },
+  artist(): string { return typeof __gea_BluetoothSpeaker !== 'undefined' ? __gea_BluetoothSpeaker.artist() : '' },
+  album(): string { return typeof __gea_BluetoothSpeaker !== 'undefined' ? __gea_BluetoothSpeaker.album() : '' },
+  play(): boolean { return typeof __gea_BluetoothSpeaker !== 'undefined' && __gea_BluetoothSpeaker.play() },
+  pause(): boolean { return typeof __gea_BluetoothSpeaker !== 'undefined' && __gea_BluetoothSpeaker.pause() },
+  next(): boolean { return typeof __gea_BluetoothSpeaker !== 'undefined' && __gea_BluetoothSpeaker.next() },
+  previous(): boolean { return typeof __gea_BluetoothSpeaker !== 'undefined' && __gea_BluetoothSpeaker.previous() },
+  volume(): number { return typeof __gea_BluetoothSpeaker !== 'undefined' ? __gea_BluetoothSpeaker.volume() : 0 },
+  setVolume(percent: number): void { if (typeof __gea_BluetoothSpeaker !== 'undefined') __gea_BluetoothSpeaker.setVolume(percent) },
+  seq(): number { return typeof __gea_BluetoothSpeaker !== 'undefined' ? __gea_BluetoothSpeaker.seq() : 0 },
 }
 export const Led = {
   set(pin: number, r: number, g: number, b: number): boolean {

@@ -2762,6 +2762,108 @@ export interface EspNowController {
 }
 export declare const EspNow: EspNowController
 
+export interface Ieee802154Options {
+  /** 11 to 26, in the 2.4 GHz band. */
+  channel: number
+  /** The network's PAN id. Defaults to 0xffff, the broadcast PAN. */
+  panId?: number
+  /** This radio's 16-bit address in that PAN. Defaults to 0xffff, none. */
+  address?: number
+  /** Transmit power in dBm. Defaults to 10. */
+  transmitPower?: number
+  /** Receive every frame on the channel, not only those for this PAN and address. */
+  promiscuous?: boolean
+}
+
+/**
+ * What became of the frame handed to send(). 'sent' went out without asking
+ * for an acknowledgement; 'busy' found the channel taken and was not sent.
+ */
+export type Ieee802154SendStatus = 'none' | 'pending' | 'sent' | 'acknowledged' | 'busy' | 'unacknowledged' | 'failed'
+
+/**
+ * The IEEE 802.15.4 radio Thread and Zigbee run on, at the level of its own
+ * frames: a frame is the MAC header and payload, without the two checksum bytes
+ * the radio adds and checks. The Thread and Zigbee protocols are not included.
+ * Boards without the radio return false/-1.
+ */
+export interface Ieee802154Controller {
+  /** Whether this firmware has the radio. */
+  available(): boolean
+  open(options: Ieee802154Options): boolean
+  isOpen(): boolean
+  close(): void
+  setChannel(channel: number): boolean
+  /** This radio's own 64-bit address, first byte first on the air; empty while closed. */
+  extendedAddress(): Uint8Array
+  /** Whole frame, at most 125 bytes: its length, 0 while one is still going out, -1 for invalid/closed. */
+  send(frame: Uint8Array): number
+  sendStatus(): Ieee802154SendStatus
+  /** The buffer holds at least 125 bytes. Returns the frame's length, 0 when none is waiting, -1 when closed. */
+  receive(buffer: Uint8Array): number
+  /** Signal strength in dBm and link quality (0 to 255) of the frame receive() last returned. */
+  rssi(): number
+  lqi(): number
+  /** Frames lost because receive() was not called often enough. */
+  dropped(): number
+  /** Starts measuring how busy the channel is, for 1 to 1000 ms (default 10). Nothing is received meanwhile. */
+  measureEnergy(milliseconds?: number): boolean
+  /** The strongest signal of the last measurement in dBm; NaN until it has finished. */
+  energy(): number
+}
+export declare const Ieee802154: Ieee802154Controller
+
+/**
+ * The board's memory card as a USB drive on the computer its USB device port is
+ * plugged into. While it runs the card belongs to the computer: files under
+ * /sdcard cannot be opened, so close them before start().
+ */
+export interface UsbDriveController {
+  /** Whether this board has a USB device port and a card slot. */
+  available(): boolean
+  /** False when there is no card, or no such port. */
+  start(): boolean
+  /** Ends the drive and gives the card back to the app. Eject it on the computer first. */
+  stop(): void
+  isRunning(): boolean
+  /** Whether a computer is using the port. */
+  connected(): boolean
+}
+export declare const UsbDrive: UsbDriveController
+
+/**
+ * A Bluetooth loudspeaker: a phone or computer pairs with the board and plays
+ * through it. This is Classic Bluetooth, which cannot be built together with the
+ * Bluetooth LE APIs (`BLE`, `BLEServer`, `PhoneLink`).
+ */
+export interface BluetoothSpeakerController {
+  /** Whether this firmware can be a Bluetooth speaker. */
+  available(): boolean
+  /** Shows up under this name on phones nearby, which pair without a code. */
+  start(name: string): boolean
+  stop(): void
+  isRunning(): boolean
+  connected(): boolean
+  playing(): boolean
+  /** The connected phone's own name. */
+  device(): string
+  /** What is playing, where the phone tells; '' otherwise. */
+  title(): string
+  artist(): string
+  album(): string
+  /** Asks the phone; false when none is connected. */
+  play(): boolean
+  pause(): boolean
+  next(): boolean
+  previous(): boolean
+  /** 0 to 100, kept in step with the phone's own volume control. */
+  volume(): number
+  setVolume(percent: number): void
+  /** Changes whenever anything above does, so a screen can poll one number. */
+  seq(): number
+}
+export declare const BluetoothSpeaker: BluetoothSpeakerController
+
 export interface LoRaRadioOptions {
   /** Carrier frequency in Hz. */
   frequency: number
