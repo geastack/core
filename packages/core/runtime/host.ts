@@ -592,6 +592,7 @@ declare const __gea_Battery: {
   level(): number
 }
 declare const __gea_Simd: {
+  lanes(length: i32): Int16Array
   sumWindowsU8(
     dst: Uint8Array,
     dstStart: number,
@@ -604,6 +605,30 @@ declare const __gea_Simd: {
     rows: number,
     multiplier: number,
     shift: number,
+  ): void
+  interleave(
+    out: Uint8Array | Int16Array | Uint16Array,
+    outStart: i32,
+    outRow: i32,
+    lanes: Int16Array,
+    start: i32,
+    row: i32,
+    step: i32,
+    skip: i32,
+    planes: i32,
+    groups: i32,
+    rows: i32,
+  ): void
+  enlarge565(out: Uint16Array, outStart: i32, from: Uint16Array, above: i32, below: i32, count: i32): void
+  enlarge(out: Uint16Array, outStart: i32, from: Uint16Array, above: i32, below: i32, count: i32): void
+  blend565(
+    out: Uint16Array,
+    outStart: i32,
+    over: Uint16Array,
+    overStart: i32,
+    opacity: Uint16Array,
+    opacityStart: i32,
+    count: i32,
   ): void
 }
 declare const __gea_Notify: {
@@ -1799,6 +1824,9 @@ export const Battery = {
   },
 }
 export const Simd = {
+  lanes(length: i32): Int16Array {
+    return __gea_Simd.lanes(length)
+  },
   sumWindowsU8(
     dst: Uint8Array,
     dstStart: number,
@@ -1813,6 +1841,38 @@ export const Simd = {
     shift: number,
   ): void {
     __gea_Simd.sumWindowsU8(dst, dstStart, dstStride, src, offsets, windows, srcStride, width, rows, multiplier, shift)
+  },
+  interleave(
+    out: Uint8Array | Int16Array | Uint16Array,
+    outStart: i32,
+    outRow: i32,
+    lanes: Int16Array,
+    start: i32,
+    row: i32,
+    step: i32,
+    skip: i32,
+    planes: i32,
+    groups: i32,
+    rows: i32,
+  ): void {
+    __gea_Simd.interleave(out, outStart, outRow, lanes, start, row, step, skip, planes, groups, rows)
+  },
+  enlarge565(out: Uint16Array, outStart: i32, from: Uint16Array, above: i32, below: i32, count: i32): void {
+    __gea_Simd.enlarge565(out, outStart, from, above, below, count)
+  },
+  enlarge(out: Uint16Array, outStart: i32, from: Uint16Array, above: i32, below: i32, count: i32): void {
+    __gea_Simd.enlarge(out, outStart, from, above, below, count)
+  },
+  blend565(
+    out: Uint16Array,
+    outStart: i32,
+    over: Uint16Array,
+    overStart: i32,
+    opacity: Uint16Array,
+    opacityStart: i32,
+    count: i32,
+  ): void {
+    __gea_Simd.blend565(out, outStart, over, overStart, opacity, opacityStart, count)
   },
 }
 export const Notify = {

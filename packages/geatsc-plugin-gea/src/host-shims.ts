@@ -2046,9 +2046,19 @@ export function createGeaHostShims(): HostShimDefinitions {
           },
           Simd: {
             sumWindowsU8: "gea::host::Simd.sumWindowsU8",
+            interleave: "gea::host::Simd.interleave",
+            enlarge565: "gea::host::Simd.enlarge565",
+            enlarge: "gea::host::Simd.enlarge",
+            blend565: "gea::host::Simd.blend565",
+            lanes: "gea::host::Simd.lanes",
           },
           __gea_Simd: {
             sumWindowsU8: "gea::host::Simd.sumWindowsU8",
+            interleave: "gea::host::Simd.interleave",
+            enlarge565: "gea::host::Simd.enlarge565",
+            enlarge: "gea::host::Simd.enlarge",
+            blend565: "gea::host::Simd.blend565",
+            lanes: "gea::host::Simd.lanes",
           },
           DeviceControl: {
             exec: "gea::host::DeviceControl.exec",
@@ -2099,8 +2109,8 @@ export function createGeaHostShims(): HostShimDefinitions {
           __gea_LocalNotifications: ["permission", "post"],
           NotificationRelay: ["supported", "listenerEnabled", "paired", "deviceName", "link", "enabled", "mutedApps", "forwardedCount", "lastForwarded", "appCount", "appIdAt", "appNameAt"],
           __gea_NotificationRelay: ["supported", "listenerEnabled", "paired", "deviceName", "link", "enabled", "mutedApps", "forwardedCount", "lastForwarded", "appCount", "appIdAt", "appNameAt"],
-          Simd: ["sumWindowsU8"],
-          __gea_Simd: ["sumWindowsU8"],
+          Simd: ["sumWindowsU8", "interleave", "enlarge565", "enlarge", "blend565", "lanes"],
+          __gea_Simd: ["sumWindowsU8", "interleave", "enlarge565", "enlarge", "blend565", "lanes"],
         },
         hostNamespaceProperties: {
           Node: {

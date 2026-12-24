@@ -83,7 +83,25 @@ const geaNotifyHostMethods = ['text', 'seq']
 const geaPhoneLinkHostMethods = ['start', 'stop', 'state', 'platform', 'peerName', 'passkey', 'forget', 'phoneTime', 'seq', 'next', 'kind', 'uid', 'appId', 'appName', 'title', 'subtitle', 'message', 'time', 'category', 'flags', 'positiveLabel', 'negativeLabel', 'performAction']
 const geaLocalNotificationsHostMethods = ['permission', 'requestPermission', 'post', 'cancelAll']
 const geaNotificationRelayHostMethods = ['supported', 'listenerEnabled', 'openListenerSettings', 'pair', 'paired', 'deviceName', 'forget', 'link', 'enabled', 'setEnabled', 'mutedApps', 'setMutedApps', 'forwardedCount', 'lastForwarded', 'appCount', 'appIdAt', 'appNameAt', 'sendTest']
-const geaSimdHostMethods = ['sumWindowsU8']
+const geaSimdHostMethods = [
+  'sumWindowsU8',
+  'combine',
+  'interpolate',
+  'absolute',
+  'copy',
+  'pack',
+  'mask',
+  'widen',
+  'take',
+  'split565',
+  'join565',
+  'interleave',
+  'enlarge565',
+  'enlarge',
+  'blend565',
+  'lanes',
+  'play',
+]
 const geaDeviceControlHostMethods = ['exec']
 const geaNativeBenchHostMethods = [
   'loopOverhead', 'arrayRead', 'arrayWrite', 'closure', 'methodCalls', 'mathIntensive',

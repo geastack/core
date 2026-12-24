@@ -26,6 +26,7 @@ NODE_TESTS=(
   test_static_css_codegen.mjs
   test_viewgeometry_active_cache.mjs
   test_web_build_sources.mjs
+  test_simd_lanes.mjs
 )
 
 NATIVE_TESTS=(

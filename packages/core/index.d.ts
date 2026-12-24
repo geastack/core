@@ -35,6 +35,15 @@ declare global {
   type int32 = number & { readonly [__gea_i32_brand]?: never }
 }
 
+declare const __gea_fixed_brand: unique symbol
+declare global {
+  /** Signed Q format. Immutable locals quantize once on initialization.
+   * Nearest, ties toward positive infinity, then wrap to 32 bits. */
+  type fixed<Width extends 32, Fraction extends number> = number & {
+    readonly [__gea_fixed_brand]?: readonly ['gea.fixed.v1', Width, Fraction]
+  }
+}
+
 // Opt-in single-precision float. Structurally a `number` (assign/read without
 // casts), but where a binding, parameter, field, or return is annotated `f32`,
 // geatsc lowers it to `gea_f32` (a `float`) and computes on the hardware FPU
@@ -3334,6 +3343,75 @@ export interface SimdController {
     rows: number,
     multiplier: number,
     shift: number,
+  ): void
+
+  // The kernels below work on runs of 16-bit values. Positions are indexes into
+  // their arrays; runs that start on a multiple of eight use the vector unit
+  // where there is one (ESP32-S3), and every other machine computes the same
+  // bits with scalar code. A call that would leave its arrays does nothing.
+
+  // An empty array for the working values of a loop, side by side, one run per
+  // value, where the chip reaches it fastest: plain loops over such runs are
+  // compiled for the vector unit as well. A board that keeps its heap in
+  // external RAM lends its own RAM for it while the array lives, which can
+  // halve the time of loops that would otherwise wait for the cache. There is
+  // little of it, so ask for the runs in flight and not for large tables. It is
+  // rarely free in one piece: two arrays may fit where their sum does not, so
+  // ask for the more important one first. Where none is free, and on every
+  // other machine, this is `new Int16Array(length)`.
+  lanes(length: i32): Int16Array
+
+  // Weaves planes of samples back into rows, eight samples of each at a time:
+  //   out[outStart + r*outRow + (g*8 + i)*planes + p] =
+  //     lanes[start + r*row + g*step + p*skip + i]
+  // for r < rows, g < groups, p < planes (at most 16) and i < 8.
+  interleave(
+    out: Uint8Array | Int16Array | Uint16Array,
+    outStart: i32,
+    outRow: i32,
+    lanes: Int16Array,
+    start: i32,
+    row: i32,
+    step: i32,
+    skip: i32,
+    planes: i32,
+    groups: i32,
+    rows: i32,
+  ): void
+
+  // Doubles a row of RGB565 pixels that lies between two rows of `from`: each
+  // pixel of the averaged rows, then its average with the next one. Reads
+  // count + 1 pixels of either row, which may be the same, and writes twice
+  // `count`. Averages round up and down in turn, which keeps dithered pictures
+  // free of lines.
+  enlarge565(
+    out: Uint16Array,
+    outStart: i32,
+    from: Uint16Array,
+    above: i32,
+    below: i32,
+    count: i32,
+  ): void
+
+  // The same for plain values below 32768, such as opacities.
+  enlarge(
+    out: Uint16Array,
+    outStart: i32,
+    from: Uint16Array,
+    above: i32,
+    below: i32,
+    count: i32,
+  ): void
+
+  // Lays RGB565 pixels over others, each with its own opacity from 0 to 32.
+  blend565(
+    out: Uint16Array,
+    outStart: i32,
+    over: Uint16Array,
+    overStart: i32,
+    opacity: Uint16Array,
+    opacityStart: i32,
+    count: i32,
   ): void
 }
 
