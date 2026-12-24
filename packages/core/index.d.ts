@@ -373,6 +373,8 @@ declare global {
     log(message: string): void
     /** @gea-host-string-coercion-only */
     error(message: string): void
+    /** Written to stderr, as `error` is. @gea-host-string-coercion-only */
+    warn(message: string): void
   }
   const console: Console
 
@@ -414,7 +416,7 @@ declare global {
    */
   function setInterval(callback: () => void, delayMs?: number): number
   /** @gea-host-no-property-writes */
-  function clearInterval(id: number): void
+  function clearInterval(id?: number): void
 
   /**
    * A colour already in this board's NATIVE pixel format (RGB565 on the amoled,

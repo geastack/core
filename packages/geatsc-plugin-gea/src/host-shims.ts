@@ -769,12 +769,13 @@ export function createGeaHostShims(): HostShimDefinitions {
           },
           // Free functions in `gea::host::console` (geatsc's `gea_runtime.h`
           // declares them unconditionally, outside any `GEA_HOST_DECLARED` guard,
-          // so they are reachable from a gea build too). `warn`/`info`/`debug` are
-          // deliberately absent: no runtime function backs them, and a member no
+          // so they are reachable from a gea build too). `warn` writes to stderr, as
+          // Node does. `info`/`debug` are deliberately absent: no runtime function backs them, and a member no
           // row claims is refused by name rather than silently accepted.
           console: {
             log: "gea::host::console::log",
             error: "gea::host::console::error",
+            warn: "gea::host::console::warn",
           },
           "navigator.mediaDevices": {
             getUserMedia: "gea::host::media::get_user_media_audio",
