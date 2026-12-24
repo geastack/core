@@ -507,8 +507,62 @@ inline std::uint16_t blend(std::uint16_t fg, std::uint16_t bg, int alpha)
 }
 
 // blend(fg, bg, alpha) for ONE fg and alpha, as three per-channel tables. The
+// Device builds blend RGB565 pixels with a branch-free SWAR form instead of
+// blend()'s nine table lookups: the red and blue fields share one multiply
+// (6-bit weight; blue's product stays below red's field), green takes its own
+// (8-bit weight). Within 1 LSB per channel of blend() over every fg, bg and
+// alpha (checked exhaustively); alpha 0 gives bg and 255 gives fg exactly.
+// On the ESP32-S31 blend() compiled to ~62 instructions per pixel, ~67 cycles
+// on its in-order core; this is ~25. Host builds keep the exact blend, which
+// the pixel tests compare against.
+#ifndef GEA_PIXEL_FAST_BLEND
+#if defined(ESP_PLATFORM)
+#define GEA_PIXEL_FAST_BLEND 1
+#else
+#define GEA_PIXEL_FAST_BLEND 0
+#endif
+#endif
+
+inline std::uint16_t blendFast565(std::uint16_t fg, std::uint16_t bg, int alpha)
+{
+	const std::int32_t a = alpha + (alpha >> 7);  // 0..256
+	const std::int32_t bgRb = bg & 0xF81F;
+	const std::int32_t bgG = bg & 0x07E0;
+	const std::int32_t rb = bgRb + ((((fg & 0xF81F) - bgRb) * (a >> 2)) >> 6);
+	const std::int32_t g = bgG + ((((fg & 0x07E0) - bgG) * a) >> 8);
+	return static_cast<std::uint16_t>((rb & 0xF81F) | (g & 0x07E0));
+}
+
+// One colour at one alpha over many pixels. The colour's share is worked out
+// once, with half a step added, so every pixel rounds to the nearest step;
+// blendFast565 always rounds down, which leaves a dark fill visibly off colour.
+// Red moves clear of blue, so both take the full 8-bit weight in one multiply.
+struct SolidBlend565
+{
+	std::uint32_t inverse, redBlue, green;
+
+	SolidBlend565(std::uint16_t fgPixel, int alpha)
+	{
+		const std::uint32_t weight = static_cast<std::uint32_t>(alpha + (alpha >> 7));  // 0..256
+		const std::uint32_t front = toRgb565(fgPixel);
+		inverse = 256 - weight;
+		redBlue = redApart(front) * weight + 0x00800080u;
+		green = (front & 0x07E0) * weight + 0x1000u;
+	}
+
+	std::uint16_t apply(std::uint16_t bgPixel) const
+	{
+		const std::uint32_t back = toRgb565(bgPixel);
+		const std::uint32_t rb = (redApart(back) * inverse + redBlue) >> 8;
+		const std::uint32_t g = ((back & 0x07E0) * inverse + green) >> 8;
+		return fromRgb565(static_cast<std::uint16_t>(((rb >> 5) & 0xF800) | (rb & 0x001F) | (g & 0x07E0)));
+	}
+
+	static std::uint32_t redApart(std::uint32_t pixel) { return ((pixel & 0xF800) << 5) | (pixel & 0x001F); }
+};
+
 // RGB565 channels blend independently, so a table per channel indexed by the
-// background's channel value gives exactly blend()'s result: three loads and
+// background's channel value gives exactly the per-pixel result: three loads and
 // two ORs per pixel instead of six table lookups and six multiplies. A
 // translucent fill (glass, a halo disc, a span of one coverage) blends every
 // pixel at the same fg and alpha, so the 128 entries are built once per
@@ -526,6 +580,18 @@ struct ConstBlend565
 		if (fgPixel == fg && a == alpha) return;
 		fg = fgPixel;
 		alpha = a;
+#if GEA_PIXEL_FAST_BLEND
+		// The short spans of the same shape blend pixel by pixel. Rounding here
+		// any other way shows as a band across a translucent circle.
+		const std::uint16_t front = toRgb565(fgPixel);
+		const SolidBlend565 red(fromRgb565(front & 0xF800), a), blue(fromRgb565(front & 0x001F), a);
+		const SolidBlend565 middle(fromRgb565(front & 0x07E0), a);
+		for (int i = 0; i < 32; i++) {
+			r[i] = red.apply(fromRgb565(static_cast<std::uint16_t>(i << 11)));
+			b[i] = blue.apply(fromRgb565(static_cast<std::uint16_t>(i)));
+		}
+		for (int i = 0; i < 64; i++) g[i] = middle.apply(fromRgb565(static_cast<std::uint16_t>(i << 5)));
+#else
 		int fr, fg6, fb;
 		unpackRgb565(fgPixel, &fr, &fg6, &fb);
 		const int inverse = 255 - a;
@@ -541,6 +607,7 @@ struct ConstBlend565
 			const int bg8 = detail::kExp6.v[i] * inverse;
 			g[i] = fromRgb565(static_cast<std::uint16_t>(detail::kQuant6.v[((tg + bg8) * 257) >> 16] << 5));
 		}
+#endif
 	}
 
 	std::uint16_t apply(std::uint16_t bgPixel) const
@@ -715,32 +782,6 @@ constexpr native_t nativeStyleValueFromRgba8888(std::uint32_t rgba)
 constexpr native_t nativeStyleValue(int r, int g, int b, int a = 255)
 {
 	return nativeStyleValueFromRgba8888(packRgba8888(r, g, b, a));
-}
-
-// Device builds blend RGB565 pixels with a branch-free SWAR form instead of
-// blend()'s nine table lookups: the red and blue fields share one multiply
-// (6-bit weight; blue's product stays below red's field), green takes its own
-// (8-bit weight). Within 1 LSB per channel of blend() over every fg, bg and
-// alpha (checked exhaustively); alpha 0 gives bg and 255 gives fg exactly.
-// On the ESP32-S31 blend() compiled to ~62 instructions per pixel, ~67 cycles
-// on its in-order core; this is ~25. Host builds keep the exact blend, which
-// the pixel tests compare against.
-#ifndef GEA_PIXEL_FAST_BLEND
-#if defined(ESP_PLATFORM)
-#define GEA_PIXEL_FAST_BLEND 1
-#else
-#define GEA_PIXEL_FAST_BLEND 0
-#endif
-#endif
-
-inline std::uint16_t blendFast565(std::uint16_t fg, std::uint16_t bg, int alpha)
-{
-	const std::int32_t a = alpha + (alpha >> 7);  // 0..256
-	const std::int32_t bgRb = bg & 0xF81F;
-	const std::int32_t bgG = bg & 0x07E0;
-	const std::int32_t rb = bgRb + ((((fg & 0xF81F) - bgRb) * (a >> 2)) >> 6);
-	const std::int32_t g = bgG + ((((fg & 0x07E0) - bgG) * a) >> 8);
-	return static_cast<std::uint16_t>((rb & 0xF81F) | (g & 0x07E0));
 }
 
 inline native_t blendNative(native_t fg, native_t bg, int alpha)

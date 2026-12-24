@@ -16,6 +16,17 @@
 #define GEA_EXT_BSS
 #endif
 
+// A large scratch buffer that only one caller uses at a time: static in PSRAM
+// where .bss can go there, an ordinary local elsewhere. These boards run the UI
+// on a 32 KB task stack, and a frame nests layout, recording and image decoding.
+#if defined(ESP_PLATFORM) && defined(CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY)
+#define GEA_HAS_EXT_BSS 1
+#define GEA_EXT_SCRATCH GEA_EXT_BSS static
+#else
+#define GEA_HAS_EXT_BSS 0
+#define GEA_EXT_SCRATCH
+#endif
+
 namespace gea::framework::memory {
 
 class Allocator {
