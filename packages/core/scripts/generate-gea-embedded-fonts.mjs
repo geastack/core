@@ -40,6 +40,9 @@ function fail(message) {
 const appDir = path.resolve(
   readOption("--app-dir") ?? fail("missing --app-dir <dir>"),
 );
+// The app's own folder in --app-dir, when that is a staged tree which also holds
+// the packages that the app imports from beside it.
+const ownAppDir = path.resolve(readOption("--staged-app-dir") ?? appDir);
 const cssDir = path.resolve(
   readOption("--css-dir") ?? fail("missing --css-dir <dir>"),
 );
@@ -58,6 +61,10 @@ const devicePixelRatios = parseDevicePixelRatios(
   readAllOptions("--device-pixel-ratio"),
 );
 const runtimeTtfFonts = hasFlag("--runtime-ttf-fonts");
+// The build's module graph (gea-module-graph.json), when it has one: it names
+// every stylesheet the program imports, including those of the packages it
+// depends on, which no walk of the app's own directory finds.
+const moduleGraphPath = readOption("--module-graph");
 // "<family>=<ttf>": the family of text with no font-family, registered as
 // family 0 so the engine can use it as its initial font_id
 // (GEA_EMBEDDED_DEFAULT_FONT_FAMILY_ID=0). An app @font-face of the same family
@@ -148,10 +155,10 @@ function parseUnicodeRange(value) {
   for (const part of value.split(",")) {
     const range = part.trim().match(/^U\+([0-9a-f]{0,6}\?{0,6})(?:-([0-9a-f]{1,6}))?$/i);
     if (!range || range[1] === "" || (range[2] && range[1].includes("?")))
-      fail(`invalid unicode-range: ${part.trim()}`);
+      throw new Error(`invalid unicode-range: ${part.trim()}`);
     const first = Number.parseInt(range[1].replaceAll("?", "0"), 16);
     const last = Number.parseInt(range[2] ?? range[1].replaceAll("?", "f"), 16);
-    if (last < first || last > 0x10ffff) fail(`invalid unicode-range: ${part.trim()}`);
+    if (last < first || last > 0x10ffff) throw new Error(`invalid unicode-range: ${part.trim()}`);
     for (let codepoint = first; codepoint <= last; codepoint += 1)
       if (codepoint >= 0x20 && (codepoint < 0x7f || codepoint > 0x9f)) codepoints.add(codepoint);
   }
@@ -419,7 +426,120 @@ function rememberFontTuples(tuples, fontFaces, family, sizePxs, charset) {
     rememberFontTuple(tuples, fontFaces, family, sizePx, charset);
 }
 
-function parseFontFaces(css, cssFile) {
+// The values of a rule's `src` declarations, in order. A `;` in quotes or in
+// url(...) ends none, nor does a `)` in a quoted url: a data: url has them.
+function srcValuesOf(block) {
+  const parts = block.match(/(?:"[^"]*"|'[^']*'|\(\s*(?:"[^"]*"|'[^']*')\s*\)|\([^)]*\)|[^;"'(]|["'(])+/g) || [];
+  return parts
+    .map((part) => part.match(/^\s*src\s*:([\s\S]*)$/i)?.[1])
+    .filter((value) => value !== undefined);
+}
+
+function isFile(file) {
+  try {
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+// The file a url() names beside its stylesheet, or null: on the web, inline or
+// missing. A url is percent-encoded, but a file name with a plain % in it that
+// was written as it is still counts.
+function localUrlFile(url, cssDirName) {
+  if (!url || /^https?:\/\//i.test(url) || /^data:/i.test(url)) return null;
+  const written = url.split(/[?#]/, 1)[0];
+  const names = [written];
+  try {
+    names.unshift(decodeURIComponent(written));
+  } catch {
+    // Not percent-encoded.
+  }
+  for (const name of names) {
+    const file = path.resolve(cssDirName, name);
+    if (isFile(file)) return file;
+  }
+  return null;
+}
+
+// Every local file a face's src names. As in CSS the last src counts, and an
+// older one is a fallback.
+function fontFaceFiles(block, cssDirName) {
+  return srcValuesOf(block)
+    .reverse()
+    .flatMap((value) => [
+      ...value.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"']*))\s*\)/gi),
+    ])
+    .map((url) => localUrlFile((url[1] ?? url[2] ?? url[3]).trim(), cssDirName))
+    .filter(Boolean);
+}
+
+// The one of them to bake. A .ttf or .otf comes first, wherever it is in the
+// list. The runtime path takes nothing else: it embeds the file as it is, and
+// stb_truetype, its default backend, does not read a .woff. (FreeType can, but
+// this build is not told which backend the target has.) opentype.js, which bakes
+// the atlases, also reads a .woff, whatever its name, but no .woff2 or .ttc. A
+// face with nothing readable has no source.
+function readableFontFile(files) {
+  const sfnt = files.find((file) => /\.(ttf|otf)$/i.test(file));
+  if (sfnt || runtimeTtfFonts) return sfnt ?? null;
+  return files.find(hasFontSignature) ?? null;
+}
+
+// Whether a file starts as the ones that opentype.js reads.
+function hasFontSignature(file) {
+  const signature = fs.readFileSync(file).toString("latin1", 0, 4);
+  return ["\0\x01\0\0", "true", "typ1", "OTTO", "wOFF"].includes(signature);
+}
+
+// Vite's resolver with the options it gives a stylesheet's @import, so a
+// package's `style` field and `style` export condition count. Made for the
+// first @import that names no file as it is: most apps have none.
+let packageCssResolver = null;
+
+function resolvePackageCss(id, cssFile) {
+  packageCssResolver ??= import("vite").then(async ({ resolveConfig }) => {
+    const config = await resolveConfig(
+      { root: appDir, configFile: false, envFile: false, logLevel: "silent" },
+      "build",
+      "production",
+      "production",
+    );
+    return config.createResolver({
+      extensions: [".css"],
+      mainFields: ["style"],
+      conditions: ["style", "development|production"],
+      tryIndex: false,
+      preferRelative: true,
+    });
+  });
+  return packageCssResolver.then((resolve) =>
+    // A subpath the package does not export throws. Vite has reported it.
+    resolve(id, cssFile).catch(() => undefined),
+  );
+}
+
+// The local stylesheets a stylesheet's @import rules name: beside it, or in a
+// package, as Vite resolves them.
+async function cssImportFiles(css, cssFile) {
+  const files = [];
+  // A minifier leaves no space before a quote.
+  const re = /@import(?:\s+|(?=["']))(?:url\(\s*)?(?:"([^"]*)"|'([^']*)'|([^"'()\s;]+))/gi;
+  for (const match of css.matchAll(re)) {
+    const url = (match[1] ?? match[2] ?? match[3]).trim();
+    if (!url || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(url)) continue;
+    let file = localUrlFile(url, path.dirname(cssFile));
+    // Vite adds a left out .css to a relative url too.
+    if (!file && /^(?:\.\.?\/|[^./])/.test(url))
+      file = await resolvePackageCss(url.split(/[?#]/, 1)[0], cssFile);
+    if (file?.endsWith(".css")) files.push(path.normalize(file));
+  }
+  return files;
+}
+
+// A mistake in one of the app's own rules stops the build. One in a package's,
+// which the app cannot mend and may not even use, costs that descriptor alone.
+function parseFontFaces(css, cssFile, own) {
   const faces = [];
   const cssDirName = path.dirname(cssFile);
   const re = /@font-face\s*\{([^}]+)\}/gi;
@@ -429,68 +549,179 @@ function parseFontFaces(css, cssFile) {
     const familyMatch = block.match(
       /font-family\s*:\s*(?:"([^"]+)"|'([^']+)'|([^;]+))/i,
     );
-    const srcMatch = block.match(
-      /src\s*:\s*url\(\s*(?:"([^"]+)"|'([^']+)'|([^)"']+))\s*\)/i,
-    );
     const family = familyMatch
       ? unquoteCss((familyMatch[1] ?? familyMatch[2] ?? familyMatch[3]).trim())
       : null;
-    const rawSrc = srcMatch
-      ? (srcMatch[1] ?? srcMatch[2] ?? srcMatch[3]).trim()
-      : null;
-    if (
-      !family ||
-      !rawSrc ||
-      /^https?:\/\//i.test(rawSrc) ||
-      rawSrc.startsWith("data:")
-    )
-      continue;
-    const cleanSrc = rawSrc.split(/[?#]/, 1)[0];
-    const resolved = path.resolve(cssDirName, cleanSrc);
-    if (fs.existsSync(resolved)) {
+    const files = fontFaceFiles(block, cssDirName);
+    if (family && files.length > 0) {
       const embeddedMatch = block.match(
         /--gea-font-source\s*:\s*url\(\s*(?:"([^"]+)"|'([^']+)'|([^)"']+))\s*\)/i,
       );
-      const embedded = embeddedMatch
+      const problems = [];
+      const problem = (message) => (own ? fail(message) : problems.push(message));
+      let embedded = embeddedMatch
         ? path.resolve(
             cssDirName,
             (embeddedMatch[1] ?? embeddedMatch[2] ?? embeddedMatch[3]).trim(),
           )
         : null;
-      if (embedded && !fs.existsSync(embedded))
-        fail(`missing bitmap font source: ${embedded}`);
+      if (embedded && !fs.existsSync(embedded)) {
+        problem(`missing bitmap font source: ${embedded}`);
+        embedded = null;
+      }
       const unicodeRange = block.match(/unicode-range\s*:\s*([^;]+)/i);
+      let codepoints = null;
+      try {
+        if (unicodeRange) codepoints = parseUnicodeRange(unicodeRange[1]);
+      } catch (error) {
+        problem(error.message);
+      }
+      // A bitmap font source is baked in place of the src, whatever that is. The
+      // runtime path does not use one.
+      const src =
+        readableFontFile(files) ??
+        (embedded && !runtimeTtfFonts ? files[0] : null);
       faces.push({
         family,
-        src: resolved,
+        src,
         embedded,
-        codepoints: unicodeRange ? parseUnicodeRange(unicodeRange[1]) : null,
+        files,
+        codepoints,
+        distance: distanceFromRegular(block),
+        problems,
       });
     }
   }
   return faces;
 }
 
-function collectSourceFontFaces() {
-  // The app, then whatever the project shares between its apps. The project is
-  // the directory this ran in.
-  const sourceDirs = [appDir, path.join(process.cwd(), "components")];
+// The stylesheets the module graph names: a module's own file, or one that a
+// module imports. They keep their real paths, so a relative url() in a
+// package's @font-face still resolves beside that package's stylesheet.
+function moduleGraphCssFiles() {
+  if (!moduleGraphPath || !fs.existsSync(moduleGraphPath)) return [];
+  let modules;
+  try {
+    modules = JSON.parse(fs.readFileSync(moduleGraphPath, "utf8")).modules || [];
+  } catch (error) {
+    fail(`unreadable module graph ${moduleGraphPath}: ${error.message}`);
+  }
+  const files = new Set();
+  for (const module of Array.isArray(modules) ? modules : Object.values(modules)) {
+    const named = [module.file, module.id];
+    for (const imported of module.imports || []) named.push(imported?.resolvedId);
+    for (const name of named) {
+      if (typeof name !== "string") continue;
+      const file = name.split(/[?#]/, 1)[0];
+      if (file.endsWith(".css") && path.isAbsolute(file) && fs.existsSync(file))
+        files.add(file);
+    }
+  }
+  return [...files].sort();
+}
+
+// How far a face is from regular text, 0 being it: a family has one font here,
+// whatever weight and style the text asks for. Among weights it is CSS's order
+// for a wanted 400: up to 500, then the lighter ones, then the bolder.
+function distanceFromRegular(block) {
+  const value = (name) =>
+    block.match(new RegExp(`(?:^|[;\\s])${name}\\s*:\\s*([^;]+)`, "i"))?.[1].trim().toLowerCase() ?? "normal";
+  const weights = value("font-weight")
+    .split(/\s+/)
+    .map((weight) => ({ normal: 400, bold: 700 })[weight] ?? Number(weight))
+    .filter(Number.isFinite);
+  const low = weights.length > 0 ? Math.min(...weights) : 400;
+  const high = weights.length > 0 ? Math.max(...weights) : 400;
+  let distance = 0;
+  if (low > 500) distance = low;
+  else if (low > 400) distance = low - 400;
+  else if (high < 400) distance = 500 - high;
+  return distance + (value("font-style") === "normal" ? 0 : 10000);
+}
+
+// The face of a family to bake, from the rules of one place: the most regular
+// one with a file this build reads, the first of equals. A family can be split
+// into files by unicode-range, with Latin seldom the first: then only a file
+// with Latin will do, whatever its weight, since the others would leave most
+// text blank.
+function chooseFontFace(faces) {
+  const latin = faces.filter((face) => !face.codepoints || face.codepoints.has(0x41));
+  return (latin.length > 0 ? latin : faces)
+    .filter((face) => face.src)
+    .sort((a, b) => a.distance - b.distance)[0] ?? null;
+}
+
+async function collectSourceFontFaces() {
+  // Where a family's rules can be, the app's own first, so that they override a
+  // package's: the app, whatever the project shares between its apps (the
+  // project is the directory this ran in), the stylesheets the program imports
+  // from elsewhere, a package's for one, and the ones all of these @import.
+  // Last, the packages installed in the app's folder, imported or not.
+  const isInstalled = (dir) => (file) =>
+    path.relative(dir, file).split(path.sep).includes("node_modules");
+  const cssFilesOf = (dir) => {
+    const files = findCssFiles(dir);
+    return {
+      files: files.filter((file) => !isInstalled(dir)(file)),
+      installed: files.filter(isInstalled(dir)),
+    };
+  };
+  const own = [ownAppDir, path.join(process.cwd(), "components")].map(cssFilesOf);
+  const imported = [];
+  const seen = new Set(own.flatMap(({ files }) => files));
+  const add = (file) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    imported.push(file);
+  };
+  moduleGraphCssFiles().forEach(add);
+  // What the staged build copied beside the app counts as imported.
+  const staged = cssFilesOf(appDir);
+  staged.files.forEach(add);
+  // The first two are the app's own.
+  const places = [
+    ...own.map(({ files }) => files),
+    imported,
+    [...new Set([...own, staged].flatMap(({ installed }) => installed))],
+  ];
+  const families = new Map();
+  for (const [place, files] of places.entries()) {
+    // `imported` grows while it is read, by what each stylesheet imports.
+    for (const file of files) {
+      if (place === 3 && seen.has(file)) continue;
+      const css = stripCssComments(fs.readFileSync(file, "utf8"));
+      if (place < 3) (await cssImportFiles(css, file)).forEach(add);
+      for (const face of parseFontFaces(css, file, place < 2)) {
+        if (!families.has(face.family)) families.set(face.family, places.map(() => []));
+        families.get(face.family)[place].push(face);
+      }
+    }
+  }
   const fontFaces = new Map();
   fontFaces.embeddedSources = new Map();
   fontFaces.codepoints = new Map();
-  for (const dir of sourceDirs) {
-    for (const file of findCssFiles(dir)) {
-      const css = stripCssComments(fs.readFileSync(file, "utf8"));
-      for (const face of parseFontFaces(css, file)) {
-        if (!fontFaces.has(face.family)) {
-          fontFaces.set(face.family, face.src);
-          if (face.embedded)
-            fontFaces.embeddedSources.set(face.family, face.embedded);
-          if (face.codepoints)
-            fontFaces.codepoints.set(face.family, face.codepoints);
-        }
-      }
+  const warnings = new Map();
+  for (const [family, facesByPlace] of families) {
+    let face = null;
+    // Only the app's own rule comes before the file of --default-font-face.
+    const usable = family === defaultFamilyName() ? facesByPlace.slice(0, 2) : facesByPlace;
+    for (const faces of usable) face ??= chooseFontFace(faces);
+    if (!face) {
+      const [{ files }] = facesByPlace.flat();
+      // --default-font-face brings that family's file itself.
+      if (family !== defaultFamilyName())
+        warnings.set(family, `"${family}" is not baked: ${files[0]} is in a format this build cannot read. Add a .ttf or .otf to its @font-face src.`);
+      continue;
     }
+    fontFaces.set(family, face.src);
+    if (face.embedded) fontFaces.embeddedSources.set(family, face.embedded);
+    if (face.codepoints) fontFaces.codepoints.set(family, face.codepoints);
+    if (face.problems.length > 0)
+      warnings.set(family, `"${family}" is baked without part of its @font-face: ${face.problems.join(", ")}`);
+  }
+  if (warnings.size > 0) {
+    for (const family of familiesNamedByBuild(warnings))
+      process.stderr.write(`generate-gea-embedded-fonts: ${warnings.get(family)}\n`);
   }
   return fontFaces;
 }
@@ -2238,8 +2469,8 @@ function familiesNamedByBuild(fontFaces) {
   );
 }
 
-function writeGeneratedFonts() {
-  const fontFaces = collectSourceFontFaces();
+async function writeGeneratedFonts() {
+  const fontFaces = await collectSourceFontFaces();
   const defaultFamily = defaultFontFace?.slice(0, defaultFontFace.indexOf("="));
   if (defaultFamily && !fontFaces.has(defaultFamily))
     fontFaces.set(
