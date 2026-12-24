@@ -4870,6 +4870,11 @@ if (nativeModules.size) {
       '--entry-symbol', module.symbol, '--isolate-symbols', '--realm-storage',
       '--plugin-option', `gea.microtasks-namespace=gea::framework::app::generated::gea_${module.kind}_${module.id}`,
     ]
+    // Workers are compiled independently. Carry the app's native bindings
+    // into their realm so declared host calls resolve just as in the entry.
+    if (module.kind === 'worker') {
+      for (const plugin of extraGeatscPlugins) moduleArgs.push('--plugin', plugin)
+    }
     if (module.kind === 'worker' && hasFlag('--cooperative-workers')) {
       moduleArgs.push('--plugin', path.join(coreRoot, 'scripts/gea-worker-modules.mjs'))
     }

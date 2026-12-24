@@ -731,9 +731,9 @@ gea::host::FetchResponse gea::host::downloadFile(const std::string &url, const s
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
-#include <sstream>
 
 #include "platform/file_cache.h"
+#include "text_lines.h"
 #ifndef __EMSCRIPTEN__
 #include <thread>
 #endif
@@ -842,9 +842,9 @@ class BrowserFetchBridge {
   }
 
   static void parseHeaders(const std::string &header_block, gea::host::FetchResponse &result) {
-    std::istringstream stream(header_block);
+    gea::host::LineReader stream(header_block);
     std::string line;
-    while (std::getline(stream, line)) {
+    while (stream.next(line)) {
       trimTrailingCarriageReturn(line);
       const std::size_t colon = line.find(':');
       if (colon == std::string::npos) continue;
