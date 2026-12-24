@@ -12,6 +12,7 @@
 #include "host/backends.h"
 #include "host/css.h"
 #include "host/dom_rect.h"
+#include "host/form_controls.h"
 #include "host/fetch.h"
 #include "geolocation.h"
 #include "host/websocket.h"

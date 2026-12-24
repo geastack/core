@@ -5,6 +5,7 @@ import { extendAudioWorkletShims } from "./audio-worklet-shims.js";
 import { fileURLToPath } from "node:url";
 import type { HostShimDefinitions, NativeMemberBinding } from "./types.js";
 import {
+  geaHostDeclarations,
   geaHostExternDeclarations,
   geaVirtualListRowHeightEmit,
 } from "./host-declarations.js";
@@ -40,6 +41,10 @@ const NODE_HANDLE_RECEIVER_TYPES = [
   "HTMLCanvasElement",
   "HTMLButtonElement",
   "HTMLDivElement",
+  "HTMLSelectElement",
+  "HTMLOptionElement",
+  "HTMLOutputElement",
+  "HTMLDetailsElement",
 ];
 const DOM_ELEMENT_METHOD_PRESENT = "(static_cast<int>(({receiver}).nodeType) == 1)";
 
@@ -312,6 +317,16 @@ const HOST_NATIVE_CALLABLE_SIDECARS: NonNullable<
 ];
 
 export function createGeaHostShims(): HostShimDefinitions {
+  const declarations = { ...geaHostExternDeclarations };
+  function domBinding(receiverTypes: string[], emit: string): NativeMemberBinding {
+    declarations[emit] = [...geaHostDeclarations, '#include "gea/dom_bindings.h"'];
+    return { receiverTypes, returnType: "void", emit };
+  }
+  const classListMutation = (method: "add" | "remove") =>
+    domBinding(["gea::embedded::ui::ClassList"], `gea_ir::domClassListMutation<${method === "add"}>({receiver})({args})`);
+  const eventPropertySetter = (type: string) =>
+    domBinding(NODE_HANDLE_RECEIVER_TYPES, `gea_ir::domSetEventProperty({receiver}, ${JSON.stringify(type)}, {value})`);
+
   return extendAudioWorkletShims(
     extendWorkerShims(
       extendLottieShims(extendRtcShims({
@@ -355,6 +370,11 @@ export function createGeaHostShims(): HostShimDefinitions {
           HTMLCollection: "gea::embedded::ui::ElementTagCollection",
           ChildNode: "gea::embedded::ui::NodeHandle",
           ParentNode: "gea::embedded::ui::NodeHandle",
+          HTMLSelectElement: "gea::embedded::ui::NodeHandle",
+          HTMLOptionElement: "gea::embedded::ui::NodeHandle",
+          HTMLOutputElement: "gea::embedded::ui::NodeHandle",
+          HTMLDetailsElement: "gea::embedded::ui::NodeHandle",
+          OptionConstructor: "gea::embedded::ui::NodeHandle",
           Element: "gea::embedded::ui::NodeHandle",
           HTMLElement: "gea::embedded::ui::NodeHandle",
           DOMTokenList: "gea::embedded::ui::ClassList",
@@ -565,6 +585,9 @@ export function createGeaHostShims(): HostShimDefinitions {
         nativeConstructors: {
           Path2D: "gea::embedded::ui::Path2D::create({args})",
           DOMRect: "gea::host::DOMRect::create({args})",
+          // `new Option(text, value)`: an <option> with that text and value attribute.
+          OptionConstructor:
+            "([&](const std::string& gea_text, const std::string& gea_value) { auto gea_option = gea::embedded::ui::Document::instance().createElement(\"option\"); gea_option.setDomTextContent(gea_text.c_str()); gea_option.setAttribute(std::string(\"value\"), gea_value); return gea_option; }({args}))",
           // Creation allocates shared element state; the default native handle
           // remains null for nullable audio-element fields.
           AudioConstructor: "gea::host::HTMLAudioElement::create({args})",
@@ -2382,6 +2405,17 @@ export function createGeaHostShims(): HostShimDefinitions {
           miterLimit: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).miterLimit()", returnType: "double" }],
           globalAlpha: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).globalAlpha()", returnType: "double" }],
 
+          title: [{ emit: 'std::string(({receiver}).getAttribute("title"))', returnType: "std::string", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          name: [{ emit: 'std::string(({receiver}).getAttribute("name"))', returnType: "std::string", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          min: [{ emit: 'std::string(({receiver}).getAttribute("min"))', returnType: "std::string", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          max: [{ emit: 'std::string(({receiver}).getAttribute("max"))', returnType: "std::string", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          step: [{ emit: 'std::string(({receiver}).getAttribute("step"))', returnType: "std::string", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          label: [{ emit: 'std::string(({receiver}).getAttribute("label"))', returnType: "std::string", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          hidden: [{ emit: '({receiver}).hasAttribute(std::string("hidden"))', returnType: "bool", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          checked: [{ emit: '({receiver}).hasAttribute(std::string("checked"))', returnType: "bool", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          open: [{ emit: '({receiver}).hasAttribute(std::string("open"))', returnType: "bool", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          valueAsNumber: [{ emit: 'gea::host::formNumber(std::string(({receiver}).getAttribute("value")))', returnType: "double", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          options: [{ emit: 'gea::embedded::ui::NodeHandle({receiver}).querySelectorAll("option")', returnType: "std::vector<gea::embedded::ui::NodeHandle>", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
           className: [{
             emit: "({receiver}).classList().value()",
             returnType: "std::string",
@@ -2455,10 +2489,12 @@ export function createGeaHostShims(): HostShimDefinitions {
             optionalResultAbsence: "null",
             receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
           }],
+          // The document's handler property stays null. An element's is settable
+          // (a setter row below) and has no getter row: a read is a build error.
           oninput: [{
             emit: "((void)({receiver}), nullptr)",
             returnType: "std::nullptr_t",
-            receiverTypes: ["gea::host::DocumentFacade", ...NODE_HANDLE_RECEIVER_TYPES],
+            receiverTypes: ["gea::host::DocumentFacade"],
           }],
           clipboardData: [{
             emit: "((void)({receiver}), gea::Undefined{})",
@@ -2953,7 +2989,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           ],
           classList: [
             {
-              emit: "gea::runtime::host::domClassList({receiver})",
+              emit: "({receiver}).classList()",
               returnType: "gea::embedded::ui::ClassList",
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
             },
@@ -3199,6 +3235,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             },
           ],
           id: [
+            { emit: 'std::string(({receiver}).getAttribute("id"))', returnType: "std::string", receiverTypes: NODE_HANDLE_RECEIVER_TYPES },
             {
               emit: "({receiver}).id()",
               returnType: "std::string",
@@ -3357,6 +3394,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             },
           ],
           value: [
+            { emit: "gea::host::formValue(gea::embedded::ui::NodeHandle({receiver}))", returnType: "std::string", receiverTypes: ["HTMLOutputElement", "HTMLSelectElement"] },
             {
               emit: "static_cast<double>(({receiver}).value)",
               returnType: "double",
@@ -3445,6 +3483,20 @@ export function createGeaHostShims(): HostShimDefinitions {
           shadowBlur: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setShadowBlur({value})", returnType: "void" }],
           shadowColor: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setShadowColor({value})", returnType: "void" }],
           globalCompositeOperation: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setGlobalCompositeOperation({value})", returnType: "void" }],
+          title: [{ emit: '({receiver}).setAttribute(std::string("title"), std::string({value}))', returnType: "void", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          name: [{ emit: '({receiver}).setAttribute(std::string("name"), std::string({value}))', returnType: "void", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          min: [{ emit: '({receiver}).setAttribute(std::string("min"), std::string({value}))', returnType: "void", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          max: [{ emit: '({receiver}).setAttribute(std::string("max"), std::string({value}))', returnType: "void", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          step: [{ emit: '({receiver}).setAttribute(std::string("step"), std::string({value}))', returnType: "void", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          label: [{ emit: '({receiver}).setAttribute(std::string("label"), std::string({value}))', returnType: "void", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          id: [{ emit: '({receiver}).setAttribute(std::string("id"), std::string({value}))', returnType: "void", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          hidden: [{ emit: 'gea::runtime::host::domToggleAttribute({receiver}, std::string("hidden"), {value})', returnType: "void", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          checked: [{ emit: 'gea::runtime::host::domToggleAttribute({receiver}, std::string("checked"), {value})', returnType: "void", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          open: [{ emit: 'gea::runtime::host::domToggleAttribute({receiver}, std::string("open"), {value})', returnType: "void", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          onclick: [eventPropertySetter("click")],
+          onchange: [eventPropertySetter("change")],
+          ontoggle: [eventPropertySetter("toggle")],
+          oninput: [eventPropertySetter("input")],
           className: [{
             emit: "({receiver}).classList().set({value})",
             receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
@@ -3604,6 +3656,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             },
           ],
           value: [
+            { emit: "gea::host::setFormValue(gea::embedded::ui::NodeHandle({receiver}), std::string({value}))", returnType: "void", receiverTypes: ["HTMLOutputElement", "HTMLSelectElement"] },
             {
               emit: "({receiver}).value = {value}",
               receiverTypes: ["gea::host::AudioParam", "AudioParam"],
@@ -3842,7 +3895,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             defaultValueStatements: ["bleServers.push_back({out});"],
           },
         ],
-        hostExternDeclarations: geaHostExternDeclarations,
+        hostExternDeclarations: declarations,
         nativeFunctionSignatureSources: {
           requestAnimationFrame: { packageName: "@geastack/host", header: "include/host/timers.h" },
         },
@@ -5036,28 +5089,20 @@ export function createGeaHostShims(): HostShimDefinitions {
             },
           ],
           add: [
-            {
-              receiverTypes: ["gea::embedded::ui::ClassList"],
-              emit: "gea::runtime::host::domClassListAdd({receiver}, {arg0})",
-              returnType: "void",
-            },
+            { receiverTypes: NODE_HANDLE_RECEIVER_TYPES, emit: "gea_ir::domAppendChild({receiver}, {arg0})", returnType: "void" },
+            classListMutation("add"),
           ],
           contains: [
             {
               receiverTypes: ["gea::embedded::ui::ClassList"],
-              emit: "gea::runtime::host::domClassListContains({receiver}, {arg0})",
+              emit: "({receiver}).contains({arg0})",
               returnType: "bool",
             },
           ],
           toggle: [
             {
               receiverTypes: ["gea::embedded::ui::ClassList"],
-              emit: "gea::runtime::host::domClassListToggle({receiver}, {arg0})",
-              returnType: "bool",
-            },
-            {
-              receiverTypes: ["gea::embedded::ui::ClassList"],
-              emit: "gea::runtime::host::domClassListToggleForce({receiver}, {arg0}, {arg1})",
+              emit: "({receiver}).toggle({args})",
               returnType: "bool",
             },
           ],
@@ -5147,11 +5192,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             },
           ],
           remove: [
-            {
-              receiverTypes: ["gea::embedded::ui::ClassList"],
-              emit: "gea::runtime::host::domClassListRemove({receiver}, {arg0})",
-              returnType: "void",
-            },
+            classListMutation("remove"),
           ],
           setAttribute: [
             {

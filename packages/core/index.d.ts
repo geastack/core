@@ -280,8 +280,8 @@ export interface GeaWindow {
 }
 
 declare global {
-  const document: Document
-  const window: GeaWindow
+  var document: Document
+  var window: GeaWindow
   interface GeaResourceTiming {
     readonly transferSize: number
     readonly initiatorType: string
@@ -813,8 +813,12 @@ export interface Element extends Node {
   /** @gea-host-inert-read */
   readonly namespaceURI: string | null
   readonly prefix: string | null
-  /** String event attributes do not install inline JavaScript handlers. */
-  readonly oninput: null
+  /**
+   * The input handler property: assigning replaces the listener it installed
+   * before, as in a browser. String event attributes still install nothing.
+   * Natively it is write-only: reading it back is a build error.
+   */
+  oninput: ((event: Event) => void) | null
   /**
    * @gea-host-read-ordinary-result
    * @gea-host-inert-read
@@ -825,9 +829,9 @@ export interface Element extends Node {
   matches(selector: string): boolean
   closest<E extends Element = Element>(selector: string): E | null
   /** @gea-host-no-property-writes */
-  querySelector(selector: string): Element | null
+  querySelector<E extends Element = Element>(selector: string): E | null
   /** @gea-host-fresh-ordinary-result */
-  querySelectorAll(selector: string): readonly Element[]
+  querySelectorAll<E extends Element = Element>(selector: string): readonly E[]
   className: string
   readonly children: readonly Element[]
   readonly classList: DOMTokenList
@@ -917,7 +921,7 @@ export interface Document {
    * @gea-host-call-ordinary-or-null
    * @gea-host-no-property-writes
    */
-  getElementById(id: string): Element | null
+  getElementById(id: string): globalThis.HTMLElement | null
   /**
    * @gea-host-call-ordinary-or-null
    * @gea-host-no-property-writes
@@ -4417,3 +4421,56 @@ declare global {
 export * from './runtime/i2c'
 export * from './runtime/sensor'
 export * from './runtime/device-power'
+
+// The HTML element interfaces for form controls, over the one native element (a
+// live NodeHandle). Members reflect the element's attributes as the HTML
+// standard defines them, and the handler properties install listeners.
+// `value` follows each element: an <output>'s is its text, a <select>'s is its
+// selected option's value.
+type GeaCoreElement = Element
+type GeaCoreEvent = Event
+declare global {
+  interface HTMLElement extends GeaCoreElement {
+    id: string
+    title: string
+    hidden: boolean
+    /** Handler properties replace the listener they installed before (null removes it); natively write-only. */
+    onclick: ((event: GeaCoreEvent) => void) | null
+    onchange: ((event: GeaCoreEvent) => void) | null
+  }
+  interface HTMLInputElement extends HTMLElement {
+    readonly type: string
+    name: string
+    disabled: boolean
+    checked: boolean
+    min: string
+    max: string
+    step: string
+    /** The value as an HTML valid floating-point number; NaN otherwise. */
+    readonly valueAsNumber: number
+  }
+  interface HTMLOptionElement extends HTMLElement {
+    label: string
+    disabled: boolean
+  }
+  interface HTMLSelectElement extends HTMLElement {
+    name: string
+    disabled: boolean
+    /** The option descendants, in tree order: a snapshot, not a live collection. */
+    readonly options: readonly HTMLOptionElement[]
+    /** @gea-host-no-property-writes */
+    add(option: HTMLOptionElement): void
+  }
+  interface HTMLOutputElement extends HTMLElement {
+    name: string
+  }
+  interface HTMLDetailsElement extends HTMLElement {
+    open: boolean
+    /** Natively write-only, as the other handler properties. */
+    ontoggle: ((event: GeaCoreEvent) => void) | null
+  }
+  interface OptionConstructor {
+    new (text: string, value: string): HTMLOptionElement
+  }
+  const Option: OptionConstructor
+}
