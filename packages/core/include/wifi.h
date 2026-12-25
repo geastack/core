@@ -26,6 +26,30 @@ public:
   virtual std::string mac() = 0;
   virtual void configure(const std::string &ssid,
                          const std::string &password) = 0;
+  // A join with new credentials whose outcome the app waits for. Unlike
+  // configure(), which retries for as long as the radio is on, the first join
+  // gives up after `timeoutMs` (or sooner, when the access point keeps
+  // refusing the password or cannot be found) and reports why in lastError().
+  // Once it has connected, the network is established and later drops
+  // reconnect as usual, one by the access point included (only a disconnect
+  // the driver asked for itself does not). `store`: on success the driver
+  // keeps the network for the next start, in place of the build-time one. A
+  // driver without runtime credentials treats it as configure().
+  virtual void join(const std::string &ssid, const std::string &password,
+                    bool store, double timeoutMs) {
+    (void)store;
+    (void)timeoutMs;
+    configure(ssid, password);
+  }
+  // Drops the stored network and disconnects.
+  virtual void forget() {}
+  virtual bool hasStoredNetwork() { return false; }
+  // "off", "connecting", "connected" or "failed".
+  virtual std::string status() { return connected() ? "connected" : "off"; }
+  // Why the last join() failed ("wrong-password", "no-ap-found", "timeout",
+  // "no-ip", "unavailable"), "" while it is under way or after it succeeded.
+  // Kept until the next join(), configure(), forget() or setEnabled(false).
+  virtual std::string lastError() { return {}; }
   virtual bool startAccessPoint(const std::string &, const std::string &) {
     return false;
   }
@@ -59,6 +83,12 @@ public:
   std::string ip() const;
   std::string mac() const;
   void configure(const std::string &ssid, const std::string &password) const;
+  void join(const std::string &ssid, const std::string &password, bool store,
+            double timeoutMs) const;
+  void forget() const;
+  bool hasStoredNetwork() const;
+  std::string status() const;
+  std::string lastError() const;
   bool startAccessPoint(const std::string &ssid,
                         const std::string &password) const;
   void stopAccessPoint() const;

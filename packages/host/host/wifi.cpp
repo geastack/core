@@ -46,6 +46,19 @@ void WifiBackend::configure(const std::string &ssid,
   wifi().configure(ssid, password);
 }
 
+void WifiBackend::join(const std::string &ssid, const std::string &password,
+                       bool store, double timeoutMs) {
+  wifi().join(ssid, password, store, timeoutMs);
+}
+
+void WifiBackend::forget() { wifi().forget(); }
+
+bool WifiBackend::hasStoredNetwork() { return wifi().hasStoredNetwork(); }
+
+std::string WifiBackend::status() { return wifi().status(); }
+
+std::string WifiBackend::lastError() { return wifi().lastError(); }
+
 bool WifiBackend::startAccessPoint(const std::string &ssid,
                                    const std::string &password) {
   return wifi().startAccessPoint(ssid, password);
