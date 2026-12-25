@@ -66,6 +66,10 @@ public:
 	// Forgets every cached text raster (they are keyed by font data address,
 	// which a replaced program reuses for different fonts).
 	static void invalidateTextRasterCache();
+	// Frees the internal-RAM stage large text is blitted from, for a subsystem
+	// that needs the memory; text then blits from PSRAM until
+	// invalidateTextRasterCache(). Call it on the render task.
+	static void releaseHotTextStage();
 	// Frees the rounded-rect coverage tables no frame is using (an app unmounting).
 	static void releaseShapeCaches();
 	static bool textRasterCacheEnabled();

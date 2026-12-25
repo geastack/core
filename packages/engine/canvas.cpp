@@ -252,6 +252,11 @@ inline int textSpriteBank()
 #define GEA_EMBEDDED_TEXT_SPRITE_HOT_STAGE_BYTES (12 * 1024)
 #endif
 #if GEA_EMBEDDED_TEXT_SPRITE_HOT_STAGE_BYTES > 0
+#ifndef GEA_EMBEDDED_TEXT_SPRITE_HOT_STAGE_DMA_HEADROOM_BYTES
+// Internal DMA memory that must stay free for radios, I2S and the display once
+// the hot stage is taken.
+#define GEA_EMBEDDED_TEXT_SPRITE_HOT_STAGE_DMA_HEADROOM_BYTES (32 * 1024)
+#endif
 struct HotTextSprite {
 	const TextSprite *owner = nullptr;
 	const std::int16_t *rowX0 = nullptr;
@@ -272,6 +277,15 @@ void adoptHotTextSprite(const TextSprite &s)
 	if (!hot.buf) {
 		if (hot.allocFailed) return;
 #ifdef ESP_PLATFORM
+		// The stage only makes the blit faster: without it the RLE blit reads
+		// from PSRAM.
+		const std::size_t freeDma =
+				heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+		if (freeDma < static_cast<std::size_t>(GEA_EMBEDDED_TEXT_SPRITE_HOT_STAGE_BYTES) +
+		                  static_cast<std::size_t>(GEA_EMBEDDED_TEXT_SPRITE_HOT_STAGE_DMA_HEADROOM_BYTES)) {
+			hot.allocFailed = true;
+			return;
+		}
 		// MALLOC_CAP_8BIT is load-bearing: INTERNAL alone lets the allocator hand
 		// back IRAM (its most-constrained matching heap) on the classic ESP32, and
 		// IRAM only supports 32-bit access — the RLE blit's byte reads then panic
@@ -617,11 +631,33 @@ void Canvas::invalidateTextRasterCache()
 	// The hot stage is 12 KB of internal RAM, allocated the first time a large
 	// label blits; the launcher an unloaded app returns to has none to spare.
 	gHotTextSprite.owner = nullptr;
+#ifdef ESP_PLATFORM
+	heap_caps_free(gHotTextSprite.buf);
+#else
 	std::free(gHotTextSprite.buf);
+#endif
 	gHotTextSprite.buf = nullptr;
 	gHotTextSprite.allocFailed = false;
 #endif
 #endif  // GEA_EMBEDDED_TEXT_SPRITE_CACHE
+}
+
+void Canvas::releaseHotTextStage()
+{
+#if GEA_EMBEDDED_TEXT_SPRITE_CACHE
+#if GEA_EMBEDDED_TEXT_SPRITE_HOT_STAGE_BYTES > 0
+	gHotTextSprite.owner = nullptr;
+	if (gHotTextSprite.buf) {
+#ifdef ESP_PLATFORM
+		heap_caps_free(gHotTextSprite.buf);
+#else
+		std::free(gHotTextSprite.buf);
+#endif
+		gHotTextSprite.buf = nullptr;
+	}
+	gHotTextSprite.allocFailed = true;
+#endif
+#endif
 }
 
 void Canvas::setTextSolidBackdrop(int rrggbb)
