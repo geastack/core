@@ -140,7 +140,8 @@ int main()
 	for (int step = 1; step <= 8 && ok; ++step) {
 		dispatchTouch(Phase::Move, true, x, y - step * 80);
 		pumpFrame(32 + step * 16);
-		ok = verifyScroll(step * 80);
+		// A drag gives up the 4px the engine waits for before it takes the gesture, once.
+		ok = verifyScroll(step * 80 - 4);
 	}
 	dispatchTouch(Phase::Up, false, x, y - 640);
 	if (!ok) return 1;

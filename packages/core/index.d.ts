@@ -293,8 +293,9 @@ export interface GeaWindow {
 }
 
 declare global {
-  var document: Document
-  var window: GeaWindow
+  // `const`: the compiler binds a host global only where the program cannot reassign it.
+  const document: Document
+  const window: GeaWindow
   interface GeaResourceTiming {
     readonly transferSize: number
     readonly initiatorType: string
@@ -609,7 +610,6 @@ export interface Style {
   bottom?: StyleLength
   zIndex?: number
   backgroundColor?: string
-  objectPosition?: string
   objectFit?: 'fill' | 'contain' | 'cover' | 'none' | 'scale-down'
   /** CSS image alignment on web; embedded image fitting currently centers the image. */
   objectPosition?: string
@@ -828,12 +828,6 @@ export interface Element extends Node {
   /** @gea-host-inert-read */
   readonly namespaceURI: string | null
   readonly prefix: string | null
-  /**
-   * The input handler property: assigning replaces the listener it installed
-   * before, as in a browser. String event attributes still install nothing.
-   * Natively it is write-only: reading it back is a build error.
-   */
-  oninput: ((event: Event) => void) | null
   /**
    * @gea-host-read-ordinary-result
    * @gea-host-inert-read
@@ -1390,7 +1384,7 @@ export interface SvgStopProps extends SvgPresentationProps {
 export interface GeaNode extends Node {}
 export interface GeaElement extends Element {}
 
-export interface GeaCanvasElement extends GeaElement {
+export interface GeaCanvasElement extends globalThis.HTMLElement {
   width: number
   height: number
   getContext(kind: '2d'): CanvasRenderingContext2D
@@ -4640,6 +4634,7 @@ declare global {
     /** Handler properties replace the listener they installed before (null removes it); natively write-only. */
     onclick: ((event: GeaCoreEvent) => void) | null
     onchange: ((event: GeaCoreEvent) => void) | null
+    oninput: ((event: GeaCoreEvent) => void) | null
   }
   interface HTMLInputElement extends HTMLElement {
     readonly type: string

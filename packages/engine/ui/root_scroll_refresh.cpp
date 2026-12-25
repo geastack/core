@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
 #include <vector>
 
 #ifndef GEA_EMBEDDED_TEXT_DIRTY_GUARD_PX
@@ -782,8 +783,19 @@ static HeaderDamage compareHeader(int height, int width, bool adjacent)
 			else if (c.type == DisplayCommandType::FillRoundedRect) save(c.fillRoundedRect);
 			else if (c.type == DisplayCommandType::DrawText && c.text.text &&
 			         std::strlen(c.text.text) < sizeof(next.text)) {
-				auto text = c.text;
-				text.text = nullptr;
+				// Entries are compared as bytes, and a copy of the command's struct
+				// carries its padding, which no recorder writes. Zero-initialised
+				// storage has zero padding, so the fields are assigned one by one.
+				std::remove_cv_t<decltype(c.text)> text{};
+				text.x = c.text.x; text.y = c.text.y; text.maxWidth = c.text.maxWidth;
+				text.color = c.text.color;
+				text.scale = c.text.scale;
+				text.align = c.text.align; text.textTransform = c.text.textTransform;
+				text.lineHeight = c.text.lineHeight; text.containerWidth = c.text.containerWidth;
+				text.fontId = c.text.fontId;
+				text.fontWeight = c.text.fontWeight; text.fontStretch = c.text.fontStretch;
+				text.whiteSpace = c.text.whiteSpace; text.textOverflow = c.text.textOverflow;
+				text.maxHeight = c.text.maxHeight; text.firstLineIndent = c.text.firstLineIndent;
 				save(text);
 				std::strcpy(next.text, c.text.text);
 			} else { previousCount = -1; return full; }

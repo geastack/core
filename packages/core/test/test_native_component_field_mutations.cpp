@@ -63,7 +63,7 @@ int main() {
 	auto &t = Tree::instance();
 	auto &d = Document::instance();
 	t.clear();
-	auto body = d.createView();
+	auto body = d.body();
 	__gea_top_level();
 	const int rootId = byId("fm-root");
 	assert(rootId >= 0);

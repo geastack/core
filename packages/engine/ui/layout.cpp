@@ -1329,7 +1329,10 @@ public:
 				Node &cn = nodes[children_[k]];
 				if (cn.type != NodeType::Text || hasExplicitWidth(cn)) continue;
 				const int fits = contentFinal - cn.computedStyle().margin[1] - cn.computedStyle().margin[3];
-				if (cn.layout.width > fits) cn.layout.width = clampInt16(std::max(fits, TextRenderer::maxContentWidth(cn)));
+				// Only ever narrower: wrapped text is narrower than its unwrapped content, and
+				// taking that content as the floor widened it past the box and onto one line.
+				if (cn.layout.width > fits)
+					cn.layout.width = clampInt16(std::max(fits, std::min<int>(cn.layout.width, TextRenderer::maxContentWidth(cn))));
 			}
 		}
 		return extent;
