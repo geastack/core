@@ -4527,7 +4527,11 @@ const defaultFontFace = readOption('--default-font-face')
 const effectiveFontSupersample = readOption('--font-supersample')
 const effectiveFontAtlasBits = readOption('--font-atlas-bits')
 const geaEmbeddedCompat = hasFlag('--gea-embedded-compat') || usesGeaEmbeddedCompat(appDir)
-const appleNative = !hasFlag('--no-apple-native') && (hasFlag('--apple-native') || usesAppleNative(appDir))
+// An import of @geastack/apple/* makes an app apple-native only when the build
+// is for an Apple platform. An app that also builds for a board keeps its AppKit
+// calls in code that runs on the Mac, and the Apple native bridge needs
+// CoreGraphics headers that a board's toolchain does not have.
+const appleNative = !hasFlag('--no-apple-native') && (hasFlag('--apple-native') || (applePlatform !== '' && usesAppleNative(appDir)))
 const reactApp = !geaEmbeddedCompat && !appleNative && isReactApp(appDir)
 const moduleGraphCompile = !moduleGraphCompileDisabled && (moduleGraphCompileRequested || geaEmbeddedCompat || appleNative || reactApp)
 const moduleGraphEnabled = moduleGraphOnly || moduleGraphCompile || !!moduleGraphOutOption
