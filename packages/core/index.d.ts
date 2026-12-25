@@ -3038,8 +3038,11 @@ export declare const Battery: BatteryController
 
 /**
  * Cryptography for device protocols and end-to-end links. Hashing, HMAC, HKDF,
- * AES-CTR and random bytes work everywhere; P-256 key agreement needs the
- * platform (macOS/iOS) -- check p256Supported().
+ * AES-CTR, AES-GCM and random bytes work everywhere. P-256 key agreement needs
+ * the platform: Apple (Security.framework) and ESP32 (mbedTLS) have it --
+ * check p256Supported(). On ESP32, randomBytes and p256GenerateKey draw from
+ * the hardware RNG, which ESP-IDF counts as a true RNG only while Wi-Fi or
+ * Bluetooth is running.
  */
 export interface CryptographyController {
   /** SHA-256 digest (32 bytes). */
@@ -3050,12 +3053,17 @@ export interface CryptographyController {
   hkdfSha256(keyMaterial: Uint8Array, salt: Uint8Array, info: Uint8Array, length: number): Uint8Array
   /** AES-128/192/256 in counter mode with a 16-byte big-endian counter block. Encrypting and decrypting are the same call; empty on a bad key or counter. */
   aesCtr(key: Uint8Array, counter: Uint8Array, data: Uint8Array): Uint8Array
+  /** AES-GCM with a 16- or 32-byte key, a 12-byte nonce and a 16-byte tag: the ciphertext followed by the tag, `plaintext.length + 16` bytes. `aad` is authenticated but not encrypted (pass an empty array for none). Never reuse a nonce with the same key. Empty on a bad key or nonce. */
+  aesGcmSeal(key: Uint8Array, nonce: Uint8Array, plaintext: Uint8Array, aad: Uint8Array): Uint8Array
+  /** Opens aesGcmSeal's output: the plaintext, or null when the tag does not verify (checked in constant time), `sealed` is shorter than 16 bytes, or the key or nonce is malformed. An empty plaintext is a valid result, so test for null, not for length. */
+  aesGcmOpen(key: Uint8Array, nonce: Uint8Array, sealed: Uint8Array, aad: Uint8Array): Uint8Array | null
   /** Cryptographically secure random bytes. */
   randomBytes(length: number): Uint8Array
   /** A new P-256 key pair: the 65-byte uncompressed public key (0x04 || X || Y) followed by the 32-byte private scalar, 97 bytes in all. Send the first 65 to the peer. Empty where P-256 is unsupported. */
   p256GenerateKey(): Uint8Array
-  /** ECDH: the 32-byte shared secret for our 97-byte key and the peer's 65-byte public key. */
+  /** ECDH: the 32-byte shared secret (the X coordinate) for our 97-byte key and the peer's 65-byte public key. Empty when either key is malformed, the peer's point is not on the curve, or P-256 is unsupported. */
   p256SharedSecret(privateKey: Uint8Array, peerPublicKey: Uint8Array): Uint8Array
+  /** Whether p256GenerateKey and p256SharedSecret work here: true on Apple platforms and ESP32. */
   p256Supported(): boolean
 }
 

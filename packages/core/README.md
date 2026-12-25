@@ -233,9 +233,14 @@ await write.writeValueWithoutResponse(new Uint8Array([4, 5]));
 
 ## Cryptography, Opus, files and menu bar mode
 
-- `Cryptography`: `sha256`, `hmacSha256`, `hkdfSha256`, `aesCtr` and
-  `randomBytes` everywhere; P-256 ECDH (`p256GenerateKey`, `p256SharedSecret`)
-  where `p256Supported()` is true (macOS, iOS). All bytes are `Uint8Array`.
+- `Cryptography`: `sha256`, `hmacSha256`, `hkdfSha256`, `aesCtr`, AES-GCM
+  (`aesGcmSeal`, `aesGcmOpen`) and `randomBytes` everywhere; P-256 ECDH
+  (`p256GenerateKey`, `p256SharedSecret`) where `p256Supported()` is true
+  (Apple platforms, ESP32). AES-GCM takes a 16- or 32-byte key, a 12-byte nonce
+  and additional data; `aesGcmSeal` returns the ciphertext followed by the
+  16-byte tag, and `aesGcmOpen` returns the plaintext or `null` when the tag
+  does not verify (an empty plaintext is a valid result). All bytes are
+  `Uint8Array`.
 - `Opus`: `createDecoder(sampleRate, channels)` and `decode(decoder, packets)`
   turn 48 kHz Opus packets, each prefixed with its 16-bit little-endian length,
   into 16-bit PCM. A decoder keeps its state between calls. macOS and iOS;

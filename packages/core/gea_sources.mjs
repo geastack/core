@@ -68,8 +68,18 @@ export function includeFlags(env = process.env) {
 }
 
 export function cSources(env = process.env) {
-  const { engine } = packageDirs(env)
-  return [join(engine, 'vendor/AnimatedGIF/AnimatedGIF.c')]
+  const { engine, host } = packageDirs(env)
+  return [
+    join(engine, 'vendor/AnimatedGIF/AnimatedGIF.c'),
+    // AES-GCM for Cryptography where the platform has none (every host but
+    // ESP-IDF): BearSSL's GCM, constant-time AES and GHASH, unmodified, in one
+    // directory so their quoted includes resolve with no include flag.
+    join(host, 'host/crypto_bearssl.c'),
+    ...[
+      'aes_ct', 'aes_ct_enc', 'aes_ct_ctr', 'aes_ct64', 'aes_ct64_enc', 'aes_ct64_ctr',
+      'ghash_ctmul', 'ghash_ctmul32', 'ghash_ctmul64', 'gcm', 'dec32le', 'enc32le'
+    ].map((name) => join(host, `vendor/bearssl/${name}.c`))
+  ]
 }
 
 export function cxxSources(env = process.env) {

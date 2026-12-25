@@ -54,6 +54,14 @@ const DOM_ELEMENT_METHOD_PRESENT = "(static_cast<int>(({receiver}).nodeType) == 
 // listed together -- the same "one runtime type, many declared names" join
 // `NODE_HANDLE_RECEIVER_TYPES` above states.
 const DOM_RECT_RECEIVER_TYPES = ["gea::host::DOMRect", "DOMRect"];
+// A `Uint8Array | null` result. The host answers bytes or nothing; the program
+// holds an optional typed array. The compiler adapts only a plain typed-array
+// result (hostTypedArrayResult), so a template that returns this does that
+// crossing itself, and its empty value is null.
+const NULLABLE_BYTES_RESULT = "gea::Optional<gea::Ref<gea::TypedArray<std::uint8_t>>>";
+const AES_GCM_OPEN_EMIT =
+  `([&]() -> ${NULLABLE_BYTES_RESULT} { auto gea_opened = gea::host::Cryptography.aesGcmOpen({args}); ` +
+  "if (!gea_opened) return {}; return gea::detail::hostTypedArrayResult<std::uint8_t>(std::move(*gea_opened)); }())";
 const WINDOW_EVENT_VALUE = "([] { const auto* event = gea::framework::events::EventListener::currentEvent(); using Event = gea::Optional<gea::framework::events::PointerEvent>; return event ? Event(*event) : Event{}; }())";
 
 const EVENT_RECEIVER_TYPES = [
@@ -1839,6 +1847,8 @@ export function createGeaHostShims(): HostShimDefinitions {
             hmacSha256: "gea::host::Cryptography.hmacSha256",
             hkdfSha256: "gea::host::Cryptography.hkdfSha256",
             aesCtr: "gea::host::Cryptography.aesCtr",
+            aesGcmSeal: "gea::host::Cryptography.aesGcmSeal",
+            aesGcmOpen: "gea::host::Cryptography.aesGcmOpen",
             randomBytes: "gea::host::Cryptography.randomBytes",
             p256GenerateKey: "gea::host::Cryptography.p256GenerateKey",
             p256SharedSecret: "gea::host::Cryptography.p256SharedSecret",
@@ -1849,6 +1859,8 @@ export function createGeaHostShims(): HostShimDefinitions {
             hmacSha256: "gea::host::Cryptography.hmacSha256",
             hkdfSha256: "gea::host::Cryptography.hkdfSha256",
             aesCtr: "gea::host::Cryptography.aesCtr",
+            aesGcmSeal: "gea::host::Cryptography.aesGcmSeal",
+            aesGcmOpen: "gea::host::Cryptography.aesGcmOpen",
             randomBytes: "gea::host::Cryptography.randomBytes",
             p256GenerateKey: "gea::host::Cryptography.p256GenerateKey",
             p256SharedSecret: "gea::host::Cryptography.p256SharedSecret",
@@ -4171,6 +4183,14 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "gea::host::Cryptography.aesCtr({args})",
               returnType: "std::vector<std::uint8_t>",
             },
+            aesGcmSeal: {
+              emit: "gea::host::Cryptography.aesGcmSeal({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            aesGcmOpen: {
+              emit: AES_GCM_OPEN_EMIT,
+              returnType: NULLABLE_BYTES_RESULT,
+            },
             randomBytes: {
               emit: "gea::host::Cryptography.randomBytes({args})",
               returnType: "std::vector<std::uint8_t>",
@@ -4204,6 +4224,14 @@ export function createGeaHostShims(): HostShimDefinitions {
             aesCtr: {
               emit: "gea::host::Cryptography.aesCtr({args})",
               returnType: "std::vector<std::uint8_t>",
+            },
+            aesGcmSeal: {
+              emit: "gea::host::Cryptography.aesGcmSeal({args})",
+              returnType: "std::vector<std::uint8_t>",
+            },
+            aesGcmOpen: {
+              emit: AES_GCM_OPEN_EMIT,
+              returnType: NULLABLE_BYTES_RESULT,
             },
             randomBytes: {
               emit: "gea::host::Cryptography.randomBytes({args})",
