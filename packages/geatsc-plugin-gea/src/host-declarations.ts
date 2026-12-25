@@ -233,6 +233,8 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ['gea::host::Cryptography.hmacSha256', geaHostDeclarations],
       ['gea::host::Cryptography.hkdfSha256', geaHostDeclarations],
       ['gea::host::Cryptography.aesCtr', geaHostDeclarations],
+      ['gea::host::Cryptography.aesGcmSeal', geaHostDeclarations],
+      ['gea::host::Cryptography.aesGcmOpen', geaHostDeclarations],
       ['gea::host::Cryptography.randomBytes', geaHostDeclarations],
       ['gea::host::Cryptography.p256GenerateKey', geaHostDeclarations],
       ['gea::host::Cryptography.p256SharedSecret', geaHostDeclarations],

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Portable cryptography for the `Cryptography` host API (host/crypto.h):
 // SHA-256 (FIPS 180-4), HMAC (RFC 2104), HKDF (RFC 5869) and AES-CTR
-// (FIPS 197 / SP 800-38A). P-256 and the random source come from the platform
-// through the crypto_platform hooks; the weak fallbacks below cover hosts
-// without one.
+// (FIPS 197 / SP 800-38A). AES-GCM, P-256 and the random source go through the
+// crypto_platform hooks; the weak fallbacks at the end cover hosts that do not
+// override them. ESP-IDF builds get every hook from host/crypto_esp.cpp.
 #include "host/crypto.h"
 
 #include <algorithm>
@@ -11,8 +11,16 @@
 #include <cstdio>
 #include <cstring>
 
-#if defined(ESP_PLATFORM)
-#include "esp_random.h"
+#if !defined(ESP_PLATFORM)
+// host/crypto_bearssl.c
+extern "C" {
+void gea_crypto_aes_gcm_seal(const unsigned char *key, std::size_t key_length, const unsigned char *nonce,
+                             const unsigned char *aad, std::size_t aad_length, unsigned char *data,
+                             std::size_t length, unsigned char *tag);
+int gea_crypto_aes_gcm_open(const unsigned char *key, std::size_t key_length, const unsigned char *nonce,
+                            const unsigned char *aad, std::size_t aad_length, unsigned char *data,
+                            std::size_t length, const unsigned char *tag);
+}
 #endif
 
 namespace gea::host {
@@ -277,6 +285,43 @@ CryptoBytes CryptographyFacade::aesCtr(const CryptoBytes &key, const CryptoBytes
   return output;
 }
 
+namespace {
+
+constexpr std::size_t kGcmTagLength = 16;
+// SP 800-38D: at most 2^39 - 256 bits of plaintext under one nonce.
+constexpr std::uint64_t kGcmMaxPlaintext = (std::uint64_t{1} << 36) - 32;
+
+bool aesGcmKeyAndNonce(const CryptoBytes &key, const CryptoBytes &nonce) {
+  return (key.size() == 16 || key.size() == 32) && nonce.size() == 12;
+}
+
+}  // namespace
+
+CryptoBytes CryptographyFacade::aesGcmSeal(const CryptoBytes &key, const CryptoBytes &nonce,
+                                           const CryptoBytes &plaintext, const CryptoBytes &aad) const {
+  if (!aesGcmKeyAndNonce(key, nonce) || std::uint64_t{plaintext.size()} > kGcmMaxPlaintext) return {};
+  CryptoBytes sealed;
+  if (!crypto_platform::aesGcmSeal(key, nonce, plaintext, aad, sealed) ||
+      sealed.size() != plaintext.size() + kGcmTagLength) {
+    return {};
+  }
+  return sealed;
+}
+
+std::optional<CryptoBytes> CryptographyFacade::aesGcmOpen(const CryptoBytes &key, const CryptoBytes &nonce,
+                                                          const CryptoBytes &sealed, const CryptoBytes &aad) const {
+  if (!aesGcmKeyAndNonce(key, nonce) || sealed.size() < kGcmTagLength ||
+      std::uint64_t{sealed.size() - kGcmTagLength} > kGcmMaxPlaintext) {
+    return std::nullopt;
+  }
+  CryptoBytes plaintext;
+  if (!crypto_platform::aesGcmOpen(key, nonce, sealed, aad, plaintext) ||
+      plaintext.size() != sealed.size() - kGcmTagLength) {
+    return std::nullopt;
+  }
+  return plaintext;
+}
+
 CryptoBytes CryptographyFacade::randomBytes(double length) const {
   const std::size_t wanted = length > 0 ? static_cast<std::size_t>(length) : 0;
   CryptoBytes bytes(wanted);
@@ -293,19 +338,47 @@ CryptoBytes CryptographyFacade::p256SharedSecret(const CryptoBytes &privateKey, 
 
 bool CryptographyFacade::p256Supported() const { return crypto_platform::p256Supported(); }
 
+#if !defined(ESP_PLATFORM)
 namespace crypto_platform {
+namespace {
+
+// BearSSL hands its inputs to memcpy even when they are empty, and memcpy
+// takes no null pointer; an empty vector's data() may be null.
+const unsigned char *bytesOf(const CryptoBytes &bytes) {
+  static const unsigned char none = 0;
+  return bytes.empty() ? &none : bytes.data();
+}
+
+}  // namespace
 
 __attribute__((weak)) bool randomFill(std::uint8_t *bytes, std::size_t length) {
-#if defined(ESP_PLATFORM)
-  esp_fill_random(bytes, length);
-  return true;
-#else
   FILE *source = std::fopen("/dev/urandom", "rb");
   if (!source) return false;
   const std::size_t read = std::fread(bytes, 1, length, source);
   std::fclose(source);
   return read == length;
-#endif
+}
+
+__attribute__((weak)) bool aesGcmSeal(const CryptoBytes &key, const CryptoBytes &nonce, const CryptoBytes &plaintext,
+                                      const CryptoBytes &aad, CryptoBytes &sealed) {
+  sealed.assign(plaintext.begin(), plaintext.end());
+  sealed.resize(plaintext.size() + 16);
+  gea_crypto_aes_gcm_seal(key.data(), key.size(), nonce.data(), bytesOf(aad), aad.size(), sealed.data(),
+                          plaintext.size(), sealed.data() + plaintext.size());
+  return true;
+}
+
+__attribute__((weak)) bool aesGcmOpen(const CryptoBytes &key, const CryptoBytes &nonce, const CryptoBytes &sealed,
+                                      const CryptoBytes &aad, CryptoBytes &plaintext) {
+  const std::size_t length = sealed.size() - 16;
+  plaintext.assign(sealed.begin(), sealed.begin() + static_cast<std::ptrdiff_t>(length));
+  unsigned char none = 0;
+  if (gea_crypto_aes_gcm_open(key.data(), key.size(), nonce.data(), bytesOf(aad), aad.size(),
+                              length ? plaintext.data() : &none, length, sealed.data() + length) != 1) {
+    plaintext.clear();
+    return false;
+  }
+  return true;
 }
 
 __attribute__((weak)) CryptoBytes p256GenerateKey() { return {}; }
@@ -315,4 +388,5 @@ __attribute__((weak)) CryptoBytes p256SharedSecret(const CryptoBytes &, const Cr
 __attribute__((weak)) bool p256Supported() { return false; }
 
 }  // namespace crypto_platform
+#endif
 }  // namespace gea::host

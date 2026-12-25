@@ -30,14 +30,21 @@ as a binary frame.
 
 Apple builds also compile the Objective-C++ backends listed by the source
 manifest's `objcxxSources()`: the CoreBluetooth GATT central
-(`host/bluetooth_central_apple.mm`), Security.framework P-256
-(`host/crypto_apple.mm`), the AudioToolbox Opus decoder (`host/opus_apple.mm`),
+(`host/bluetooth_central_apple.mm`), the Security.framework random source and
+P-256 (`host/crypto_apple.mm`), the AudioToolbox Opus decoder (`host/opus_apple.mm`),
 the app data directory (`host/files_apple.mm`), macOS menus
 (`host/menu_apple.mm`) and macOS menu bar mode (`host/menu_bar_apple.mm`).
 Each links its system framework through a Mach-O linker option, so targets
 need no framework list. Other hosts fall back to the weak defaults in
 `host/crypto.cpp`, `host/opus.cpp`, `host/files.cpp`, `host/menu.cpp` and
 `host/menu_bar.cpp`.
+
+`Cryptography`'s AES-GCM is BearSSL's (`vendor/bearssl`, unmodified, driven by
+`host/crypto_bearssl.c`; both in the manifest's `cSources()`) on every host but
+ESP-IDF. There `host/crypto.cpp` defines no platform hooks, and
+`host/crypto_esp.cpp`, which the ESP32 targets compile themselves with
+`mbedtls` in their requirements, supplies the hardware random source, AES-GCM
+and P-256 through mbedTLS's PSA Crypto API.
 
 `Menu` (`host/menu.h`) is the flat handle API under the TS `Menu` and
 `MenuItem` classes: `create`, `item(label, key, modifiers, role, onClick)`,
