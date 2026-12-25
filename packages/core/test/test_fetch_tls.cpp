@@ -2,11 +2,13 @@
 // fetch's TLS session resumption, the parts a desktop can check: the upload's
 // session cache (one entry per host:port, handed to one connection at a time,
 // the oldest freed when a new host needs room), the origin two URLs must share
-// before one offers the other's session, and where a redirect's Location points.
+// before one offers the other's session, where a redirect's Location points, and
+// the gate that lets one new connection at a time make its handshake.
 #include "host/fetch_tls.h"
 
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cstdio>
 #include <string>
 #include <thread>
@@ -126,6 +128,50 @@ void concurrent() {
   std::puts("session cache: four tasks at once OK");
 }
 
+// Waits up to two seconds for `flag`, so a broken gate fails an assert instead
+// of hanging the run.
+bool becomesTrue(const std::atomic<bool> &flag) {
+  for (int i = 0; i < 200 && !flag; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  return flag;
+}
+
+void connectGate() {
+  tls::ConnectGate gate;
+  tls::ConnectGate::Turn riding;
+  assert(!riding.held() && "a request on an open connection takes no turn");
+  riding.release();
+
+  tls::ConnectGate::Turn first(gate);
+  assert(first.held());
+  std::atomic<bool> second_connected{false};
+  std::thread second([&gate, &second_connected]() {
+    tls::ConnectGate::Turn turn(gate);
+    second_connected = true;
+    turn.release();
+    turn.release();
+    assert(!turn.held());
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  assert(!second_connected && "a second connect waits while the first one connects");
+  // Connected. The first request now sends and waits for its answer, still
+  // holding its Turn object, and the second connects meanwhile.
+  first.release();
+  assert(!first.held());
+  assert(becomesTrue(second_connected) && "a connected request holds up no other connect");
+  second.join();
+
+  // A connect that failed gives its turn back when its attempt ends.
+  { tls::ConnectGate::Turn failed(gate); }
+  std::atomic<bool> next_connected{false};
+  std::thread next([&gate, &next_connected]() {
+    tls::ConnectGate::Turn turn(gate);
+    next_connected = true;
+  });
+  assert(becomesTrue(next_connected));
+  next.join();
+  std::puts("connect gate: held only while connecting OK");
+}
+
 void origins() {
   assert(tls::origin("https://API.Example.com/v1/x?y=1") == "https://api.example.com:443");
   assert(tls::origin("HTTPS://api.example.com:443/") == "https://api.example.com:443");
@@ -158,6 +204,7 @@ int main() {
   giveBack();
   eviction();
   concurrent();
+  connectGate();
   origins();
   locations();
   assert(g_alive == 0 && "every session the cache held was freed once");
