@@ -519,18 +519,19 @@ class UploadStreamer {
     // -7 = buffer alloc, -8 = SD short-read (RAM/SD), -9 = TLS/socket write error.
     int failKind = 0;
     if (writeOk) {
-      // Read SD -> a DMA-capable INTERNAL buffer so the SDMMC driver streams
-      // directly into it. A PSRAM (or otherwise non-DMA) read target forces
-      // sdmmc to allocate a same-sized internal bounce buffer PER read. With
-      // WiFi up, internal DMA RAM is nearly exhausted (a few KB free) and
-      // fragments under sustained TLS load, so a large bounce alloc fails
-      // partway through a multi-MB upload (allocate_dma_buf NO_MEM); fread then
-      // returns 0 (indistinguishable from EOF) and we ship a body shorter than
-      // Content-Length -> the server waits for the rest -> no response ->
-      // "upload HTTP 0", consistently near the end. One small persistent
-      // internal buffer (read straight into it, no bounce) avoids that.
+      // The SD driver reads straight into DMA-capable internal RAM. For PSRAM
+      // it may allocate an internal bounce buffer on every read, which fails
+      // partway through a long upload when internal RAM is short, and fread
+      // then ends the file early. PSRAM is therefore only the fallback. It
+      // reads without such allocations on a mount with
+      // SDMMC_HOST_FLAG_ALLOC_ALIGNED_BUF and on a chip whose SD DMA reaches
+      // PSRAM. Don't ask for plain MALLOC_CAP_8BIT or MALLOC_CAP_INTERNAL: the
+      // block may be RTC fast memory, which DMA can't reach and the driver
+      // doesn't bounce.
       constexpr std::size_t kUploadChunk = 2048;
-      char *buffer = static_cast<char *>(heap_caps_malloc(kUploadChunk, MALLOC_CAP_DMA | MALLOC_CAP_8BIT));
+      char *buffer = static_cast<char *>(heap_caps_malloc_prefer(
+          kUploadChunk, 2, MALLOC_CAP_DMA | MALLOC_CAP_8BIT,
+          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT | MALLOC_CAP_CACHE_ALIGNED));
       if (buffer) {
         std::size_t n;
         while ((n = std::fread(buffer, 1, kUploadChunk, f)) > 0) {
