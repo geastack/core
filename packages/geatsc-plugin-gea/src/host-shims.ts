@@ -722,6 +722,8 @@ export function createGeaHostShims(): HostShimDefinitions {
           __gea_Magnetometer: "gea::host::Magnetometer",
           __gea_I2C: "gea::host::I2C",
           __gea_DevicePower: "gea::host::DevicePower",
+          // `System` (core runtime/system.ts) over the system control facade.
+          __gea_System: "gea::host::SystemControl",
           __gea_Uart: "gea::host::Uart",
           __gea_Led: "gea::host::Led",
           __gea_Clock: "gea::host::Clock",
@@ -1779,6 +1781,10 @@ export function createGeaHostShims(): HostShimDefinitions {
             close: "gea::host::I2C.close",
             transfer: "gea::host::I2C.transfer",
             submit: "gea::host::I2C.submit",
+          },
+          __gea_System: {
+            restart: "gea::host::SystemControl.restart",
+            factoryReset: "gea::host::SystemControl.factoryReset",
           },
           __gea_DevicePower: {
             sleep: "gea::host::DevicePower.sleep",

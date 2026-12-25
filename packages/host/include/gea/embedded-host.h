@@ -46,6 +46,7 @@
 #include "host/files.h"
 #include "host/menu.h"
 #include "host/system.h"
+#include "host/system_control.h"
 #include "host/menu_bar.h"
 #include "host/notify.h"
 #include "host/phone_link.h"
