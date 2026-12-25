@@ -192,6 +192,7 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ...geaBluetoothSpeakerHostMethods.map((method): [string, string[]] => [`gea::host::BluetoothSpeaker.${method}`, geaHostDeclarations]),
       ...['open', 'close', 'transfer'].map((method): [string, string[]] => [`gea::host::I2C.${method}`, geaHostDeclarations]),
       ...['sleep', 'reason', 'external', 'radioSleep'].map((method): [string, string[]] => [`gea::host::DevicePower.${method}`, geaHostDeclarations]),
+      ...['get', 'set', 'remove', 'clear', 'encrypted'].map((method): [string, string[]] => [`gea::host::SecureStore.${method}`, geaHostDeclarations]),
       ...geaUartHostMethods.map((method): [string, string[]] => [`gea::host::Uart.${method}`, geaHostDeclarations]),
       ...geaLedHostMethods.map((method): [string, string[]] => [`gea::host::Led.${method}`, geaHostDeclarations]),
       ...geaClockHostMethods.map((method): [string, string[]] => [`gea::host::Clock.${method}`, geaHostDeclarations]),
