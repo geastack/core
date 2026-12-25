@@ -118,7 +118,7 @@ export function geatscPlugin(): GeatscPlugin {
       const loaded = ir ?? loadIr(context.options, context.entry).ir
       return mergeAnalyzePatches(
         loaded ? capabilitiesToAnalyzePatch(loaded.hostCapabilities) : {},
-        analyzeSourceHostBindings(context.entry)
+        analyzeSourceHostBindings(context.entry, buildTarget(context.options))
       )
     },
     createCppBackend() {
@@ -159,7 +159,7 @@ export function geatscPlugin(): GeatscPlugin {
               activeIr.hostCapabilities.includes('dom') ||
               replacements.some((replacement) => !removableClassNames.has(replacement.className)) ||
               irUsesCanvas(activeIr, context.modules)
-            moduleFirstNeedsGeaDocumentRuntime = needsGeaDocumentRuntime(activeIr, entryPath)
+            moduleFirstNeedsGeaDocumentRuntime = needsGeaDocumentRuntime(activeIr, entryPath, buildTarget(context.options))
             const typedStoreAccessorTypes = typedStoreAccessorTypesForIr(activeIr)
             mergeTypedStoreAccessorTypes(typedStoreAccessorTypes, typedStoreAccessorTypesFromSource(combinedSource))
             const supportSource = generateModuleFirstGeaIrHeader(activeIr, irPath, context, {
@@ -1081,13 +1081,19 @@ function indent(source: string, prefix: string): string {
   return source.split(/\r?\n/).map((line) => `${prefix}${line}`).join('\n')
 }
 
-function needsGeaDocumentRuntime(ir: GeaIrBundleV1, entry: string | null): boolean {
+function needsGeaDocumentRuntime(ir: GeaIrBundleV1, entry: string | null, target: string): boolean {
   if (ir.hostCapabilities.includes('dom')) return true
   // `touch` is also a board capability. Direct canvas apps can use display
   // APIs without pulling the DOM/document event runtime.
   if (ir.components.length > 0) return true
   if (!entry) return false
-  return analyzeSourceHostBindings(entry).bindings?.includes('dom') ?? false
+  return analyzeSourceHostBindings(entry, target).bindings?.includes('dom') ?? false
+}
+
+/** The manifest target the build is for (`gea.target`: esp32, macos, ...), which picks the app's per-target module aliases. */
+function buildTarget(options: PluginOptionMap): string {
+  const value = options['gea.target']
+  return typeof value === 'string' ? value : ''
 }
 
 function generateHostDocumentNodeValueDeclaration(): string {

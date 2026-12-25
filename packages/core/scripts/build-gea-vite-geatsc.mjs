@@ -539,24 +539,35 @@ function resolveAppleNativeAliasModules(appDir) {
 // pulled a second copy of every module the replacement imports (a game's
 // board-specific index brought its own copy of a shared types module, and the
 // two copies of one record type refused to convert).
-function resolveAppModuleAliases(appDir, stagedAppDir = appDir) {
+//
+// `gea.targets.<target>.moduleAliases` adds aliases for one target (esp32,
+// macos, web, ...) and wins over a top-level alias for the same specifier. An
+// app for a Mac and a board can keep its Mac-only module on the Mac and
+// compile a stand-in into the firmware.
+function resolveAppModuleAliases(appDir, stagedAppDir = appDir, target = '') {
   let manifest = {}
   try {
     manifest = JSON.parse(fs.readFileSync(path.join(appDir, 'package.json'), 'utf8')).gea ?? {}
   } catch {
     return []
   }
-  const raw = manifest.moduleAliases
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return []
+  const declared = new Map()
+  const collect = (raw, field) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
+    for (const [specifier, file] of Object.entries(raw)) declared.set(specifier, { file, field })
+  }
+  collect(manifest.moduleAliases, 'gea.moduleAliases')
+  const targetConfig = target ? manifest.targets?.[target] : undefined
+  if (targetConfig && typeof targetConfig === 'object') collect(targetConfig.moduleAliases, `gea.targets.${target}.moduleAliases`)
   const aliases = []
-  for (const [specifier, target] of Object.entries(raw)) {
-    if (typeof target !== 'string' || !target) fail(`gea.moduleAliases["${specifier}"] must name a file inside the application or its node_modules`)
-    const original = path.resolve(appDir, target)
-    if (!fs.existsSync(original)) fail(`gea.moduleAliases["${specifier}"] does not exist: ${target}`)
+  for (const [specifier, { file, field }] of declared) {
+    if (typeof file !== 'string' || !file) fail(`${field}["${specifier}"] must name a file inside the application or its node_modules`)
+    const original = path.resolve(appDir, file)
+    if (!fs.existsSync(original)) fail(`${field}["${specifier}"] does not exist: ${file}`)
     // Staging copies the app's own sources, not its node_modules: an alias to
     // a package's TypeScript source (node_modules/@scope/pkg/src/index.ts)
     // has no staged copy, so it names the installed file itself.
-    const staged = path.resolve(stagedAppDir, target)
+    const staged = path.resolve(stagedAppDir, file)
     aliases.push({ specifier, replacement: fs.existsSync(staged) ? staged : fs.realpathSync(original) })
   }
   return aliases
@@ -621,7 +632,7 @@ function writeCompatViteConfig({ configPath, compatSrcDir, appDir, stagedAppDir,
   const geaThree = appleNative ? { geaThreeSrcDir: '', troikaThreeTextModule: '' } : resolveGeaThreeAliasModules(appDir)
   const q = (value) => JSON.stringify(value)
   const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
-  const appModuleAliases = resolveAppModuleAliases(appDir, stagedAppDir)
+  const appModuleAliases = resolveAppModuleAliases(appDir, stagedAppDir, geaTarget)
     .map(({ specifier, replacement }) => `      { find: new RegExp(${q('^' + escapeRegExp(specifier) + '$')}), replacement: ${q(replacement)} },\n`)
     .join('')
   // Compile the @geajs/core reactive runtime (Component/Store/compiler-runtime)

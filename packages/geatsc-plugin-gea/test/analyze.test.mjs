@@ -6,8 +6,8 @@ import test from 'node:test'
 import { analyzeSourceHostBindings as analyzeAllFeatures } from '../dist/analyze.js'
 // These assertions cover the pre-existing host/cache feature contract. Semantic
 // CSS elimination has separate end-to-end assertions below.
-function analyzeSourceHostBindings(entry) {
-  const result = analyzeAllFeatures(entry)
+function analyzeSourceHostBindings(entry, target) {
+  const result = analyzeAllFeatures(entry, target)
   return { ...result, features: result.features.filter(feature => !feature.startsWith('css-') && !feature.startsWith('node-') && !feature.startsWith('renderer-occlusion-') && !feature.startsWith('runtime-') && feature !== 'device-io-analysis-v1') }
 }
 
@@ -1462,6 +1462,20 @@ test('gea.moduleAliases redirect the scan to the module the build compiles', (t)
     'silent-audio.ts': "export function createContext() { return new WebSocket('ws://device.local/stream') }\n",
   })
   assert.deepEqual(analyzeSourceHostBindings(entry).bindings, ['websocket'])
+})
+
+test('a target\'s moduleAliases replace a module on that target only', (t) => {
+  const entry = app(t, {
+    'package.json': JSON.stringify({
+      gea: { moduleAliases: { companion: 'mac-companion.ts' }, targets: { esp32: { moduleAliases: { companion: 'board-companion.ts' } } } },
+    }),
+    'index.tsx': "import { start } from 'companion'\nstart()\n",
+    'mac-companion.ts': "export function start() { return new WebSocket('ws://mac.local/live') }\n",
+    'board-companion.ts': 'export function start() {}\n',
+  })
+  assert.deepEqual(analyzeSourceHostBindings(entry, 'macos').bindings, ['websocket'])
+  assert.deepEqual(analyzeSourceHostBindings(entry).bindings, ['websocket'])
+  assert.deepEqual(analyzeSourceHostBindings(entry, 'esp32').bindings, [])
 })
 
 test('device I/O is linked only for apps that use I2C or Power', t => {
