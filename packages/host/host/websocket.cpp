@@ -796,13 +796,14 @@ void sendWorker(void *arg) {
     const bool measureSendCpu = sendStarted - sendCpuAt >= std::chrono::seconds(1);
     const auto cpuBefore = measureSendCpu ? TaskCpuTelemetry::currentCpu() : 0;
 #endif
-    // TCP's initial retransmit timeout is 1.5 s. A 1 s application deadline
-    // aborted healthy connections before TCP could recover a single lost packet.
+    // TCP's first retransmit comes after 1.5 to 2 s and the second after twice
+    // that, so 10 s lets a healthy connection recover from two packets lost in
+    // a row. The same as network_timeout_ms.
     const auto sent = binary
         ? esp_websocket_client_send_bin(state->client, message.data(),
-              static_cast<int>(message.size()), pdMS_TO_TICKS(5000))
+              static_cast<int>(message.size()), pdMS_TO_TICKS(10000))
         : esp_websocket_client_send_text(state->client, message.data(),
-              static_cast<int>(message.size()), pdMS_TO_TICKS(5000));
+              static_cast<int>(message.size()), pdMS_TO_TICKS(10000));
     const auto sendMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - sendStarted).count();
 #if CONFIG_FREERTOS_USE_TRACE_FACILITY && CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS && CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER
@@ -867,7 +868,11 @@ void platform_open(NativeWebSocketHandle handle, const std::string &url, const s
   config.subprotocol = protocols.empty() ? nullptr : protocols.c_str();
   config.headers = headers.empty() ? nullptr : headers.c_str();
   config.task_stack = 8192;
-  config.buffer_size = 4096;
+  // Fits a full fragment and its masked frame header (up to 14 bytes) in one
+  // 4096-byte TLS record, mbedTLS's largest here. At 4096 each fragment would
+  // spill a few bytes into a record of their own.
+  config.buffer_size = 4080;
+  config.network_timeout_ms = 10000;
   config.disable_auto_reconnect = true;
 #if CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
   config.crt_bundle_attach = esp_crt_bundle_attach;
