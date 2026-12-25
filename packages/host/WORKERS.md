@@ -19,6 +19,9 @@ transport or microphone pipe API.
 - `navigator.mediaDevices.getUserMedia` and `MediaRecorder` called on a worker:
   the worker owns the stream and the recorder, the recorder's handlers run on
   the worker, and both stop when the worker ends.
+- `Files` and `Cryptography` called on a worker. On a board, a file call from a
+  task whose stack is in PSRAM, as a worker's is, runs on an internal-stack
+  task, as it does from the UI task.
 
 This is a subset of the browser Worker and structured-clone APIs. Arbitrary
 records, cyclic object graphs, classes, functions, typed-array messages, shared
