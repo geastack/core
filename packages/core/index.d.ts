@@ -4037,7 +4037,17 @@ export interface FetchResponse {
   bytes(): Uint8Array
 }
 
-/** @gea-host-no-property-writes */
+/**
+ * `fetch` on a background worker. Returns a job id, polled/collected with fetchReady/fetchResult/fetchRelease.
+ *
+ * On a board each https request logs one `tls` line: the origin, the worker, whether the request rode an open
+ * connection (`kept`) or offered a saved TLS session (`offered`), `connect_ms` and `total_ms`, the status,
+ * and internal RAM at the start, once connected and at the end (`int_free`, `fast_free`), with `int_min`
+ * and `psram_free`. A request that gets no response logs `tls failed` with esp-tls's error, the TLS error
+ * code and the certificate verify flags, which tell an untrusted chain from no network. The lines name the
+ * origin only, never a path or query. The workers log their priority and TLS settings once, when they start.
+ * @gea-host-no-property-writes
+ */
 export declare function fetchAsync(url: string, init?: FetchRequestInit): number
 /** @gea-host-no-property-writes */
 export declare function fetchReady(id: number): boolean
@@ -4065,9 +4075,10 @@ export interface FetchUploadInit {
  * adds headers. The URL may be http or https, on any port it names.
  * Async: returns a job id, polled/collected with fetchReady/fetchResult/fetchRelease.
  *
- * On a board the file streams from the card in 2 KB reads, never whole in RAM. A desktop host reads the
- * whole file into memory and sends it through its fetch backend. The web target has no device files: the
- * result is an empty response (status 0).
+ * On a board the file streams from the card in 2 KB reads, never whole in RAM, and an https upload logs the
+ * same `tls` lines as `fetchAsync`, with `kind=upload`. A desktop host reads the whole file into memory and
+ * sends it through its fetch backend. The web target has no device files: the result is an empty response
+ * (status 0).
  *
  * A failure before any response is a negative `status`: -13 a URL, method or header it will not send (a
  * scheme other than http or https, credentials in the URL, a header value with CR or LF), -10 no network,

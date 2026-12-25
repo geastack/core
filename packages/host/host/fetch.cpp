@@ -9,6 +9,7 @@
 #undef GEA_FETCH_RESTORE_CPP_VALUE_AVAILABLE
 #endif
 
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -68,6 +69,137 @@ std::string originOf(const std::string &url) {
   return path == std::string::npos ? url : url.substr(0, path);
 }
 
+// Which async worker this task is: 1 and up on the gea_fetch workers, 0 on
+// any other task that calls fetch.
+thread_local int g_fetch_worker = 0;
+
+// Free internal RAM, all of it and the DMA-capable part: what Wi-Fi, lwIP and
+// the SD driver need.
+struct HeapFigures {
+  unsigned internal = 0;
+  unsigned fast = 0;
+
+  static HeapFigures now() {
+    HeapFigures figures;
+    figures.internal = static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    figures.fast =
+        static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT));
+    return figures;
+  }
+};
+
+// The `tls` log line, one per https request (fetch or upload): how long the
+// connection took, whether it offered a saved session, how long the whole
+// request took, and internal RAM at the start, once connected and at the end.
+// A request that never got a response logs `tls failed` with esp-tls's error
+// and the certificate verify flags instead, which tells a chain that is not
+// trusted apart from no network. Both name the origin only: a URL's path or
+// query can be a credential (a presigned link). Plain http logs neither.
+class TlsRequestLog {
+ public:
+  TlsRequestLog(const char *kind, const gea::host::fetch_upload::Target &target)
+      : kind_(kind), https_(target.tls), origin_(originText(target)) {}
+
+  TlsRequestLog(const char *kind, const std::string &url) : kind_(kind) {
+    gea::host::fetch_upload::Target target;
+    if (gea::host::fetch_upload::parseUrl(url, target)) {
+      https_ = target.tls;
+      origin_ = originText(target);
+    } else {
+      // A URL the upload parser refuses (credentials in it, a space in the
+      // path) may still be one esp_http_client sends.
+      origin_ = originOf(url);
+      std::string scheme = origin_.substr(0, 8);
+      for (auto &c : scheme) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      https_ = scheme == "https://";
+    }
+  }
+
+  bool https() const { return https_; }
+
+  // An attempt starts; `offered` says it would offer a saved TLS session if it
+  // has to connect. One that rides a connection already open never calls
+  // markConnected(), and logs kept=1 and connect_ms=0.
+  void attempt(bool offered) {
+    offered_ = offered;
+    connected_ = false;
+    attempt_us_ = esp_timer_get_time();
+    connect_us_ = attempt_us_;
+    at_connect_ = HeapFigures::now();
+  }
+
+  void markConnected() {
+    connected_ = true;
+    connect_us_ = esp_timer_get_time();
+    at_connect_ = HeapFigures::now();
+  }
+
+  void finish(int status) const {
+    if (!https_) return;
+    const HeapFigures end = HeapFigures::now();
+    const std::int64_t now = esp_timer_get_time();
+    ESP_LOGI("gea::host::fetch",
+             "tls origin=%s kind=%s worker=%d kept=%d offered=%d connect_ms=%lld total_ms=%lld status=%d "
+             "int_free=%u/%u/%u fast_free=%u/%u/%u int_min=%u psram_free=%u",
+             origin_.c_str(), kind_, g_fetch_worker, connected_ ? 0 : 1, offered_ ? 1 : 0,
+             static_cast<long long>((connect_us_ - attempt_us_) / 1000), static_cast<long long>((now - start_us_) / 1000),
+             status, start_.internal, at_connect_.internal, end.internal, start_.fast, at_connect_.fast, end.fast,
+             static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
+  }
+
+  // `err` is the call's own error; esp-tls's last error, when it kept one, is
+  // the more precise cause and is logged instead.
+  void failed(esp_err_t err, esp_tls_t *tls) const {
+    if (!https_) return;
+    int code = 0;
+    int flags = 0;
+    esp_tls_error_handle_t errors = nullptr;
+    esp_err_t tls_err = ESP_OK;
+    if (tls && esp_tls_get_error_handle(tls, &errors) == ESP_OK && errors) {
+      tls_err = esp_tls_get_and_clear_last_error(errors, &code, &flags);
+    }
+    logFailure(err, tls_err, code, flags);
+  }
+
+  void failed(esp_err_t err, esp_http_client_handle_t client) const {
+    if (!https_) return;
+    int code = 0;
+    int flags = 0;
+    const esp_err_t tls_err = esp_http_client_get_and_clear_last_tls_error(client, &code, &flags);
+    logFailure(err, tls_err, code, flags);
+  }
+
+ private:
+  void logFailure(esp_err_t err, esp_err_t tls_err, int code, int flags) const {
+    if (tls_err >= ESP_ERR_ESP_TLS_BASE && tls_err < ESP_ERR_ESP_TLS_BASE + 0x100) err = tls_err;
+    ESP_LOGW("gea::host::fetch",
+             "tls failed origin=%s kind=%s worker=%d offered=%d err=%s tls_code=-0x%04X verify_flags=0x%x",
+             origin_.c_str(), kind_, g_fetch_worker, offered_ ? 1 : 0, esp_err_to_name(err),
+             static_cast<unsigned>(code < 0 ? -code : code), static_cast<unsigned>(flags));
+  }
+
+  static std::string originText(const gea::host::fetch_upload::Target &target) {
+    const std::string host = target.host.find(':') != std::string::npos ? "[" + target.host + "]" : target.host;
+    return std::string(target.tls ? "https://" : "http://") + host + ":" + std::to_string(target.port);
+  }
+
+  const char *kind_;
+  bool https_ = false;
+  std::string origin_;
+  bool connected_ = false;
+  bool offered_ = false;
+  std::int64_t start_us_ = esp_timer_get_time();
+  std::int64_t attempt_us_ = start_us_;
+  std::int64_t connect_us_ = start_us_;
+  HeapFigures start_ = HeapFigures::now();
+  HeapFigures at_connect_ = start_;
+};
+
+// The request esp_http_client_perform() is running on this task, for the
+// connect event below.
+thread_local TlsRequestLog *g_tls_log = nullptr;
+
 void dropCachedClient() {
   if (g_client) {
     esp_http_client_cleanup(g_client);  // closes the socket + frees the handle
@@ -122,6 +254,8 @@ thread_local BodyAccumulator g_body;
 esp_err_t onHttpEvent(esp_http_client_event_t *evt) {
   if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data_len > 0) {
     g_body.append(static_cast<const char *>(evt->data), evt->data_len);
+  } else if (evt->event_id == HTTP_EVENT_ON_CONNECTED && g_tls_log) {
+    g_tls_log->markConnected();
   }
   return ESP_OK;
 }
@@ -175,6 +309,7 @@ class FetchResponseBuilder {
     // instead of waiting out lwip's multi-RTO retransmit (~15s). Default callers
     // (weather, nominatim) leave it 0 and keep the full timeout_ms.
     const int effective_timeout_ms = init_.timeout_ms > 0 ? init_.timeout_ms : timeout_ms;
+    TlsRequestLog tls_log("fetch", url_);
 
     for (int attempt = 0; attempt < 2; ++attempt) {
       // Serialize COLD connections only: a TLS handshake needs ~50KB of INTERNAL
@@ -226,7 +361,10 @@ class FetchResponseBuilder {
                                        static_cast<int>(init_.body.size()));
       }
 
+      tls_log.attempt(false);
+      g_tls_log = &tls_log;
       const esp_err_t err = esp_http_client_perform(client);
+      g_tls_log = nullptr;
       if (err != ESP_OK) {
         ESP_LOGE(logTag(), "perform failed for %s: %s%s", url_.c_str(), esp_err_to_name(err),
                  reuse ? " (reused connection went stale; retrying on a fresh one)" : "");
@@ -244,9 +382,11 @@ class FetchResponseBuilder {
           // Preserve the body already delivered to our event handler.
           ESP_LOGW(logTag(), "HTTP rejection status=%d bytes=%u", status,
             static_cast<unsigned>(result.body.size()));
+          tls_log.finish(status);
           dropCachedClient();
           return result;
         }
+        tls_log.failed(err, client);
         dropCachedClient();
         if (reuse) {
           // The parked socket died inside the reuse window — retry exactly once
@@ -269,6 +409,7 @@ class FetchResponseBuilder {
       result.ok = result.status >= 200.0 && result.status < 300.0;
       ESP_LOGI(logTag(), "%s %s -> %.0f %u bytes", init_.method.c_str(), url_.c_str(), result.status,
                static_cast<unsigned>(result.body.size()));
+      tls_log.finish(static_cast<int>(result.status));
       return result;
     }
     return result;
@@ -384,6 +525,8 @@ class FetchHost {
     dropCachedClient();
     g_body.release();
   }
+  // Names the calling task in the tls log lines: the async workers are 1 and up.
+  static void setWorker(int worker) { g_fetch_worker = worker; }
 };
 
 // Streaming upload over a raw socket (esp_tls: TLS for https, plain TCP for
@@ -496,19 +639,23 @@ class UploadStreamer {
     if (target.tls) cfg.crt_bundle_attach = esp_crt_bundle_attach;
 #endif
     cfg.timeout_ms = 300000;
+    TlsRequestLog tls_log("upload", target);
     esp_tls_t *tls = esp_tls_init();
     if (!tls) {
       std::fclose(f);
       return result;
     }
+    tls_log.attempt(false);
     if (esp_tls_conn_new_sync(host.c_str(), static_cast<int>(host.size()), target.port, &cfg, tls) != 1) {
       ESP_LOGE("gea::host::fetch", "uploadFile: %s connect to %s:%d failed", target.tls ? "TLS" : "TCP", host.c_str(),
                target.port);
+      tls_log.failed(ESP_FAIL, tls);
       esp_tls_conn_destroy(tls);
       std::fclose(f);
       result.status = -12;  // TLS/TCP connect failed (link up but couldn't reach host)
       return result;
     }
+    tls_log.markConnected();
 
     // Always holds a User-Agent and an Accept: some servers reject a request
     // without them.
@@ -575,6 +722,7 @@ class UploadStreamer {
       esp_tls_conn_destroy(tls);
       // -9 default covers head/prefix write failures (the only other writeOk path).
       result.status = failKind ? failKind : -9;
+      tls_log.finish(static_cast<int>(result.status));
       return result;
     }
 
@@ -617,6 +765,7 @@ class UploadStreamer {
     ESP_LOGI("gea::host::fetch", "upload %s -> %.0f (body=%u total=%u file=%ld)", where.c_str(),
              result.status, static_cast<unsigned>(result.body.size()),
              static_cast<unsigned>(resp.size()), fileSize);
+    tls_log.finish(static_cast<int>(result.status));
     if (!result.ok) {
       ESP_LOGW("gea::host::fetch", "upload error resp: %.300s", resp.c_str());
     }
@@ -1055,6 +1204,19 @@ void runAsyncFetchJob(const std::shared_ptr<AsyncFetchJob> &job) {
 constexpr uint32_t kAsyncFetchStackBytes = 32768;
 constexpr UBaseType_t kAsyncFetchQueueDepth = 16;
 constexpr int kAsyncFetchWorkers = 2;
+constexpr UBaseType_t kAsyncFetchPriority = 5;
+
+// What the workers' TLS can do, for the log line they start with.
+#if defined(CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY)
+constexpr int kCrossSignedVerify = 1;
+#else
+constexpr int kCrossSignedVerify = 0;
+#endif
+#if defined(CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS)
+constexpr int kSessionTickets = 1;
+#else
+constexpr int kSessionTickets = 0;
+#endif
 
 // A small pool of long-lived workers runs the async fetches. A task per request needed a fresh contiguous
 // 32 KB stack each time, which a long-running app with fragmented PSRAM eventually cannot find: the
@@ -1062,6 +1224,8 @@ constexpr int kAsyncFetchWorkers = 2;
 // worker keeps short requests moving while a long upload or download holds the first.
 void asyncFetchWorker(void *raw) {
   auto queue = static_cast<QueueHandle_t>(raw);
+  static std::atomic<int> nextWorker{1};
+  gea::framework::host::FetchHost::setWorker(nextWorker.fetch_add(1));
   for (;;) {
     std::shared_ptr<AsyncFetchJob> *payload = nullptr;
     if (xQueueReceive(queue, &payload, portMAX_DELAY) != pdTRUE) continue;
@@ -1086,14 +1250,16 @@ QueueHandle_t asyncFetchQueue() {
 
   int started = 0;
   for (int i = 0; i < kAsyncFetchWorkers; ++i) {
-    const BaseType_t ok = xTaskCreateWithCaps(asyncFetchWorker, "gea_fetch", kAsyncFetchStackBytes, created, 5,
-                                              nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    const BaseType_t ok = xTaskCreateWithCaps(asyncFetchWorker, "gea_fetch", kAsyncFetchStackBytes, created,
+                                              kAsyncFetchPriority, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (ok == pdPASS) ++started;
   }
   if (started == 0) {
     vQueueDelete(created);
     return nullptr;
   }
+  ESP_LOGI("gea::host::fetch", "fetch workers priority=%u cross_signed=%d tickets=%d",
+           static_cast<unsigned>(kAsyncFetchPriority), kCrossSignedVerify, kSessionTickets);
 
   queue = created;
   return queue;
