@@ -103,6 +103,17 @@ fs.writeFileSync(
   font-family: 'Bebas Neue';
   font-size: 60px;
 }
+
+.shared-extended {
+  font-family: 'Bebas Neue';
+  font-size: 70px;
+  --gea-font-charset: 'A\\00e9\\00fc';
+}
+
+.shared-extended-plain {
+  font-family: 'Bebas Neue';
+  font-size: 70px;
+}
 `,
 )
 
@@ -146,6 +157,23 @@ for (const codepoint of [0x00b5, 0x00b7, 0x2212]) {
 // The ten digits, the escaped em dash, and the space and `?` every atlas keeps.
 assert.equal(atlasGlyphCounts.get(100), 13, 'a charset narrows its own atlas, honouring CSS escapes')
 assert.equal(atlasGlyphCounts.get(120), baselineGlyphCount, 'one rule without a charset widens the shared atlas back')
+assert.equal(
+  atlasGlyphCounts.get(140),
+  baselineGlyphCount + 2,
+  'a shared atlas with an unrestricted rule keeps non-baseline codepoints from named charsets',
+)
+const extendedFontId = [...charsetGenerated.matchAll(/font_data_(\d+)\s*=\s*\{\s*(?:\.id = )?\d+,\s*(?:\.sizePx = )?(\d+),/g)]
+  .find((match) => Number(match[2]) === 140)[1]
+const extendedGlyphTable = charsetGenerated.match(
+  new RegExp(`font_glyphs_${extendedFontId}\\[\\d+\\] = \\{([\\s\\S]*?)\\n\\};`),
+)[1]
+for (const codepoint of [0x00e9, 0x00fc]) {
+  assert.match(
+    extendedGlyphTable,
+    new RegExp(`U\\+${codepoint.toString(16).toUpperCase().padStart(4, '0')}\\b`),
+    `extended shared atlas keeps U+${codepoint.toString(16).toUpperCase()}`,
+  )
+}
 
 // A face's `unicode-range` adds the characters the font has to every atlas that
 // names no charset of its own. This font has both letters s with a cedilla and no
@@ -170,13 +198,15 @@ const generateRange = (unicodeRange, ...options) => {
 fs.writeFileSync(path.join(rangeCss, 'styles.css'), `
 .title { font-family: 'Bebas Neue'; font-size: 30px }
 .clock { font-family: 'Bebas Neue'; font-size: 60px; --gea-font-charset: '0123456789:' }
+.price { font-family: 'Bebas Neue'; font-size: 70px; --gea-font-charset: '\\00e9' }
+.plain { font-family: 'Bebas Neue'; font-size: 70px }
 `)
 const rangeGlyphCounts = (source) =>
   [...source.matchAll(/font_glyphs_\d+\[(\d+)\]/g)].map((match) => Number(match[1])).sort((a, b) => a - b)
 assert.deepEqual(
   rangeGlyphCounts(generateRange('U+0020-007E, U+015E-015F, U+04??')),
-  [13, baselineGlyphCount + 2],
-  'unicode-range adds the letters the font has, and leaves a closed charset alone',
+  [13, baselineGlyphCount + 2, baselineGlyphCount + 3],
+  'unicode-range adds the letters the font has, also to an atlas shared with a charset, and leaves a closed charset alone',
 )
 assert.match(
   generateRange('U+15F', '--runtime-ttf-fonts').match(/kRuntimeTtfDeclaredCodepoints\[\] = \{([^}]*)\}/)[1],

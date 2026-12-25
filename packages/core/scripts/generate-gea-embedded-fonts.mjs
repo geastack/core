@@ -188,13 +188,17 @@ function parseFontCharset(value) {
   return codepoints;
 }
 
-// null is "unrestricted", and it wins: a size is one atlas however many rules
-// ask for it, so a single rule naming that size without a charset has to take
-// the atlas back to the baseline. Narrowing on the strength of the rules that
-// opted in would render the other rules' text as `?`.
+// null is a rule without a charset, which needs the whole baseline. One atlas
+// serves every rule with the same family and size, so it holds what each of them
+// asks for: a rule without a charset adds the baseline, and a charset keeps its
+// characters beyond the baseline, which would otherwise render as `?`.
+// `unrestricted` marks an atlas that also serves a rule without a charset, and
+// so holds the face's `unicode-range` too.
 function mergeCharsets(a, b) {
-  if (a === null || b === null) return null;
-  return new Set([...a, ...b]);
+  if (a === null && b === null) return null;
+  const merged = new Set([...(a ?? baselineCodepoints()), ...(b ?? baselineCodepoints())]);
+  merged.unrestricted = a === null || b === null || a.unrestricted || b.unrestricted;
+  return merged;
 }
 
 function findCssFiles(dir, pattern = /\.css$/) {
@@ -1015,7 +1019,7 @@ function rasterizeFont(
   const codepoints = charset
     ? [...charset].sort((a, b) => a - b)
     : baselineCodepoints();
-  if (!charset && declared) {
+  if ((!charset || charset.unrestricted) && declared) {
     const baseline = new Set(codepoints);
     for (const cp of [...declared].sort((a, b) => a - b))
       if (!baseline.has(cp) && font.charToGlyphIndex(String.fromCodePoint(cp)) !== 0)
