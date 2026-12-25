@@ -16,6 +16,9 @@ transport or microphone pipe API.
 - String or `ArrayBuffer` message data, including a typed union of those types.
 - Transfer lists containing `ArrayBuffer` and `MessagePort`; transferred ports
   arrive in `event.ports`.
+- `navigator.mediaDevices.getUserMedia` and `MediaRecorder` called on a worker:
+  the worker owns the stream and the recorder, the recorder's handlers run on
+  the worker, and both stop when the worker ends.
 
 This is a subset of the browser Worker and structured-clone APIs. Arbitrary
 records, cyclic object graphs, classes, functions, typed-array messages, shared

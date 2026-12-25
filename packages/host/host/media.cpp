@@ -23,6 +23,7 @@
 #include "platform/internal_stack.h"
 
 #ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #endif
 
@@ -32,7 +33,61 @@
 #include <sys/types.h>
 #endif
 
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <new>
+
 namespace gea::host {
+
+// Recorded audio waiting for the app. On a chip with PSRAM it lives only there, so capture never
+// takes internal or DMA-capable RAM; a chip without PSRAM uses its ordinary heap. A failed
+// allocation throws, and the capture path counts the samples it could not keep.
+template <typename T>
+struct RecorderAllocator {
+  using value_type = T;
+  RecorderAllocator() = default;
+  template <typename U> RecorderAllocator(const RecorderAllocator<U> &) {}
+  T *allocate(std::size_t count) {
+#ifdef ESP_PLATFORM
+    static const bool psram = heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0;
+    void *memory = heap_caps_malloc(count * sizeof(T), psram ? MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT : MALLOC_CAP_8BIT);
+#else
+    void *memory = std::malloc(count * sizeof(T));
+#endif
+    if (!memory) throw std::bad_alloc();
+    return static_cast<T *>(memory);
+  }
+  void deallocate(T *memory, std::size_t) {
+#ifdef ESP_PLATFORM
+    heap_caps_free(memory);
+#else
+    std::free(memory);
+#endif
+  }
+  template <typename U> bool operator==(const RecorderAllocator<U> &) const { return true; }
+};
+
+namespace media {
+struct RecordedChunk {
+  std::vector<std::int16_t, RecorderAllocator<std::int16_t>> pcm;
+  // The 44-byte header of a WAV whose length is not known yet, on the first chunk of an audio/wav
+  // recording; empty otherwise.
+  std::vector<std::uint8_t, RecorderAllocator<std::uint8_t>> header;
+  // Samples dropped just before this chunk's first one.
+  std::uint64_t droppedBefore = 0;
+
+  std::size_t byteSize() const { return header.size() + pcm.size() * sizeof(std::int16_t); }
+  std::vector<std::uint8_t> bytes() const {
+    std::vector<std::uint8_t> out(byteSize());
+    if (!header.empty()) std::memcpy(out.data(), header.data(), header.size());
+    // PCM is little-endian 16-bit, as in the WAV, on every target GeaStack builds for.
+    if (!pcm.empty()) std::memcpy(out.data() + header.size(), pcm.data(), pcm.size() * sizeof(std::int16_t));
+    return out;
+  }
+};
+}  // namespace media
 
 namespace {
 
@@ -101,6 +156,8 @@ struct StreamState {
   NativeMediaTrackHandle ownedTrack = 0;
 };
 
+using ChunkPtr = std::shared_ptr<media::RecordedChunk>;
+
 struct RecorderState {
   std::string id;
   NativeMediaStreamHandle stream = 0;
@@ -115,7 +172,50 @@ struct RecorderState {
   std::size_t samplesWritten = 0;
   bool writeFailed = false;
   bool defaultPath = false;
+  // The context that created the recorder: its handlers run there.
+  std::weak_ptr<workers::Context> owner;
+  // start(timeslice) without a path: the recording goes to the app in memory, one chunk per timeslice.
+  bool chunked = false;
+  std::size_t sliceSamples = 0;
+  ChunkPtr filling;
+  std::deque<ChunkPtr, RecorderAllocator<ChunkPtr>> ready;
+  bool headerPending = false;
+  // A delivery task is queued on the owner, or running there.
+  bool deliveryPosted = false;
+  // Stopped by its track or stream ending: the owner fires `stop` after the last chunk.
+  bool stopPending = false;
+  std::uint64_t droppedPending = 0;
+  std::uint64_t droppedTotal = 0;
 };
+
+struct RecorderHandlers {
+  std::function<void(MediaRecorderDataEvent)> data;
+  std::function<void()> stop;
+  std::function<void(MediaRecorderErrorEvent)> error;
+};
+
+// Handlers hold the app's closures: they are set, called and released on the recorder's owner, and
+// destroyed outside this lock.
+std::mutex &handlersMutex() {
+  static std::mutex m;
+  return m;
+}
+
+std::unordered_map<NativeMediaRecorderHandle, RecorderHandlers> &handlersTable() {
+  static std::unordered_map<NativeMediaRecorderHandle, RecorderHandlers> table;
+  return table;
+}
+
+void releaseRecorderHandlers(NativeMediaRecorderHandle handle) {
+  RecorderHandlers retired;
+  {
+    std::lock_guard<std::mutex> lock(handlersMutex());
+    auto it = handlersTable().find(handle);
+    if (it == handlersTable().end()) return;
+    retired = std::move(it->second);
+    handlersTable().erase(it);
+  }
+}
 
 std::unordered_map<NativeMediaStreamHandle, StreamState> &streamTable() {
   static std::unordered_map<NativeMediaStreamHandle, StreamState> table;
@@ -465,6 +565,274 @@ std::vector<std::uint8_t> readFileBytes(const std::string &path) {
   return result;
 }
 
+// --- Recording in memory: start(timeslice) without a path -------------------------------------------
+//
+// The capture task only copies samples into PSRAM chunks under the media lock and, when a chunk fills,
+// queues one delivery on the recorder's owner. It never waits on the app. The owner hands the chunks to
+// `ondataavailable` one per task, in order. When the app falls behind and the backlog reaches
+// kRecorderBacklogBytes, the full chunk waits and new samples are dropped and counted; the count goes to
+// `onerror` just before the chunk that follows the gap.
+
+// Audio shorter than this per timeslice would only add tasks: one capture frame on a board is 20 ms.
+constexpr double kMinRecorderTimesliceMs = 20.0;
+
+bool isWavMimeType(const std::string &mimeType) {
+  return mimeType.empty() || mimeType == "audio/wav" || mimeType == "audio/wave" || mimeType == "audio/x-wav" ||
+         mimeType.rfind("audio/wav;", 0) == 0;
+}
+
+void putLe16(std::uint8_t *out, std::uint16_t value) {
+  out[0] = static_cast<std::uint8_t>(value & 0xffu);
+  out[1] = static_cast<std::uint8_t>((value >> 8) & 0xffu);
+}
+
+void putLe32(std::uint8_t *out, std::uint32_t value) {
+  for (int i = 0; i < 4; ++i) out[i] = static_cast<std::uint8_t>((value >> (8 * i)) & 0xffu);
+}
+
+// A 16-bit PCM WAV header whose RIFF and data sizes say "unknown length" (0xFFFFFFFF), as a recording
+// streamed while it is made carries.
+void streamingWavHeader(std::uint8_t *out, int sampleRate, int channels) {
+  const std::uint16_t channelCount = static_cast<std::uint16_t>(channels <= 0 ? 1 : channels);
+  const std::uint32_t rate = static_cast<std::uint32_t>(sampleRate <= 0 ? kDefaultRecorderSampleRate : sampleRate);
+  const std::uint16_t blockAlign = static_cast<std::uint16_t>(channelCount * 2);
+  std::memcpy(out, "RIFF", 4);
+  putLe32(out + 4, 0xffffffffu);
+  std::memcpy(out + 8, "WAVE", 4);
+  std::memcpy(out + 12, "fmt ", 4);
+  putLe32(out + 16, 16);
+  putLe16(out + 20, 1);
+  putLe16(out + 22, channelCount);
+  putLe32(out + 24, rate);
+  putLe32(out + 28, rate * blockAlign);
+  putLe16(out + 32, blockAlign);
+  putLe16(out + 34, 16);
+  std::memcpy(out + 36, "data", 4);
+  putLe32(out + 40, 0xffffffffu);
+}
+
+std::size_t maxReadyChunks(const RecorderState &recorder) {
+  const auto sliceBytes = recorder.sliceSamples * sizeof(std::int16_t);
+  // The chunk being filled counts too; at least one more may wait.
+  return std::max<std::size_t>(1, media::kRecorderBacklogBytes / sliceBytes - 1);
+}
+
+// A new, empty chunk, with room for a whole timeslice unless it is an empty last one; null when
+// memory ran out.
+ChunkPtr newRecorderChunk(RecorderState &recorder, bool forSamples = true) {
+  try {
+    auto chunk = std::allocate_shared<media::RecordedChunk>(RecorderAllocator<media::RecordedChunk>{});
+    if (forSamples) chunk->pcm.reserve(recorder.sliceSamples);
+    if (recorder.headerPending) {
+      chunk->header.resize(44);
+      streamingWavHeader(chunk->header.data(), static_cast<int>(recorder.sampleRate), static_cast<int>(recorder.channels));
+      recorder.headerPending = false;
+    }
+    return chunk;
+  } catch (const std::bad_alloc &) {
+    return nullptr;
+  }
+}
+
+void deliverRecorderChunk(NativeMediaRecorderHandle handle);
+
+// Queues one delivery on the owner unless one is already queued. Called with mediaMutex() held; the
+// owner's queue takes its own lock and never calls back into media.
+void postRecorderDelivery(NativeMediaRecorderHandle handle, RecorderState &recorder) {
+  if (recorder.deliveryPosted) return;
+  const auto owner = recorder.owner.lock();
+  if (!owner || owner->stopped()) return;
+  recorder.deliveryPosted = owner->post([handle] { deliverRecorderChunk(handle); });
+}
+
+void dropRecorderSamples(RecorderState &recorder, std::size_t count) {
+  recorder.droppedPending += count;
+  recorder.droppedTotal += count;
+}
+
+// The capture side, under mediaMutex(): copy, and queue a chunk the moment it is full.
+void appendRecorderChunks(NativeMediaRecorderHandle handle, RecorderState &recorder, const std::int16_t *samples,
+                          std::size_t count) {
+  while (count) {
+    if (recorder.filling && recorder.filling->pcm.size() >= recorder.sliceSamples) {
+      if (recorder.ready.size() >= maxReadyChunks(recorder)) {
+        dropRecorderSamples(recorder, count);
+        return;
+      }
+      try {
+        recorder.ready.push_back(std::move(recorder.filling));
+      } catch (const std::bad_alloc &) {
+        dropRecorderSamples(recorder, count);
+        return;
+      }
+      postRecorderDelivery(handle, recorder);
+    }
+    if (!recorder.filling) {
+      recorder.filling = newRecorderChunk(recorder);
+      if (!recorder.filling) {
+        dropRecorderSamples(recorder, count);
+        return;
+      }
+      recorder.filling->droppedBefore = recorder.droppedPending;
+      recorder.droppedPending = 0;
+    }
+    auto &pcm = recorder.filling->pcm;
+    const auto take = std::min(count, recorder.sliceSamples - pcm.size());
+    pcm.insert(pcm.end(), samples, samples + take);
+    samples += take;
+    count -= take;
+  }
+  // A chunk that just filled goes now, not with the next frame.
+  if (recorder.filling && recorder.filling->pcm.size() >= recorder.sliceSamples &&
+      recorder.ready.size() < maxReadyChunks(recorder)) {
+    try {
+      recorder.ready.push_back(std::move(recorder.filling));
+      postRecorderDelivery(handle, recorder);
+    } catch (const std::bad_alloc &) {
+    }
+  }
+}
+
+// Ends an in-memory recording under mediaMutex(): what was filling becomes the last chunk. With nothing
+// filling, or samples dropped after it, an empty last chunk follows (as a browser's last
+// `dataavailable` can be empty), and carries the drop.
+void endChunkedRecorderLocked(RecorderState &recorder) {
+  recorder.state = "inactive";
+  try {
+    const bool filled = static_cast<bool>(recorder.filling);
+    if (filled) recorder.ready.push_back(std::move(recorder.filling));
+    if (!filled || recorder.droppedPending) {
+      auto tail = newRecorderChunk(recorder, false);
+      if (tail) {
+        tail->droppedBefore = recorder.droppedPending;
+        recorder.droppedPending = 0;
+        recorder.ready.push_back(std::move(tail));
+      }
+    }
+  } catch (const std::bad_alloc &) {
+  }
+}
+
+struct RecorderDelivery {
+  GeaAudioBlob blob;
+  std::uint64_t droppedBefore = 0;
+};
+
+RecorderDelivery recorderDelivery(const RecorderState &recorder, ChunkPtr chunk) {
+  RecorderDelivery delivery;
+  delivery.droppedBefore = chunk->droppedBefore;
+  delivery.blob.type = recorder.mimeType.empty() ? std::string("audio/wav") : recorder.mimeType;
+  delivery.blob.size = static_cast<double>(chunk->byteSize());
+  delivery.blob.chunk = std::move(chunk);
+  return delivery;
+}
+
+// On the owner: `error` for a gap just before this chunk, then `dataavailable`.
+void dispatchRecorderDelivery(NativeMediaRecorderHandle handle, const RecorderDelivery &delivery) {
+  if (delivery.droppedBefore) {
+#ifdef ESP_PLATFORM
+    ESP_LOGW(kMediaLogTag, "recorder %u dropped %llu samples: the app fell behind", static_cast<unsigned>(handle),
+             static_cast<unsigned long long>(delivery.droppedBefore));
+#endif
+    std::function<void(MediaRecorderErrorEvent)> error;
+    media::get_recorder_handler(handle, error);
+    if (error) {
+      error(MediaRecorderErrorEvent{
+          "MediaRecorder dropped " + std::to_string(delivery.droppedBefore) +
+              " samples: the app took the recorded audio more slowly than it was recorded",
+          static_cast<double>(delivery.droppedBefore)});
+    }
+  }
+  std::function<void(MediaRecorderDataEvent)> data;
+  media::get_recorder_handler(handle, data);
+  if (data) data(MediaRecorderDataEvent{delivery.blob});
+}
+
+void fireRecorderStop(NativeMediaRecorderHandle handle) {
+  std::function<void()> stop;
+  media::get_recorder_handler(handle, stop);
+  if (stop) stop();
+}
+
+// A recorder that is not recording, has handed over everything, and whose track has ended can never
+// fire again. Called with mediaMutex() held.
+bool recorderFinishedLocked(const RecorderState &recorder) {
+  if (recorder.state == "recording" || recorder.deliveryPosted || recorder.stopPending || !recorder.ready.empty())
+    return false;
+  const auto track = trackTable().find(recorder.track);
+  return track == trackTable().end() || track->second.readyState == "ended";
+}
+
+// On the owner: a finished recorder's handlers, the app's closures, are released, so they stop keeping
+// what they capture alive. The recorder itself still answers `state` and `droppedSamples`.
+void releaseFinishedRecorder(NativeMediaRecorderHandle handle) {
+  {
+    std::lock_guard<std::mutex> lock(mediaMutex());
+    auto it = recorderTable().find(handle);
+    if (it == recorderTable().end() || !recorderFinishedLocked(it->second)) return;
+  }
+  releaseRecorderHandlers(handle);
+}
+
+// Under mediaMutex(), when a track ends under a recorder that has stopped: the check runs on its owner.
+void postFinishedRecorderCheckLocked(NativeMediaRecorderHandle handle, const RecorderState &recorder) {
+  if (recorder.state == "recording" || recorder.stopPending) return;  // the last delivery checks
+  const auto owner = recorder.owner.lock();
+  if (owner && !owner->stopped()) owner->post([handle] { releaseFinishedRecorder(handle); });
+}
+
+// The owner's delivery task: one chunk, then the next as a task of its own, so a backlog shares the
+// thread with everything else on it.
+void deliverRecorderChunk(NativeMediaRecorderHandle handle) {
+  RecorderDelivery delivery;
+  bool deliver = false;
+  bool more = false;
+  bool stopNow = false;
+  std::shared_ptr<workers::Context> owner;
+  {
+    std::lock_guard<std::mutex> lock(mediaMutex());
+    auto it = recorderTable().find(handle);
+    if (it == recorderTable().end()) return;
+    auto &recorder = it->second;
+    if (!recorder.ready.empty()) {
+      delivery = recorderDelivery(recorder, std::move(recorder.ready.front()));
+      recorder.ready.pop_front();
+      deliver = true;
+    }
+    more = !recorder.ready.empty();
+    if (!more && recorder.stopPending) {
+      recorder.stopPending = false;
+      stopNow = true;
+    }
+    if (more) owner = recorder.owner.lock();
+    else recorder.deliveryPosted = false;
+  }
+  if (deliver) dispatchRecorderDelivery(handle, delivery);
+  if (stopNow) fireRecorderStop(handle);
+  if (more) {
+    const bool posted = owner && !owner->stopped() && owner->post([handle] { deliverRecorderChunk(handle); });
+    if (!posted) {
+      std::lock_guard<std::mutex> lock(mediaMutex());
+      auto it = recorderTable().find(handle);
+      if (it != recorderTable().end()) it->second.deliveryPosted = false;
+    }
+  } else {
+    releaseFinishedRecorder(handle);
+  }
+}
+
+// A track or stream ended under a recording in memory: the owner gets the rest and `stop`.
+void endChunkedRecorderFromCaptureLocked(NativeMediaRecorderHandle handle, RecorderState &recorder) {
+  endChunkedRecorderLocked(recorder);
+  recorder.stopPending = true;
+  postRecorderDelivery(handle, recorder);
+}
+
+void clearChunkedRecorderLocked(RecorderState &recorder) {
+  recorder.filling.reset();
+  recorder.ready.clear();
+  recorder.stopPending = false;
+}
 
 }  // namespace
 
@@ -559,10 +927,16 @@ void destroy_stream(NativeMediaStreamHandle handle) {
     auto track = trackTable().find(trackHandle);
     capture = track != trackTable().end() && track->second.capture && track->second.enabled && track->second.readyState != "ended";
     for (auto &entry : recorderTable()) {
-      if (entry.second.track == trackHandle && entry.second.state == "recording") {
+      if (entry.second.track != trackHandle) continue;
+      if (entry.second.state == "recording") {
+        if (entry.second.chunked) {
+          endChunkedRecorderFromCaptureLocked(entry.first, entry.second);
+          continue;
+        }
         finalizeRecorderFile(entry.second);
         entry.second.state = "inactive";
       }
+      postFinishedRecorderCheckLocked(entry.first, entry.second);
     }
     // Destroying a container must not destroy tracks shared with another
     // stream. The transport/capture owner ends its source, retaining ended
@@ -588,11 +962,16 @@ void destroy_stream(NativeMediaStreamHandle handle) {
 // nothing and does nothing.
 void release_all() {
   std::vector<NativeMediaTrackHandle> detach;
+  std::vector<NativeMediaRecorderHandle> released;
   {
     std::lock_guard<std::mutex> lock(mediaMutex());
     for (auto &entry : recorderTable()) {
-      if (entry.second.state == "recording") finalizeRecorderFile(entry.second);
+      if (entry.second.state == "recording" && !entry.second.chunked) finalizeRecorderFile(entry.second);
       closeRecorderFile(entry.second);
+      clearChunkedRecorderLocked(entry.second);
+      // A Worker's recorder is released on that Worker, by its own cleanup.
+      const auto owner = entry.second.owner.lock();
+      if (owner && owner->isMain()) released.push_back(entry.first);
     }
     for (const auto &entry : trackTable()) {
       const auto &track = entry.second;
@@ -604,6 +983,8 @@ void release_all() {
   }
   // Outside the media lock: the capture task injects PCM under that lock.
   for (auto handle : detach) platform_detach_track(handle);
+  // The departing program's handlers, outside the media lock: releasing a closure can call back in.
+  for (auto handle : released) releaseRecorderHandlers(handle);
 }
 
 void track_inject_pcm(NativeMediaTrackHandle handle, const std::int16_t *samples, std::size_t count) {
@@ -622,7 +1003,8 @@ void track_inject_pcm(NativeMediaTrackHandle handle, const std::int16_t *samples
   for (auto &entry : recorderTable()) {
     auto &recorder = entry.second;
     if (recorder.track == handle && recorder.state == "recording") {
-      appendRecorderPcm(recorder, samples, count);
+      if (recorder.chunked) appendRecorderChunks(entry.first, recorder, samples, count);
+      else appendRecorderPcm(recorder, samples, count);
     }
   }
 }
@@ -801,23 +1183,51 @@ NativeMediaStreamHandle get_user_media_audio() {
   return handle;
 }
 
+// A Worker's recorder ends with the Worker, on its task: a recording is closed and its handlers, the
+// Worker's closures, are released there.
+void release_recorder(NativeMediaRecorderHandle handle) {
+  {
+    std::lock_guard<std::mutex> lock(mediaMutex());
+    auto it = recorderTable().find(handle);
+    if (it != recorderTable().end()) {
+      if (it->second.state == "recording" && !it->second.chunked) finalizeRecorderFile(it->second);
+      closeRecorderFile(it->second);
+      clearChunkedRecorderLocked(it->second);
+      recorderTable().erase(it);
+    }
+  }
+  releaseRecorderHandlers(handle);
+}
+
 NativeMediaRecorderHandle create_recorder(NativeMediaStreamHandle stream, const std::string &path, const std::string &mimeType) {
   const auto recorderHandle = nextRecorderHandle()++;
   const auto trackHandle = stream_audio_track(stream);
-  std::lock_guard<std::mutex> lock(mediaMutex());
-  const std::string effectivePath = path.empty() ? nextDefaultRecordingPath(recorderHandle) : path;
-  recorderTable()[recorderHandle] = RecorderState{
-      formatHandleId("recorder", recorderHandle),
-      stream,
-      trackHandle,
-      "inactive",
-      effectivePath,
-      mimeType.empty() ? std::string("audio/wav") : mimeType,
-      {},
-      kDefaultRecorderSampleRate,
-      1.0,
-  };
-  recorderTable()[recorderHandle].defaultPath = path.empty();
+  const auto owner = workers::Context::current();
+  {
+    std::lock_guard<std::mutex> lock(mediaMutex());
+    // Without a path the file name is picked at start(), and only when the recording goes to a file.
+    recorderTable()[recorderHandle] = RecorderState{
+        formatHandleId("recorder", recorderHandle),
+        stream,
+        trackHandle,
+        "inactive",
+        path,
+        mimeType.empty() ? std::string("audio/wav") : mimeType,
+        {},
+        kDefaultRecorderSampleRate,
+        1.0,
+    };
+    recorderTable()[recorderHandle].defaultPath = path.empty();
+    recorderTable()[recorderHandle].owner = owner;
+  }
+  if (!owner->isMain()) {
+    try {
+      owner->addCleanup([recorderHandle] { release_recorder(recorderHandle); });
+    } catch (...) {
+      release_recorder(recorderHandle);
+      throw;
+    }
+  }
   return recorderHandle;
 }
 
@@ -833,18 +1243,42 @@ std::string recorder_mime_type(NativeMediaRecorderHandle handle) {
   return it == recorderTable().end() ? std::string("audio/wav") : it->second.mimeType;
 }
 
-void recorder_start(NativeMediaRecorderHandle handle) {
+double recorder_dropped_samples(NativeMediaRecorderHandle handle) {
+  std::lock_guard<std::mutex> lock(mediaMutex());
+  auto it = recorderTable().find(handle);
+  return it == recorderTable().end() ? 0.0 : static_cast<double>(it->second.droppedTotal);
+}
+
+void recorder_start(NativeMediaRecorderHandle handle, double timesliceMs) {
   std::lock_guard<std::mutex> lock(mediaMutex());
   auto it = recorderTable().find(handle);
   if (it == recorderTable().end()) return;
-  closeRecorderFile(it->second);
-  it->second.pcm.clear();
-  it->second.samplesWritten = 0;
-  it->second.writeFailed = false;
-  if (openRecorderFile(it->second, handle)) {
-    it->second.state = "recording";
+  auto &recorder = it->second;
+  // An in-memory recording already running keeps going: restarting it would lose audio the app has
+  // not taken yet.
+  if (recorder.chunked && recorder.state == "recording") return;
+  closeRecorderFile(recorder);
+  clearChunkedRecorderLocked(recorder);
+  recorder.pcm.clear();
+  recorder.samplesWritten = 0;
+  recorder.writeFailed = false;
+  recorder.droppedPending = 0;
+  recorder.droppedTotal = 0;
+  recorder.chunked = recorder.defaultPath && std::isfinite(timesliceMs) && timesliceMs > 0;
+  if (recorder.chunked) {
+    const double sliceMs = std::max(timesliceMs, kMinRecorderTimesliceMs);
+    const auto frames = static_cast<std::size_t>(std::llround(sliceMs * recorder.sampleRate / 1000.0));
+    recorder.sliceSamples = std::max<std::size_t>(1, frames) * static_cast<std::size_t>(recorder.channels);
+    recorder.headerPending = isWavMimeType(recorder.mimeType);
+    recorder.path.clear();
+    recorder.state = "recording";
+    return;
+  }
+  if (recorder.defaultPath) recorder.path = nextDefaultRecordingPath(handle);
+  if (openRecorderFile(recorder, handle)) {
+    recorder.state = "recording";
   } else {
-    it->second.state = "inactive";
+    recorder.state = "inactive";
   }
 }
 
@@ -860,14 +1294,82 @@ GeaAudioBlob recorder_stop(NativeMediaRecorderHandle handle) {
   return blob;
 }
 
+namespace {
+// What stop() still has to hand over for a recording in memory: every chunk not delivered yet, the
+// last one included. Empty, and `stop` not due, when there is nothing to stop.
+struct ChunkedStop {
+  bool chunked = false;
+  bool fireStop = false;
+  std::vector<RecorderDelivery> deliveries;
+};
+
+ChunkedStop stop_chunked(NativeMediaRecorderHandle handle) {
+  ChunkedStop result;
+  std::lock_guard<std::mutex> lock(mediaMutex());
+  auto it = recorderTable().find(handle);
+  if (it == recorderTable().end() || !it->second.chunked) return result;
+  auto &recorder = it->second;
+  result.chunked = true;
+  const bool recording = recorder.state == "recording";
+  if (!recording && !recorder.stopPending && recorder.ready.empty()) return result;
+  if (recording) endChunkedRecorderLocked(recorder);
+  while (!recorder.ready.empty()) {
+    result.deliveries.push_back(recorderDelivery(recorder, std::move(recorder.ready.front())));
+    recorder.ready.pop_front();
+  }
+  recorder.stopPending = false;
+  result.fireStop = true;
+  return result;
+}
+}  // namespace
+
+void set_recorder_handler(NativeMediaRecorderHandle handle, std::function<void(MediaRecorderDataEvent)> handler) {
+  if (!handle) return;
+  std::lock_guard<std::mutex> lock(handlersMutex());
+  handlersTable()[handle].data.swap(handler);
+}
+
+void set_recorder_handler(NativeMediaRecorderHandle handle, std::function<void()> handler) {
+  if (!handle) return;
+  std::lock_guard<std::mutex> lock(handlersMutex());
+  handlersTable()[handle].stop.swap(handler);
+}
+
+void set_recorder_handler(NativeMediaRecorderHandle handle, std::function<void(MediaRecorderErrorEvent)> handler) {
+  if (!handle) return;
+  std::lock_guard<std::mutex> lock(handlersMutex());
+  handlersTable()[handle].error.swap(handler);
+}
+
+void get_recorder_handler(NativeMediaRecorderHandle handle, std::function<void(MediaRecorderDataEvent)> &handler) {
+  std::lock_guard<std::mutex> lock(handlersMutex());
+  const auto it = handlersTable().find(handle);
+  if (it != handlersTable().end()) handler = it->second.data;
+}
+
+void get_recorder_handler(NativeMediaRecorderHandle handle, std::function<void()> &handler) {
+  std::lock_guard<std::mutex> lock(handlersMutex());
+  const auto it = handlersTable().find(handle);
+  if (it != handlersTable().end()) handler = it->second.stop;
+}
+
+void get_recorder_handler(NativeMediaRecorderHandle handle, std::function<void(MediaRecorderErrorEvent)> &handler) {
+  std::lock_guard<std::mutex> lock(handlersMutex());
+  const auto it = handlersTable().find(handle);
+  if (it != handlersTable().end()) handler = it->second.error;
+}
+
 }  // namespace media
 
 std::vector<std::uint8_t> GeaAudioBlob::arrayBuffer() const {
+  if (chunk) return chunk->bytes();
   return readFileBytes(path);
 }
 
+std::vector<std::uint8_t> GeaAudioBlob::bytes() const { return arrayBuffer(); }
+
 std::string GeaAudioBlob::text() const {
-  auto bytes = readFileBytes(path);
+  auto bytes = arrayBuffer();
   return std::string(bytes.begin(), bytes.end());
 }
 
@@ -881,22 +1383,34 @@ MediaRecorder::MediaRecorder(MediaStream mediaStream)
 MediaRecorder::MediaRecorder(MediaStream mediaStream, const std::string &path, const std::string &mimeType)
     : nativeHandle(media::create_recorder(mediaStream.nativeHandle, path, mimeType)),
       stream(mediaStream),
-      state(nativeHandle) {}
+      state(nativeHandle),
+      ondataavailable(nativeHandle),
+      onstop(nativeHandle),
+      onerror(nativeHandle) {}
 
 std::string MediaRecorder::mimeType() const {
   return media::recorder_mime_type(nativeHandle);
 }
 
 void MediaRecorder::start(double timesliceMs) const {
-  (void)timesliceMs;
-  media::recorder_start(nativeHandle);
+  media::recorder_start(nativeHandle, timesliceMs);
 }
 
 void MediaRecorder::stop() const {
-  const auto blob = media::recorder_stop(nativeHandle);
-  if (ondataavailable) ondataavailable(MediaRecorderDataEvent{blob});
-  if (onstop) onstop();
+  auto chunked = media::stop_chunked(nativeHandle);
+  if (chunked.chunked) {
+    for (const auto &delivery : chunked.deliveries) dispatchRecorderDelivery(nativeHandle, delivery);
+    if (chunked.fireStop) fireRecorderStop(nativeHandle);
+  } else {
+    const auto blob = media::recorder_stop(nativeHandle);
+    if (auto handler = ondataavailable.get()) handler(MediaRecorderDataEvent{blob});
+    if (auto handler = onstop.get()) handler();
+  }
+  // Stopped after its track ended: nothing can fire again.
+  releaseFinishedRecorder(nativeHandle);
 }
+
+double MediaRecorder::droppedSamples() const { return media::recorder_dropped_samples(nativeHandle); }
 
 std::string MediaStreamTrack::id() const {
   std::lock_guard<std::mutex> lock(mediaMutex());
@@ -955,9 +1469,12 @@ void MediaStreamTrack::stop() const {
       clearTrackPcm(it->second);
       it->second.videoFrame.reset();
       for (auto &entry : recorderTable()) {
-        if (entry.second.track == nativeHandle && entry.second.state == "recording") {
-          entry.second.state = "inactive";
+        if (entry.second.track != nativeHandle) continue;
+        if (entry.second.state == "recording") {
+          if (entry.second.chunked) endChunkedRecorderFromCaptureLocked(entry.first, entry.second);
+          else entry.second.state = "inactive";
         }
+        postFinishedRecorderCheckLocked(entry.first, entry.second);
       }
     }
   }

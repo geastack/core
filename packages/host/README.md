@@ -39,6 +39,19 @@ need no framework list. Other hosts fall back to the weak defaults in
 `host/crypto.cpp`, `host/opus.cpp`, `host/files.cpp`, `host/menu.cpp` and
 `host/menu_bar.cpp`.
 
+`MediaRecorder` (`host/media.h`) records the PCM a platform's capture pushes
+into a track with `media::track_inject_pcm`. With a path, or without a
+timeslice, it writes a WAV file as it records. `start(timeslice)` on a
+recorder without a path keeps the recording in memory instead: the capture
+thread copies samples into timeslice-sized chunks (in PSRAM on a board that has
+it) and queues one delivery on the thread that created the recorder, which
+hands each full chunk to `ondataavailable`. Capture never waits for the app.
+Up to `media::kRecorderBacklogBytes` (1 MiB) of chunks wait for it; past that
+the recorder drops samples, counts them (`droppedSamples`) and reports each
+gap to `onerror` just before the chunk that follows it. A recorder's handlers
+live in a table keyed by its handle, so every copy of a recorder value sees
+them.
+
 `Menu` (`host/menu.h`) is the flat handle API under the TS `Menu` and
 `MenuItem` classes: `create`, `item(label, key, modifiers, role, onClick)`,
 `separator`, `append`, `clear`, the item setters, `setSubmenu` and `release`.

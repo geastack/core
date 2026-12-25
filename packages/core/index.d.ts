@@ -4280,12 +4280,36 @@ export interface MediaDevices {
   enumerateDevices(): Promise<MediaDeviceInfo[]>
 }
 
+/**
+ * What a recorder hands `ondataavailable`: either the recording's WAV file on the device, or, after
+ * `start(timeslice)` on a recorder without a `path`, one timeslice of the recording held in memory.
+ */
 export interface GeaAudioBlob extends Blob {
+  /** The recording's file, such as `/sdcard/recordings/recording_001.wav`; '' for a chunk held in memory. */
   readonly path: string
+  /** Length in bytes. */
+  readonly size: number
+  /** The recorder's MIME type, such as 'audio/wav'. */
+  readonly type: string
+  /** The bytes: the chunk's, or the whole file's read into memory. */
+  arrayBuffer(): Promise<ArrayBuffer>
+  /** The same bytes as `arrayBuffer()`, as a `Uint8Array`. */
+  bytes(): Promise<Uint8Array>
+  text(): Promise<string>
 }
 
 export interface MediaRecorderDataAvailableEvent {
   readonly data: GeaAudioBlob
+}
+
+/** What `MediaRecorder.onerror` is handed. */
+export interface MediaRecorderErrorEvent {
+  readonly message: string
+  /**
+   * Gea extension: the samples lost just before the next chunk, because the app took the recorder's
+   * chunks more slowly than it recorded (see `MediaRecorder.start`).
+   */
+  readonly droppedSamples: number
 }
 
 export type MediaRecorderState = 'inactive' | 'recording' | 'paused'
@@ -4293,15 +4317,56 @@ export type MediaRecorderState = 'inactive' | 'recording' | 'paused'
 export interface MediaRecorderOptions {
   mimeType?: string
   audioBitsPerSecond?: number
+  /**
+   * Gea extension: the WAV file to record to, such as `/sdcard/notes/a.wav`. Without it, `start()` with no
+   * timeslice records to the next free `/sdcard/recordings/recording_NNN.wav`, and `start(timeslice)` hands
+   * the recording to `ondataavailable` in memory.
+   */
   path?: string
 }
 
+/**
+ * Records a microphone stream as 16-bit PCM WAV at the device's capture rate (16 kHz, mono on the ESP32
+ * boards).
+ *
+ * To a file: with a `path`, or with no timeslice, the recorder writes the WAV to the card as it records.
+ * `stop()` finishes the file, then calls `ondataavailable` once with a blob naming it, then `onstop`, before
+ * it returns. A timeslice is ignored.
+ *
+ * In memory: `start(timeslice)` on a recorder without a `path` hands the recording to the app as it records,
+ * as a browser does. `ondataavailable` fires once per timeslice of audio with a blob held in memory
+ * (`path` is ''). The chunks, joined in order, make the WAV file: the first starts with a 44-byte WAV header
+ * whose RIFF and data sizes are 0xFFFFFFFF ("length unknown"), and each holds exactly one timeslice of PCM
+ * (2048 ms at 16 kHz mono is 65,536 bytes), so they line up at fixed sizes. `stop()` hands over every chunk
+ * not yet delivered and the short last one (empty when the recording stopped on a timeslice boundary), then
+ * calls `onstop`, before it returns. A track or stream ending stops the recording the same way, on the
+ * recorder's thread.
+ *
+ * Capture never waits for the app. The handlers run on the thread that created the recorder: the main
+ * thread, or a Worker that called `getUserMedia` and created the recorder itself (it stops when that Worker
+ * ends). Chunks the app has not taken yet wait in memory (PSRAM on the boards), up to 1 MiB counting the one
+ * being filled, about 32 seconds at 16 kHz mono, and never less than two timeslices. Past that the recorder
+ * drops samples and counts them: `onerror` reports each gap just before the chunk that follows it, and
+ * `droppedSamples` adds them up.
+ */
 export interface MediaRecorder {
   readonly stream: MediaStream
   readonly mimeType: string
   readonly state: MediaRecorderState
+  /**
+   * Set on any copy of the recorder, the handler is the recorder's. Once the recorder has stopped and its
+   * track has ended, nothing can fire again: the recorder lets go of its handlers and what they hold.
+   */
   ondataavailable: ((event: MediaRecorderDataAvailableEvent) => void) | null
   onstop: (() => void) | null
+  /** Called when the recording in memory lost samples, just before the chunk after the gap. */
+  onerror: ((event: MediaRecorderErrorEvent) => void) | null
+  /** Gea extension: samples lost since `start()` because the app fell behind. 0 for a recording to a file. */
+  readonly droppedSamples: number
+  /**
+   * Starts recording. `timeslice`, in milliseconds (20 at the least), applies to a recorder without a
+   * `path`: see the interface's description.
+   */
   start(timeslice?: number): void
   stop(): void
 }

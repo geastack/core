@@ -172,6 +172,7 @@ export type {
   MediaRecorder,
   MediaRecorderConstructor,
   MediaRecorderDataAvailableEvent,
+  MediaRecorderErrorEvent,
   MediaRecorderOptions,
   MediaRecorderState,
   MediaStream,

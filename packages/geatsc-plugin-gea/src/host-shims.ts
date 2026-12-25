@@ -503,6 +503,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           MediaStreamTrack: "gea::host::MediaStreamTrack",
           MediaRecorder: "gea::host::MediaRecorder",
           MediaRecorderDataAvailableEvent: "gea::host::MediaRecorderDataEvent",
+          MediaRecorderErrorEvent: "gea::host::MediaRecorderErrorEvent",
           GeaAudioBlob: "gea::host::GeaAudioBlob",
           // `navigator.mediaDevices.enumerateDevices()` rows: a plain struct of four strings.
           MediaDeviceInfo: "gea::host::MediaDeviceInfo",
@@ -2736,6 +2737,11 @@ export function createGeaHostShims(): HostShimDefinitions {
               optionalResultAbsence: "undefined",
               receiverTypes: ["InputElement", "HTMLInputElement"],
             },
+            {
+              emit: "({receiver}).type",
+              returnType: "std::string",
+              receiverTypes: ["gea::host::GeaAudioBlob", "GeaAudioBlob"],
+            },
           ],
           button: [{ emit: "static_cast<double>(({receiver}).button)", returnType: "double", receiverTypes: EVENT_RECEIVER_TYPES, doesNotPublishReceiver: true }],
           buttons: [{ emit: "static_cast<double>(({receiver}).buttons)", returnType: "double", receiverTypes: EVENT_RECEIVER_TYPES, doesNotPublishReceiver: true }],
@@ -3375,9 +3381,13 @@ export function createGeaHostShims(): HostShimDefinitions {
               receiverTypes: ["gea::host::MediaRecorder", "MediaRecorder"],
             },
           ],
+          // The recorder's handlers live in a table keyed by its handle, not in
+          // the value (`MediaRecorderHandlerProperty` in `host/media.h`), so
+          // audio delivered after `start()` returns finds the handler set on any
+          // copy of the recorder; a read gives the stored handler back.
           ondataavailable: [
             {
-              emit: "({receiver}).ondataavailable",
+              emit: "({receiver}).ondataavailable.get()",
               returnType:
                 "std::function<void(gea::host::MediaRecorderDataEvent)>",
               receiverTypes: ["gea::host::MediaRecorder", "MediaRecorder"],
@@ -3385,9 +3395,44 @@ export function createGeaHostShims(): HostShimDefinitions {
           ],
           onstop: [
             {
-              emit: "({receiver}).onstop",
+              emit: "({receiver}).onstop.get()",
               returnType: "std::function<void()>",
               receiverTypes: ["gea::host::MediaRecorder", "MediaRecorder"],
+            },
+          ],
+          onerror: [
+            {
+              emit: "({receiver}).onerror.get()",
+              returnType:
+                "std::function<void(gea::host::MediaRecorderErrorEvent)>",
+              receiverTypes: ["gea::host::MediaRecorder", "MediaRecorder"],
+            },
+          ],
+          // Samples a recorder in memory lost because the app fell behind: the
+          // recorder's total since start(), or one gap's on its error event.
+          droppedSamples: [
+            {
+              emit: "({receiver}).droppedSamples()",
+              returnType: "double",
+              receiverTypes: ["gea::host::MediaRecorder", "MediaRecorder"],
+            },
+            {
+              emit: "({receiver}).droppedSamples",
+              returnType: "double",
+              receiverTypes: [
+                "gea::host::MediaRecorderErrorEvent",
+                "MediaRecorderErrorEvent",
+              ],
+            },
+          ],
+          message: [
+            {
+              emit: "({receiver}).message",
+              returnType: "std::string",
+              receiverTypes: [
+                "gea::host::MediaRecorderErrorEvent",
+                "MediaRecorderErrorEvent",
+              ],
             },
           ],
           // What the `ondataavailable` handler is HANDED. The event and the blob
@@ -3432,6 +3477,14 @@ export function createGeaHostShims(): HostShimDefinitions {
             {
               emit: "({receiver}).path",
               returnType: "std::string",
+              receiverTypes: ["gea::host::GeaAudioBlob", "GeaAudioBlob"],
+            },
+          ],
+          // A recorder's blob: its length in bytes and its MIME type.
+          size: [
+            {
+              emit: "({receiver}).size",
+              returnType: "double",
               receiverTypes: ["gea::host::GeaAudioBlob", "GeaAudioBlob"],
             },
           ],
@@ -3617,6 +3670,12 @@ export function createGeaHostShims(): HostShimDefinitions {
             {
               emit: "gea::runtime::hostevent::setWebSocketOnError({receiver}, {value})",
               receiverTypes: WEB_SOCKET_RECEIVER_TYPES,
+              returnType: "void",
+            },
+            // `MediaRecorder.onerror`: stored like its `ondataavailable` below.
+            {
+              emit: "({receiver}).onerror = {value}",
+              receiverTypes: ["gea::host::MediaRecorder", "MediaRecorder"],
               returnType: "void",
             },
           ],
@@ -5328,6 +5387,12 @@ export function createGeaHostShims(): HostShimDefinitions {
               receiverTypes: ["gea::host::FetchResponse"],
               returnType: "std::vector<std::uint8_t>",
             },
+            // A recorder's blob, as a browser's: `await blob.bytes()`.
+            {
+              receiverTypes: ["gea::host::GeaAudioBlob", "GeaAudioBlob"],
+              emit: "gea::Promise<gea::Ref<gea::TypedArray<std::uint8_t>>>(gea::detail::hostTypedArrayResult<std::uint8_t>(({receiver}).bytes()))",
+              returnType: "gea::Promise<gea::Ref<gea::TypedArray<std::uint8_t>>>",
+            },
           ],
           listen: [
             {
@@ -5695,9 +5760,12 @@ export function createGeaHostShims(): HostShimDefinitions {
               receiverTypes: ["gea::host::FetchResponse"],
               returnType: "std::vector<std::uint8_t>",
             },
+            // A recorder's blob is a browser Blob: its reads are promises
+            // (`GeaAudioBlob` in core/index.d.ts), already settled with the bytes.
             {
               receiverTypes: ["gea::host::GeaAudioBlob", "GeaAudioBlob"],
-              returnType: "std::vector<std::uint8_t>",
+              emit: "gea::Promise<gea::Ref<gea::ArrayBuffer>>(gea::makeRef<gea::ArrayBuffer>(({receiver}).arrayBuffer()))",
+              returnType: "gea::Promise<gea::Ref<gea::ArrayBuffer>>",
             },
           ],
           text: [
@@ -5707,7 +5775,8 @@ export function createGeaHostShims(): HostShimDefinitions {
             },
             {
               receiverTypes: ["gea::host::GeaAudioBlob", "GeaAudioBlob"],
-              returnType: "std::string",
+              emit: "gea::Promise<std::string>(({receiver}).text())",
+              returnType: "gea::Promise<std::string>",
             },
           ],
           get: [

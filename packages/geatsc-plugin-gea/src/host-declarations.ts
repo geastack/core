@@ -272,6 +272,7 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ['gea::host::MediaStreamTrack', geaHostDeclarations],
       ['gea::host::MediaRecorder', geaHostDeclarations],
       ['gea::host::MediaRecorderDataEvent', geaHostDeclarations],
+      ['gea::host::MediaRecorderErrorEvent', geaHostDeclarations],
       ['gea::host::GeaAudioBlob', geaHostDeclarations],
       ['gea::host::AudioContext', geaHostDeclarations],
       ['gea::host::AudioDestinationNode', geaHostDeclarations],

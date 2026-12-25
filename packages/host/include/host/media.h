@@ -64,20 +64,42 @@ class MediaStream {
   void removeTrack(MediaStreamTrack track) const;
 };
 
+namespace media {
+// One timeslice of a recording held in memory (PSRAM on a board that has it): the WAV header on the
+// first one, then PCM. Defined in media.cpp; a blob only shares it.
+struct RecordedChunk;
+}  // namespace media
+
+// What `ondataavailable` hands the app: the recording's file (`path`), or with `start(timeslice)` and no
+// path, one timeslice of it in memory (`path` empty).
 struct GeaAudioBlob {
   std::string path;
   std::string type = "audio/wav";
   double size = 0.0;
+  std::shared_ptr<const media::RecordedChunk> chunk;
 
   template <typename Value>
   static GeaAudioBlob __gea_native_from_value(const Value &) { return {}; }
 
+  // The chunk's bytes, or the file's.
   std::vector<std::uint8_t> arrayBuffer() const;
+  std::vector<std::uint8_t> bytes() const;
   std::string text() const;
 };
 
 struct MediaRecorderDataEvent {
   GeaAudioBlob data;
+};
+
+// What `onerror` hands the app. The one error is lost audio: the app took the recorder's chunks more
+// slowly than it recorded, the backlog held in memory filled, and `droppedSamples` samples were dropped
+// just before the next chunk.
+struct MediaRecorderErrorEvent {
+  std::string message;
+  double droppedSamples = 0.0;
+
+  template <typename Value>
+  static MediaRecorderErrorEvent __gea_native_from_value(const Value &) { return {}; }
 };
 
 // One row of `navigator.mediaDevices.enumerateDevices()`.
@@ -110,17 +132,60 @@ struct MediaRecorderStateProperty {
   operator std::string() const;
 };
 
+namespace media {
+// A recorder's handlers live in a table keyed by its handle, not in the MediaRecorder value, so every
+// copy of a recorder sees the handler set through any other, and audio that arrives after `start()`
+// returns still finds it. They are called only on the thread that created the recorder.
+void set_recorder_handler(NativeMediaRecorderHandle handle, std::function<void(MediaRecorderDataEvent)> handler);
+void set_recorder_handler(NativeMediaRecorderHandle handle, std::function<void()> handler);
+void set_recorder_handler(NativeMediaRecorderHandle handle, std::function<void(MediaRecorderErrorEvent)> handler);
+void get_recorder_handler(NativeMediaRecorderHandle handle, std::function<void(MediaRecorderDataEvent)> &handler);
+void get_recorder_handler(NativeMediaRecorderHandle handle, std::function<void()> &handler);
+void get_recorder_handler(NativeMediaRecorderHandle handle, std::function<void(MediaRecorderErrorEvent)> &handler);
+}  // namespace media
+
+// `recorder.ondataavailable = handler` and its siblings: assignment stores the handler for the recorder's
+// handle; reading gives it back.
+template <typename Signature>
+struct MediaRecorderHandlerProperty {
+  using Function = std::function<Signature>;
+  NativeMediaRecorderHandle nativeHandle = 0;
+
+  constexpr MediaRecorderHandlerProperty() = default;
+  explicit constexpr MediaRecorderHandlerProperty(NativeMediaRecorderHandle handle) : nativeHandle(handle) {}
+
+  const MediaRecorderHandlerProperty &operator=(Function handler) const {
+    media::set_recorder_handler(nativeHandle, std::move(handler));
+    return *this;
+  }
+  Function get() const {
+    Function handler;
+    media::get_recorder_handler(nativeHandle, handler);
+    return handler;
+  }
+  operator Function() const { return get(); }
+  explicit operator bool() const { return static_cast<bool>(get()); }
+};
+
 class MediaRecorder {
  public:
   NativeMediaRecorderHandle nativeHandle = 0;
   MediaStream stream;
   mutable MediaRecorderStateProperty state;
-  std::function<void(MediaRecorderDataEvent)> ondataavailable = nullptr;
-  std::function<void()> onstop = nullptr;
+  mutable MediaRecorderHandlerProperty<void(MediaRecorderDataEvent)> ondataavailable;
+  mutable MediaRecorderHandlerProperty<void()> onstop;
+  mutable MediaRecorderHandlerProperty<void(MediaRecorderErrorEvent)> onerror;
 
   MediaRecorder() = default;
-  explicit MediaRecorder(double handle) : nativeHandle(static_cast<NativeMediaRecorderHandle>(handle)), state(nativeHandle) {}
+  explicit MediaRecorder(double handle)
+      : nativeHandle(static_cast<NativeMediaRecorderHandle>(handle)),
+        state(nativeHandle),
+        ondataavailable(nativeHandle),
+        onstop(nativeHandle),
+        onerror(nativeHandle) {}
   explicit MediaRecorder(MediaStream mediaStream);
+  // As MediaStream's: a `MediaRecorder | null` holds handle 0 for null.
+  constexpr operator double() const { return static_cast<double>(nativeHandle); }
 
   template <typename Options>
   MediaRecorder(MediaStream mediaStream, const Options &options)
@@ -129,8 +194,12 @@ class MediaRecorder {
   MediaRecorder(MediaStream mediaStream, const std::string &path, const std::string &mimeType = "audio/wav");
 
   std::string mimeType() const;
+  // Without a path, a positive timeslice hands the recording to `ondataavailable` in memory, one
+  // timeslice at a time; with a path, or without a timeslice, the recorder writes a WAV file.
   void start(double timesliceMs = 0.0) const;
   void stop() const;
+  // Samples lost since start() because the app fell behind (see MediaRecorderErrorEvent).
+  double droppedSamples() const;
 
   template <typename Value>
   static MediaRecorder __gea_native_from_value(const Value &value) {
@@ -213,11 +282,18 @@ NativeMediaStreamHandle get_user_media_audio();
 NativeMediaStreamHandle get_user_media_audio(const std::string &deviceId);
 // As above, recording only input `channel` (0-based) of that device; a negative channel mixes them all.
 NativeMediaStreamHandle get_user_media_audio(const std::string &deviceId, int channel);
+// The thread that calls create_recorder owns the recorder: its handlers run there. A recorder made on a
+// Worker is stopped and released when that Worker ends.
 NativeMediaRecorderHandle create_recorder(NativeMediaStreamHandle stream, const std::string &path, const std::string &mimeType);
 std::string recorder_state(NativeMediaRecorderHandle handle);
 std::string recorder_mime_type(NativeMediaRecorderHandle handle);
-void recorder_start(NativeMediaRecorderHandle handle);
+// timesliceMs > 0 on a recorder without a path records in memory; see MediaRecorder::start.
+void recorder_start(NativeMediaRecorderHandle handle, double timesliceMs = 0.0);
 GeaAudioBlob recorder_stop(NativeMediaRecorderHandle handle);
+double recorder_dropped_samples(NativeMediaRecorderHandle handle);
+// The most audio, in bytes, a recorder holds for an app that has not taken it yet, counting the
+// timeslice being filled. It is never less than two timeslices.
+inline constexpr std::size_t kRecorderBacklogBytes = 1024 * 1024;
 
 // Recorder options arrive as a plain struct, or from an app as a generated record that geatsc passes
 // as gea::Optional<gea::Ref<Record>> with gea::Optional<std::string> fields. recorder_option unwraps
