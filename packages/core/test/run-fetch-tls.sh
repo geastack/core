@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # fetch's TLS session resumption: the upload's session cache (one entry per
 # host:port, one connection at a time), the origin two URLs must share to share
-# a session, and where a redirect's Location points (host/fetch_tls.h).
+# a session, where a redirect's Location points, and the connect gate held
+# only while a new connection connects (host/fetch_tls.h).
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 source packages/core/test/test-env.sh

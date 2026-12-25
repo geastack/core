@@ -3,8 +3,9 @@
 
 // What fetch and the streamed upload need to resume TLS sessions safely: a
 // small cache of saved sessions keyed by host and port, the origin two URLs
-// must share before one may offer the other's session, and where a redirect
-// points. Platform-free, so the desktop tests check it (test_fetch_tls.cpp).
+// must share before one may offer the other's session, where a redirect
+// points, and the gate that lets one new connection at a time make its
+// handshake. Platform-free, so the desktop tests check it (test_fetch_tls.cpp).
 
 #include <cctype>
 #include <cstddef>
@@ -121,6 +122,36 @@ class SessionCache {
   std::size_t capacity_;
   Release release_;
   std::uint64_t clock_ = 0;
+};
+
+// One new connection at a time across fetch's tasks, because two TLS
+// handshakes at once can exhaust the heap. A request that must connect takes a
+// Turn first and gives it back as soon as its connection is up, before it
+// sends anything: the server may take long to answer, and the other tasks'
+// connects must not wait for that. When the connect fails, the Turn ends with
+// its attempt.
+class ConnectGate {
+ public:
+  class Turn {
+   public:
+    // No turn: a request that rides a connection already open.
+    Turn() = default;
+    explicit Turn(ConnectGate &gate) : lock_(gate.mutex_) {}
+
+    // The connection is up, or the attempt ended without one: the next
+    // connect may start. Safe to call again, and on no turn.
+    void release() {
+      if (lock_.owns_lock()) lock_.unlock();
+    }
+
+    bool held() const { return lock_.owns_lock(); }
+
+   private:
+    std::unique_lock<std::mutex> lock_;
+  };
+
+ private:
+  std::mutex mutex_;
 };
 
 namespace detail {

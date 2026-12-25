@@ -270,6 +270,9 @@ class TlsRequestLog {
 // The request esp_http_client_perform() is running on this task, for the
 // connect event below.
 thread_local TlsRequestLog *g_tls_log = nullptr;
+// Its turn at the connect gate, given back by the connect event: perform()
+// connects, sends and reads in one call.
+thread_local gea::host::fetch_tls::ConnectGate::Turn *g_connect_turn = nullptr;
 
 // Connection reuse (keep-alive) only works through esp_http_client_perform(),
 // which delivers the body in chunks via HTTP_EVENT_ON_DATA. This accumulator
@@ -317,8 +320,10 @@ thread_local BodyAccumulator g_body;
 esp_err_t onHttpEvent(esp_http_client_event_t *evt) {
   if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data_len > 0) {
     g_body.append(static_cast<const char *>(evt->data), evt->data_len);
-  } else if (evt->event_id == HTTP_EVENT_ON_CONNECTED && g_tls_log) {
-    g_tls_log->markConnected();
+  } else if (evt->event_id == HTTP_EVENT_ON_CONNECTED) {
+    // Sent once the TCP connect and the TLS handshake are done.
+    if (g_tls_log) g_tls_log->markConnected();
+    if (g_connect_turn) g_connect_turn->release();
   } else if (evt->event_id == HTTP_EVENT_ON_HEADER && evt->header_key && evt->header_value) {
     std::string key = evt->header_key;
     for (auto &c : key) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -399,7 +404,7 @@ class FetchResponseBuilder {
     // task owns its own client + accumulator, so fetches run in parallel.
     g_body.reset();
     const std::string origin = gea::host::fetch_tls::origin(url);
-    static std::mutex s_handshake_gate;
+    static gea::host::fetch_tls::ConnectGate s_connect_gate;
     // The handle, its connection and its TLS session belong to one origin.
     if (g_client && g_client_origin != origin) dropCachedClient("origin");
     // Reuse the parked connection only while it's plausibly still open on the
@@ -419,9 +424,11 @@ class FetchResponseBuilder {
       // CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC a TLS handshake takes tens of KB of
       // internal RAM, and two at once can exhaust it. A request riding an
       // already-warm keep-alive connection skips the gate entirely, so parallel
-      // tile downloads stay parallel after each worker's first fetch.
-      std::unique_lock<std::mutex> handshake_lock(s_handshake_gate, std::defer_lock);
-      if (!warm) handshake_lock.lock();
+      // tile downloads stay parallel after each worker's first fetch. A cold
+      // one gives its turn back once connected (onHttpEvent), so a long-poll
+      // waiting for its answer holds up no other task's connect.
+      using Turn = gea::host::fetch_tls::ConnectGate::Turn;
+      Turn connect_turn = warm ? Turn() : Turn(s_connect_gate);
       if (!g_client) {
         esp_http_client_config_t config = {};
         config.url = url.c_str();
@@ -459,10 +466,14 @@ class FetchResponseBuilder {
       g_status = 0;
       tls_log.attempt(g_client_session);
       g_tls_log = &tls_log;
+      g_connect_turn = &connect_turn;
       const esp_err_t err = esp_http_client_perform(client);
+      g_connect_turn = nullptr;
       g_tls_log = nullptr;
       // The handle keeps the body's address, not a copy, and outlives the body.
       esp_http_client_set_post_field(client, "", 0);
+      // Still held only when perform() never connected.
+      connect_turn.release();
       g_client_open = true;
 #if defined(CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS)
       // esp_http_client saved the session as soon as the connect succeeded.
