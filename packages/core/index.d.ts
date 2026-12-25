@@ -4046,6 +4046,16 @@ export interface FetchResponse {
  * and `psram_free`. A request that gets no response logs `tls failed` with esp-tls's error, the TLS error
  * code and the certificate verify flags, which tell an untrusted chain from no network. The lines name the
  * origin only, never a path or query. The workers log their priority and TLS settings once, when they start.
+ *
+ * On a board an https request resumes the TLS session of the worker's last connection to the same origin
+ * (scheme, host and port) when it has one, which skips the key exchange and the certificate checks and saves
+ * a round trip. Each worker, and each other task that calls `fetch`, keeps its own session, from its first
+ * full handshake to that origin, in RAM only: a restart, a request to another origin, or a connection or TLS
+ * error drops it, and a server that refuses it gets a full handshake. Redirects are followed by fetch itself
+ * (up to 10, with the same method, headers and body), so a session is never offered to another host.
+ *
+ * Only the connection and the session carry over between requests. Each request sends its own method, headers
+ * and body, and nothing of an earlier one.
  * @gea-host-no-property-writes
  */
 export declare function fetchAsync(url: string, init?: FetchRequestInit): number
@@ -4076,9 +4086,11 @@ export interface FetchUploadInit {
  * Async: returns a job id, polled/collected with fetchReady/fetchResult/fetchRelease.
  *
  * On a board the file streams from the card in 2 KB reads, never whole in RAM, and an https upload logs the
- * same `tls` lines as `fetchAsync`, with `kind=upload`. A desktop host reads the whole file into memory and
- * sends it through its fetch backend. The web target has no device files: the result is an empty response
- * (status 0).
+ * same `tls` lines as `fetchAsync`, with `kind=upload`. It resumes the TLS session the last upload to the
+ * same host and port ended with: one per host for the whole app, four hosts at most, in RAM only. Two uploads
+ * to one host at the same time share none, and the second makes a full handshake. A desktop host reads the
+ * whole file into memory and sends it through its fetch backend. The web target has no device files: the
+ * result is an empty response (status 0).
  *
  * A failure before any response is a negative `status`: -13 a URL, method or header it will not send (a
  * scheme other than http or https, credentials in the URL, a header value with CR or LF), -10 no network,
@@ -4104,6 +4116,8 @@ export declare function fetchUploadFileAsync(
  * device (SD), in chunks — never buffered whole in RAM (unlike `fetch`, capped
  * at 2 MB). Async: returns a job id, polled with fetchReady/fetchResult/fetchRelease.
  * Progress shares the fetchUploadProgress/fetchUploadSent/fetchUploadTotal counters.
+ * Over https it makes a full TLS handshake every time: unlike fetchAsync and fetchUploadFileAsync, it never
+ * resumes a session.
  */
 export declare function fetchDownloadFileAsync(url: string, auth: string, destPath: string): number
 export declare function fetchUploadProgress(id: number): number
