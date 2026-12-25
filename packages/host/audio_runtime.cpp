@@ -591,10 +591,23 @@ private:
       const int64_t taskStartUs = esp_timer_get_time();
       attemptedTask = true;
 #endif
-      // OutputDriver::open may access flash/NVS, so this stack must remain
-      // internal even when the application places its UI stacks in PSRAM.
+      // The stack is in PSRAM where the build lets task stacks live there, which
+      // leaves 8 KB more internal RAM to drivers that need it for DMA. So the
+      // OutputDriver calls this task makes (open, write, close) must not access
+      // flash or NVS: the cache is off during a flash operation, and with it
+      // the stack.
+#if defined(CONFIG_SPIRAM) && CONFIG_SPIRAM && \
+    defined(CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM) && CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+      audioTaskStack_ = static_cast<StackType_t *>(
+          heap_caps_malloc(kTaskStackBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+      if (!audioTaskStack_) {
+        audioTaskStack_ = static_cast<StackType_t *>(
+            heap_caps_malloc(kTaskStackBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+      }
+#else
       audioTaskStack_ = static_cast<StackType_t *>(
           heap_caps_malloc(kTaskStackBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+#endif
       if (!audioTaskStack_) {
         if (!audioTaskFailureLogged_) {
           audioTaskFailureLogged_ = true;
