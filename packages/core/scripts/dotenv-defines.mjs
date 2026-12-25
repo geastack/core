@@ -68,8 +68,13 @@ function quoteJsString(value) {
 // defined — defaulting to "" when `.env` is missing or omits it. That keeps builds
 // working with no `.env` present (the app just sees empty strings), while `.env`
 // supplies the real values.
-export function dotEnvDefines(dir) {
+export function dotEnvDefines(dir, env = process.env) {
   const values = readDotEnv(dir, '.env')
+  // A release image (`gea build --release-image` sets GEA_EMBEDDED_RELEASE=1)
+  // never carries the developer's Wi-Fi network; code that reads it sees "".
+  if (env.GEA_EMBEDDED_RELEASE === '1') {
+    for (const key of Object.keys(values)) if (key.startsWith('GEA_WIFI_')) values[key] = ''
+  }
   const keys = new Set([...Object.keys(values), ...Object.keys(readDotEnv(dir, '.env.example'))])
   const defines = {}
   for (const key of keys) {

@@ -555,6 +555,12 @@ bool Runtime::boot(const RuntimeOptions &options)
 	// task + the esp_log_set_vprintf log-ring sink). OTA below stays enabled.
 	networkOptions.diagnosticsEnabled = false;
 #endif
+#if defined(GEA_EMBEDDED_RELEASE) && GEA_EMBEDDED_RELEASE
+	// A release image takes no firmware over the network: the Wi-Fi OTA server
+	// accepts an image from anyone on the LAN, which would undo everything the
+	// release build locks down.
+	networkOptions.otaEnabled = false;
+#endif
 	bool networkReady = services::NetworkServices::start(networkOptions);
 	services::HeapProbe::log("runtime:after_network");
 
