@@ -39,6 +39,8 @@ import type {
   HttpServer,
   AudioContext,
   WiFiController,
+  WiFiError,
+  WiFiStatus,
 } from '../index'
 import type { Menu } from './menu'
 
@@ -1030,8 +1032,20 @@ export const WiFi: typeof navigator.wifi = {
   mac(): string {
     return navigator.wifi.mac()
   },
-  configure(ssid: string, password: string): void {
-    navigator.wifi.configure(ssid, password)
+  configure(ssid: string, password: string, store = false, timeoutMs = 0): void {
+    navigator.wifi.configure(ssid, password, store, timeoutMs)
+  },
+  forget(): void {
+    navigator.wifi.forget()
+  },
+  hasStoredNetwork(): boolean {
+    return navigator.wifi.hasStoredNetwork()
+  },
+  status(): WiFiStatus {
+    return navigator.wifi.status()
+  },
+  lastError(): WiFiError {
+    return navigator.wifi.lastError()
   },
   waitForConnection(timeoutMs: number): boolean {
     return navigator.wifi.waitForConnection(timeoutMs)

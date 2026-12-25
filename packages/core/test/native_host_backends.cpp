@@ -145,6 +145,12 @@ std::string WifiBackend::ssid() { return "Gea Test"; }
 std::string WifiBackend::ip() { return "192.0.2.1"; }
 std::string WifiBackend::mac() { return "00:00:00:00:00:00"; }
 void WifiBackend::configure(const std::string & /*ssid*/, const std::string & /*password*/) {}
+void WifiBackend::join(const std::string & /*ssid*/, const std::string & /*password*/, bool /*store*/,
+                       double /*timeoutMs*/) {}
+void WifiBackend::forget() {}
+bool WifiBackend::hasStoredNetwork() { return false; }
+std::string WifiBackend::status() { return "off"; }
+std::string WifiBackend::lastError() { return ""; }
 bool WifiBackend::startAccessPoint(const std::string & /*ssid*/, const std::string & /*password*/) { return false; }
 void WifiBackend::stopAccessPoint() {}
 std::string WifiBackend::accessPointMac() { return ""; }

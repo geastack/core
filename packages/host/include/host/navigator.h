@@ -121,8 +121,28 @@ public:
     return gea::framework::network::WifiBackend::mac();
   }
   double rssi() const { return gea::framework::network::WifiBackend::rssi(); }
-  void configure(const std::string &ssid, const std::string &password) const {
-    gea::framework::network::WifiBackend::configure(ssid, password);
+  // configure(ssid, password) joins and keeps retrying. With `store` or a
+  // timeout it is a join whose outcome status() and lastError() report, giving
+  // up after `timeoutMs` (20 s when omitted); `store` keeps the network for the
+  // next start once it has connected.
+  void configure(const std::string &ssid, const std::string &password,
+                 bool store = false, double timeoutMs = 0) const {
+    if (!store && timeoutMs <= 0) {
+      gea::framework::network::WifiBackend::configure(ssid, password);
+      return;
+    }
+    gea::framework::network::WifiBackend::join(
+        ssid, password, store, timeoutMs > 0 ? timeoutMs : 20000);
+  }
+  void forget() const { gea::framework::network::WifiBackend::forget(); }
+  bool hasStoredNetwork() const {
+    return gea::framework::network::WifiBackend::hasStoredNetwork();
+  }
+  std::string status() const {
+    return gea::framework::network::WifiBackend::status();
+  }
+  std::string lastError() const {
+    return gea::framework::network::WifiBackend::lastError();
   }
   bool startAccessPoint(const std::string &ssid,
                         const std::string &password = {}) const {

@@ -274,6 +274,51 @@ await write.writeValueWithoutResponse(new Uint8Array([4, 5]));
 `navigator.platform` names the host a build runs on: `"macos"`, `"ios"`,
 `"web"`, `"windows"`, `"linux"` or `"embedded"`.
 
+## Setting a device up over USB
+
+What a setup page (Web Serial in a browser, or a script on a computer) needs
+to provision a board the app runs on.
+
+### Wi-Fi set at runtime
+
+`wifi.configure(ssid, password)` joins and keeps retrying. With `store` or a
+timeout it becomes a join whose outcome the app can wait for:
+
+```ts
+import { wifi } from '@geastack/core'
+
+wifi.configure(ssid, password, true, 20000)   // store on success, give up after 20 s
+// poll: 'connecting' until it has an address or has failed
+if (wifi.status() === 'connected' && wifi.lastError() === '') { /* joined and stored */ }
+if (wifi.status() === 'failed') console.log(wifi.lastError())   // 'wrong-password', 'no-ap-found', 'timeout', 'no-ip', 'unavailable'
+```
+
+- Only this first join is bounded. It fails early when the access point keeps
+  refusing the handshake (`wrong-password`, a best guess: a bad password often
+  only times out) or cannot be found (`no-ap-found`); at the deadline it is
+  `no-ip` if the station joined but got no address, otherwise `timeout`;
+  `unavailable` when the radio could not start or would not take the network.
+  The station then goes back to the network it had before, if any. Once a
+  network has connected, later drops reconnect for as long as the radio is on,
+  also when the access point itself lets the station go.
+- `store`: once the join has an address, the network is kept in GeaStack's
+  NVS namespace on ESP32 (encrypted when the app turns NVS encryption on) and
+  used at the next start in place of the build-time one from `.env`. Without
+  `.env` nothing is compiled in. A failed join stores nothing. Wi-Fi stays
+  opt-in: call `wifi.setEnabled(true)` (or `waitForConnection`) to join the
+  stored network after a restart.
+- `hasStoredNetwork()`, `forget()` (drops the stored network and disconnects),
+  `status()` (`off`, `connecting`, `connected`, `failed`) and `lastError()`
+  (empty while a join runs and after it succeeded; kept until the next
+  `configure()`, `forget()` or `setEnabled(false)`, which all clear it).
+  Targets without runtime credentials report `off`/`""`, and `configure` with
+  a store or timeout behaves as the plain call there.
+- On ESP32 the Wi-Fi driver's own log tag, `wifi`, is held at warnings for
+  every app: at info it prints the network's name on every join, to a console
+  anyone with the cable can read. GeaStack's station logs under `gea_wifi`
+  instead ("Connected! IP: ..."), and the driver's warnings and errors still
+  show.
+
 ## Assets a native build leaves out
 
 A native build embeds every image, font and WAV file in the app folder, apart
