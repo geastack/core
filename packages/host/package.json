@@ -19,7 +19,8 @@
     "*.h",
     "host",
     "include",
-    "services"
+    "services",
+    "vendor"
   ],
   "dependencies": {
     "@geastack/core": "^0.1.98"
