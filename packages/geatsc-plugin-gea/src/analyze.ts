@@ -31,10 +31,13 @@ export function capabilitiesToAnalyzePatch(capabilities: string[]): HostBindingA
 // expensive -- an app whose `https://` literal is not seen is built without
 // the certificate bundle, and ESP-IDF 6's esp-tls then refuses every
 // connection with "No server verification option set".
-export function analyzeSourceHostBindings(entry: string): HostBindingAnalysisPatch {
+//
+// `target` is the manifest target the build is for (esp32, macos, ...). The
+// scan follows its `gea.targets.<target>.moduleAliases`, as the build does.
+export function analyzeSourceHostBindings(entry: string, target = ''): HostBindingAnalysisPatch {
   const bindings = new Set<string>()
   const features = new Set<string>([rendererAnalysisVersion, rendererOcclusionAnalysisVersion, cssAnalysisVersion, nodeAnalysisVersion, videoNodeAnalysisVersion, svgNodeAnalysisVersion, nodeAuxVersion])
-  const discovery = discoverSourceFiles(entry)
+  const discovery = discoverSourceFiles(entry, target)
   const classSources = new Map<string, string>()
   let classUnknown = discovery.unknown
   const variables = rendererVariableAnalysis(features)
@@ -355,23 +358,30 @@ function applicationDir(entry: string): string | null {
   }
 }
 
-function buildSourceAliases(entry: string): SourceAlias[] {
+function buildSourceAliases(entry: string, target: string): SourceAlias[] {
   const appDir = applicationDir(entry)
   if (!appDir) return []
   const aliases: SourceAlias[] = []
   let geaThreejs = false
   try {
     const manifest = JSON.parse(fs.readFileSync(path.join(appDir, 'package.json'), 'utf8')) as {
-      gea?: { moduleAliases?: unknown; geaThreejs?: unknown }
+      gea?: { moduleAliases?: unknown; geaThreejs?: unknown; targets?: Record<string, unknown> }
     }
     geaThreejs = manifest.gea?.geaThreejs === true
-    const raw = manifest.gea?.moduleAliases
-    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-      for (const [specifier, target] of Object.entries(raw as Record<string, unknown>)) {
-        if (typeof target !== 'string' || !target) continue
-        const replacement = path.resolve(appDir, target)
-        aliases.push({ find: specifier, replacement: () => replacement })
+    // A target's own aliases win over the top-level ones, as in the build.
+    const declared = new Map<string, string>()
+    const collect = (raw: unknown): void => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
+      for (const [specifier, file] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof file === 'string' && file) declared.set(specifier, file)
       }
+    }
+    collect(manifest.gea?.moduleAliases)
+    const targetConfig = target ? manifest.gea?.targets?.[target] : undefined
+    if (targetConfig && typeof targetConfig === 'object') collect((targetConfig as { moduleAliases?: unknown }).moduleAliases)
+    for (const [specifier, file] of declared) {
+      const replacement = path.resolve(appDir, file)
+      aliases.push({ find: specifier, replacement: () => replacement })
     }
   } catch {
     // An unreadable manifest names no aliases; the build reports it.
@@ -413,12 +423,12 @@ function aliasedModule(aliases: readonly SourceAlias[], specifier: string): stri
   return null
 }
 
-function discoverSourceFiles(entry: string): { files: string[]; unknown: boolean; runtimeUnknown: boolean } {
+function discoverSourceFiles(entry: string, target: string): { files: string[]; unknown: boolean; runtimeUnknown: boolean } {
   const visited = new Set<string>()
   const files: string[] = []
   let unknown = false
   let runtimeUnknown = false
-  const aliases = buildSourceAliases(entry)
+  const aliases = buildSourceAliases(entry, target)
 
   function visit(file: string): void {
     const resolved = path.resolve(file)
