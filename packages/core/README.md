@@ -274,6 +274,64 @@ await write.writeValueWithoutResponse(new Uint8Array([4, 5]));
 `navigator.platform` names the host a build runs on: `"macos"`, `"ios"`,
 `"web"`, `"windows"`, `"linux"` or `"embedded"`.
 
+## Setting a device up over USB
+
+What a setup page (Web Serial in a browser, or a script on a computer) needs
+to provision a board the app runs on.
+
+### Console commands: `DeviceConsole`
+
+An app adds its own verbs to the board's device console, the `GEADEV` line
+console on the USB serial port that `gea devctl` also talks to. A request
+`GEADEV <VERB> <args>` runs the verb's handler on the app thread; the handler
+answers exactly once, at once or later, with one line in the console's own
+format:
+
+```
+GEADEV:OK <VERB> key=value ...
+GEADEV:ERR <VERB> <code> key=value ...
+```
+
+```ts
+import { DeviceConsole } from '@geastack/core'
+
+DeviceConsole.addCommand('MYAPP-STATUS', (request) => {
+  request.ok('id=' + request.param('id') + ' app=myapp')   // GEADEV:OK MYAPP-STATUS id=3 app=myapp
+})
+DeviceConsole.addCommand('MYAPP-WIFI', (request) => {
+  // ... start the work, answer when it is done:
+  setTimeout(() => request.error('wrong-password', 'id=' + request.param('id')), 100)
+})
+```
+
+- `addCommand(verb, handler)`: `verb` is 1-31 letters, digits, `-` or `_`,
+  starting with a letter, and matched without regard to case. Adding a verb
+  again replaces its handler. `false` where there is no console or its command
+  table (16 commands, shared with the rest of the firmware) is full.
+- The handler gets a `ConsoleRequest`: `verb`, `args` (everything after the
+  verb, trimmed), `param(key)` (the value of a `key=value` token, or `""`),
+  `ok(fields)` and `error(code, fields)`. `fields` is space-separated
+  `key=value` tokens whose values contain no spaces (send bytes as base64url);
+  a code is lower-case letters, digits and `-`. A second answer returns
+  `false`; malformed fields throw. A handler that throws before answering
+  replies `GEADEV:ERR <VERB> internal-error`, and the error still reaches the
+  app.
+- The console never waits for the app. It queues the request and goes back to
+  reading; with eight requests unanswered it replies `GEADEV:ERR <VERB> busy`
+  itself, and a request left unanswered for a minute frees its slot. A verb
+  whose handler is gone (between an unmount and the next mount) gets
+  `GEADEV:ERR <VERB> unavailable`. These two and `internal-error` carry none
+  of the request's fields, such as an id the app echoes back. Request
+  lines are at most 511 characters and reply lines at most 1023. A reply is
+  written as one whole line: log output can fall between lines but never
+  inside one. The arguments are never logged.
+- `DeviceConsole.supported()` is true on ESP32 builds with the device console
+  (the default; `GEA_EMBEDDED_DEVICE_CONTROL=0` leaves it out). Everywhere
+  else `addCommand` returns `false` and nothing is registered.
+- A release image (`gea build --release-image`) keeps the console but answers
+  only `PING`, `APP` and the verbs the firmware added; see
+  `gea.targets.esp32.deviceConsole` in the CLI's docs/SPEC.md.
+
 ## Assets a native build leaves out
 
 A native build embeds every image, font and WAV file in the app folder, apart

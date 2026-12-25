@@ -722,6 +722,8 @@ export function createGeaHostShims(): HostShimDefinitions {
           __gea_Magnetometer: "gea::host::Magnetometer",
           __gea_I2C: "gea::host::I2C",
           __gea_DevicePower: "gea::host::DevicePower",
+          // `DeviceConsole` (core runtime/device-console.ts) over the device console facade.
+          __gea_DeviceConsole: "gea::host::DeviceConsole",
           __gea_Uart: "gea::host::Uart",
           __gea_Led: "gea::host::Led",
           __gea_Clock: "gea::host::Clock",
@@ -1780,6 +1782,13 @@ export function createGeaHostShims(): HostShimDefinitions {
             transfer: "gea::host::I2C.transfer",
             submit: "gea::host::I2C.submit",
           },
+          __gea_DeviceConsole: {
+            supported: "gea::host::DeviceConsole.supported",
+            add: "gea::host::DeviceConsole.add",
+            verb: "gea::host::DeviceConsole.verb",
+            args: "gea::host::DeviceConsole.args",
+            reply: "gea::host::DeviceConsole.reply",
+          },
           __gea_DevicePower: {
             sleep: "gea::host::DevicePower.sleep",
             reason: "gea::host::DevicePower.reason",
@@ -2096,6 +2105,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           __gea_Magnetometer: ["open", "close", "count"],
           __gea_I2C: ["open", "close"],
           __gea_DevicePower: ["sleep", "reason", "external", "radioSleep"],
+          __gea_DeviceConsole: ["supported", "add", "verb", "args", "reply"],
           __gea_Uart: ["open", "isOpen", "close", "available", "writable"],
           Led: ["set", "off", "attach", "setPixel", "show", "detach"],
           __gea_Led: ["set", "off", "attach", "setPixel", "show", "detach"],
