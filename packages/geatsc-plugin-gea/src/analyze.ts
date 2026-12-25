@@ -119,6 +119,8 @@ const importBindingNames = new Map<string, string>([
   // internal-stack worker, which the board reserves at boot only for apps
   // that carry this binding.
   ['Files', 'storage'],
+  // SecureStore is NVS, flash I/O like Files.
+  ['SecureStore', 'storage'],
   ['loadImageFile', 'storage'],
   ['writeCacheFile', 'storage'],
   ['readCacheFile', 'storage'],

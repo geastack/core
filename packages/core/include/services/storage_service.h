@@ -1,6 +1,9 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
+#include <vector>
 
 namespace gea::framework::services {
 
@@ -21,6 +24,21 @@ public:
 	// the slot). Backed by an NVS blob on esp32, RAM elsewhere.
 	static bool loadKv(std::string &out);
 	static void saveKv(const std::string &blob);
+
+	// The app's secure byte store (gea::host::SecureStore): its own NVS
+	// namespace on esp32, so NVS encryption covers it when the app turns that
+	// on. Keys are at most 15 characters. secureGet is Absent only when nothing
+	// is stored under the key; when that could not be told it is Failed, so a
+	// caller never takes a value it could not read for one that was never set.
+	// secureRemove is true when the key is gone afterwards. Flash operations:
+	// call from an internal-RAM stack.
+	enum class SecureRead { Found, Absent, Failed };
+	static SecureRead secureGet(const char *key, std::vector<std::uint8_t> &out);
+	static bool secureSet(const char *key, const std::uint8_t *data, std::size_t size);
+	static bool secureRemove(const char *key);
+	static bool secureClear();
+	// NVS encryption is enabled and NVS came up with its keys.
+	static bool secureEncrypted();
 };
 
 }  // namespace gea::framework::services

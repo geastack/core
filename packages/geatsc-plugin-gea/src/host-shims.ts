@@ -54,6 +54,20 @@ const DOM_ELEMENT_METHOD_PRESENT = "(static_cast<int>(({receiver}).nodeType) == 
 // listed together -- the same "one runtime type, many declared names" join
 // `NODE_HANDLE_RECEIVER_TYPES` above states.
 const DOM_RECT_RECEIVER_TYPES = ["gea::host::DOMRect", "DOMRect"];
+// A `Uint8Array | null` result. The host answers bytes or nothing; the program
+// holds an optional typed array. The compiler adapts only a plain typed-array
+// result (hostTypedArrayResult), so a template that returns this does that
+// crossing itself, and its empty value is null.
+const NULLABLE_BYTES_RESULT = "gea::Optional<gea::Ref<gea::TypedArray<std::uint8_t>>>";
+// SecureStore.get: null only when nothing is stored under the key. A value that
+// could not be read throws.
+const SECURE_STORE_GET_EMIT =
+  `([&]() -> ${NULLABLE_BYTES_RESULT} { std::vector<std::uint8_t> gea_value; ` +
+  "switch (gea::host::SecureStore.get({args}, gea_value)) { " +
+  "case gea::host::SecureStoreFacade::Read::Found: return gea::detail::hostTypedArrayResult<std::uint8_t>(std::move(gea_value)); " +
+  "case gea::host::SecureStoreFacade::Read::Absent: return {}; " +
+  "case gea::host::SecureStoreFacade::Read::Failed: break; } " +
+  'gea::host::throwRuntimeError("Error", "SecureStore: the value could not be read"); }())';
 const WINDOW_EVENT_VALUE = "([] { const auto* event = gea::framework::events::EventListener::currentEvent(); using Event = gea::Optional<gea::framework::events::PointerEvent>; return event ? Event(*event) : Event{}; }())";
 
 const EVENT_RECEIVER_TYPES = [
@@ -722,6 +736,8 @@ export function createGeaHostShims(): HostShimDefinitions {
           __gea_Magnetometer: "gea::host::Magnetometer",
           __gea_I2C: "gea::host::I2C",
           __gea_DevicePower: "gea::host::DevicePower",
+          // `SecureStore` (core runtime/secure-store.ts) over the secure store facade.
+          __gea_SecureStore: "gea::host::SecureStore",
           __gea_Uart: "gea::host::Uart",
           __gea_Led: "gea::host::Led",
           __gea_Clock: "gea::host::Clock",
@@ -1780,6 +1796,13 @@ export function createGeaHostShims(): HostShimDefinitions {
             transfer: "gea::host::I2C.transfer",
             submit: "gea::host::I2C.submit",
           },
+          __gea_SecureStore: {
+            get: "gea::host::SecureStore.get",
+            set: "gea::host::SecureStore.set",
+            remove: "gea::host::SecureStore.remove",
+            clear: "gea::host::SecureStore.clear",
+            encrypted: "gea::host::SecureStore.encrypted",
+          },
           __gea_DevicePower: {
             sleep: "gea::host::DevicePower.sleep",
             reason: "gea::host::DevicePower.reason",
@@ -2096,6 +2119,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           __gea_Magnetometer: ["open", "close", "count"],
           __gea_I2C: ["open", "close"],
           __gea_DevicePower: ["sleep", "reason", "external", "radioSleep"],
+          __gea_SecureStore: ["set", "remove", "clear", "encrypted"],
           __gea_Uart: ["open", "isOpen", "close", "available", "writable"],
           Led: ["set", "off", "attach", "setPixel", "show", "detach"],
           __gea_Led: ["set", "off", "attach", "setPixel", "show", "detach"],
@@ -4152,6 +4176,12 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "gea::host::navigator.geolocation.coords({args})",
               returnType: "gea::host::GeolocationCoordinates",
               noThrow: true,
+            },
+          },
+          __gea_SecureStore: {
+            get: {
+              emit: SECURE_STORE_GET_EMIT,
+              returnType: NULLABLE_BYTES_RESULT,
             },
           },
           Cryptography: {

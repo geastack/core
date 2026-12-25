@@ -274,6 +274,37 @@ await write.writeValueWithoutResponse(new Uint8Array([4, 5]));
 `navigator.platform` names the host a build runs on: `"macos"`, `"ios"`,
 `"web"`, `"windows"`, `"linux"` or `"embedded"`.
 
+## Setting a device up over USB
+
+What a setup page (Web Serial in a browser, or a script on a computer) needs
+to provision a board the app runs on.
+
+### Secrets: `SecureStore`
+
+A byte store for tokens and keys, apart from `localStorage`:
+
+```ts
+import { SecureStore } from '@geastack/core'
+
+SecureStore.set('token', bytes)        // false when it could not be stored
+SecureStore.get('token')               // Uint8Array, or null when nothing is stored
+SecureStore.remove('token'); SecureStore.clear()
+SecureStore.encrypted()                // true with NVS encryption on (below)
+```
+
+Keys are 1-15 characters (NVS's limit; others throw a `RangeError`). On ESP32
+the store is its own NVS namespace (`gea_secure`); with
+`gea.targets.esp32.nvsEncryption` it is encrypted at rest with keys derived
+from an eFuse HMAC key (see the CLI's docs/SPEC.md). Every other target keeps
+it in memory for as long as the app runs, and `encrypted()` is `false`.
+
+`get()` throws an `Error` when the value could not be read, so that an app never
+puts a new key or token over one it still has. Only `null` says that nothing is
+stored. When the flash itself failed, `set()`, `remove()` and `clear()` return
+`false` as well until the device restarts. A value whose bytes are damaged
+cannot be read again: the store drops it, and `get()` answers `null` from then
+on.
+
 ## Assets a native build leaves out
 
 A native build embeds every image, font and WAV file in the app folder, apart

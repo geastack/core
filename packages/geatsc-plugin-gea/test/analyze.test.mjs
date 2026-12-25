@@ -106,6 +106,11 @@ test('runtime dependencies still include services beside type-only imports', (t)
   }
 })
 
+test('SecureStore is flash I/O like Files', (t) => {
+  const entry = app(t, { 'index.tsx': "import { SecureStore } from '@geastack/core'\nSecureStore.get('token')\n" })
+  assert.ok(analyzeSourceHostBindings(entry).bindings.includes('storage'))
+})
+
 test('a WebSocket constructor and a wss literal both bring the network stack', (t) => {
   const entry = app(t, {
     'index.tsx': "const socket = new WebSocket(`wss://${host}/stream`)\n",
