@@ -106,6 +106,13 @@ test('runtime dependencies still include services beside type-only imports', (t)
   }
 })
 
+test('SpeakerEmbedding requests both speaker-embedding and storage bindings', (t) => {
+  const entry = app(t, { 'index.tsx': "import { SpeakerEmbedding } from '@geastack/core'\nSpeakerEmbedding.available()\n" })
+  const { bindings } = analyzeSourceHostBindings(entry)
+  assert.ok(bindings.includes('speaker-embedding'))
+  assert.ok(bindings.includes('storage'))
+})
+
 test('a WebSocket constructor and a wss literal both bring the network stack', (t) => {
   const entry = app(t, {
     'index.tsx': "const socket = new WebSocket(`wss://${host}/stream`)\n",

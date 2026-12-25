@@ -4624,6 +4624,7 @@ declare global {
 export * from './runtime/i2c'
 export * from './runtime/sensor'
 export * from './runtime/device-power'
+export * from './runtime/speaker-embedding'
 
 // The HTML element interfaces for form controls, over the one native element (a
 // live NodeHandle). Members reflect the element's attributes as the HTML

@@ -119,6 +119,9 @@ const importBindingNames = new Map<string, string>([
   // internal-stack worker, which the board reserves at boot only for apps
   // that carry this binding.
   ['Files', 'storage'],
+  // SpeakerEmbedding maps a flash data partition on the internal-stack worker
+  // and pulls in the optional esp-dl speaker-embedding component.
+  ['SpeakerEmbedding', 'speaker-embedding'],
   ['loadImageFile', 'storage'],
   ['writeCacheFile', 'storage'],
   ['readCacheFile', 'storage'],
@@ -143,6 +146,7 @@ const embeddedHostNamePrefixes: Array<[prefix: string, binding: string]> = [
   ['__gea_Camera', 'camera'],
   ['__gea_PhoneLink', 'ble'],
   ['__gea_Files', 'storage'],
+  ['__gea_SpeakerEmbedding', 'speaker-embedding'],
   ['__gea_I2C', 'i2c'],
   ['__gea_DevicePower', 'power'],
 ]
@@ -175,6 +179,7 @@ function addBindingsForGeaEmbeddedImports(text: string, bindings: Set<string>): 
       if (!importedName) continue
       const binding = importBindingNames.get(importedName)
       if (binding) bindings.add(binding)
+      if (importedName === 'SpeakerEmbedding') bindings.add('storage')
     }
   }
   // The ECMA-419 spelling of the same bus.
