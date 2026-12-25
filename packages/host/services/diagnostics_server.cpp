@@ -5,6 +5,7 @@
 #include "services/diagnostics_platform.h"
 
 #include <cstdint>
+#include <mutex>
 
 namespace gea::framework::services {
 
@@ -20,6 +21,8 @@ public:
 
 	void start()
 	{
+		// Two callers at once would start two tasks that set up one listener.
+		std::lock_guard<std::mutex> guard(startMutex_);
 		if (started_) return;
 		if (!DiagnosticsServer::begin()) return;
 		DiagnosticsPlatform &platform = diagnosticsPlatform();
@@ -118,6 +121,7 @@ private:
 		static_cast<DiagnosticsRuntime *>(context)->run();
 	}
 
+	std::mutex startMutex_;
 	bool started_ = false;
 };
 
