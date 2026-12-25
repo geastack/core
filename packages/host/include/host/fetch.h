@@ -105,13 +105,95 @@ struct FetchRequestInit {
   }
 };
 
+// A streamed upload's method and extra request headers (fetchUploadFileAsync's
+// optional last argument). The upload sets Host, Content-Length and Connection
+// itself; headers by those names, and Transfer-Encoding, are left out.
+struct FetchUploadInit {
+  std::string method = "POST";
+  FetchHeaderMap headers;
+};
+
+namespace fetch_upload {
+
+// Where an upload goes: http or https, the host, the port (from the URL, or 80 /
+// 443), and the path with its query.
+struct Target {
+  bool tls = true;
+  std::string host;
+  int port = 443;
+  std::string path = "/";
+};
+
+// Splits `http(s)://host[:port][/path][?query]`. False for another scheme, no
+// host, or a port outside 1-65535.
+bool parseUrl(const std::string &url, Target &target);
+
+// The request's headers other than Host, Content-Length and Connection, in
+// order: User-Agent and Accept (unless `init` names them), then
+// `authorization` and `contentType` when not empty, then `init.headers`, whose
+// value wins for a name already in the list (names compare case-blind). False
+// when the method or a header name is not an HTTP token, or a value holds CR,
+// LF or NUL.
+bool requestHeaders(const std::string &authorization, const std::string &contentType,
+                    const FetchUploadInit &init, std::vector<std::pair<std::string, std::string>> &headers);
+
+// The whole request head for a body of `contentLength` bytes; empty when
+// requestHeaders refuses.
+std::string requestHead(const Target &target, const std::string &authorization, const std::string &contentType,
+                        const FetchUploadInit &init, long long contentLength);
+
+// The init out of the record an app passes, whatever layers geatsc carries it
+// in: an optional, a record reference, an optional `method` string and an
+// optional `headers` table of name/value pairs.
+template <typename Value>
+void assignString(std::string &out, const Value &value) {
+  if constexpr (requires { value.has_value(); *value; }) {
+    if (value.has_value()) assignString(out, *value);
+  } else if constexpr (requires { value.get(); *value; }) {
+    if (value.get()) assignString(out, *value);
+  } else {
+    out = std::string(value);
+  }
+}
+
+template <typename Value>
+void assignHeaders(FetchHeaderMap &out, const Value &value) {
+  if constexpr (requires { value.has_value(); *value; }) {
+    if (value.has_value()) assignHeaders(out, *value);
+  } else if constexpr (requires { value.get(); *value; }) {
+    if (value.get()) assignHeaders(out, *value);
+  } else {
+    for (const auto &entry : value) out[std::string(entry.first)] = std::string(entry.second);
+  }
+}
+
+template <typename Init>
+FetchUploadInit initFrom(const Init &init) {
+  if constexpr (requires { init.has_value(); *init; }) {
+    return init.has_value() ? initFrom(*init) : FetchUploadInit{};
+  } else if constexpr (requires { init.get(); *init; }) {
+    return init.get() ? initFrom(*init) : FetchUploadInit{};
+  } else {
+    FetchUploadInit out;
+    if constexpr (requires { init.method; }) assignString(out.method, init.method);
+    if constexpr (requires { init.headers; }) assignHeaders(out.headers, init.headers);
+    return out;
+  }
+}
+
+}  // namespace fetch_upload
+
 FetchResponse fetch(const std::string &url);
 FetchResponse fetch(const std::string &url, const FetchRequestInit &init);
-// Synchronous streaming multipart upload (see fetchUploadFileAsync). Runs on the
+// Synchronous streaming upload (see fetchUploadFileAsync). Runs on the
 // caller's task; fetchUploadFileAsync drives it from a background task.
 FetchResponse uploadFile(const std::string &url, const std::string &authorization,
                          const std::string &contentType, const std::string &prefix,
                          const std::string &filePath, const std::string &suffix);
+FetchResponse uploadFile(const std::string &url, const std::string &authorization,
+                         const std::string &contentType, const std::string &prefix,
+                         const std::string &filePath, const std::string &suffix,
+                         const FetchUploadInit &init);
 // Synchronous streaming download: GET `url` and write the body to `destPath` in
 // chunks (never buffered whole in RAM). `authorization` sets the Authorization
 // header (pass "" to skip). Runs on the caller's task; fetchDownloadFileAsync
@@ -124,15 +206,29 @@ bool fetchReady(double id);
 FetchResponse fetchResult(double id);
 void fetchRelease(double id);
 
-// Streaming multipart file upload (POST). The request body is sent as
-// `prefix` + <`filePath` contents, streamed from disk in chunks> + `suffix`, so
-// a large file (e.g. a long WAV) is uploaded without ever loading it into RAM.
-// `authorization` / `contentType` set those two request headers (pass "" to
-// skip). Async: returns a job id, polled/collected with the same
-// fetchReady / fetchResult / fetchRelease as fetchAsync.
+// Streaming file upload. The request body is sent as `prefix` + <`filePath`
+// contents, streamed from disk in chunks> + `suffix`, with an exact
+// Content-Length, so a large file (e.g. a long WAV) is uploaded without ever
+// loading it into RAM. `authorization` / `contentType` set those two request
+// headers (pass "" to skip); `init` sets the method (POST by default) and adds
+// headers. The URL may be http or https, with any port. Async: returns a job
+// id, polled/collected with the same fetchReady / fetchResult / fetchRelease as
+// fetchAsync.
 double fetchUploadFileAsync(const std::string &url, const std::string &authorization,
                             const std::string &contentType, const std::string &prefix,
                             const std::string &filePath, const std::string &suffix);
+double fetchUploadFileAsync(const std::string &url, const std::string &authorization,
+                            const std::string &contentType, const std::string &prefix,
+                            const std::string &filePath, const std::string &suffix,
+                            const FetchUploadInit &init);
+template <typename Init>
+  requires(std::is_class_v<Init> && !std::is_same_v<Init, FetchUploadInit>)
+double fetchUploadFileAsync(const std::string &url, const std::string &authorization,
+                            const std::string &contentType, const std::string &prefix,
+                            const std::string &filePath, const std::string &suffix, const Init &init) {
+  return fetchUploadFileAsync(url, authorization, contentType, prefix, filePath, suffix,
+                              fetch_upload::initFrom(init));
+}
 // Streaming download (GET) to a device file path, written in chunks off the
 // network worker. Async: returns a job id, polled with fetchReady / fetchResult
 // / fetchRelease like fetchAsync. Progress shares the fetchUploadProgress /

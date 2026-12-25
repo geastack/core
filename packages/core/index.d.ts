@@ -4046,12 +4046,33 @@ export declare function fetchResult(id: number): FetchResponse
 /** @gea-host-no-property-writes */
 export declare function fetchRelease(id: number): void
 
+/** The method and extra headers of a `fetchUploadFileAsync` request. */
+export interface FetchUploadInit {
+  /** 'POST' when absent. Any HTTP method, such as 'PUT' for a presigned upload link. */
+  method?: string
+  /**
+   * Sent after Authorization and Content-Type; a header named here replaces the one `auth` or `contentType`
+   * set, and the default User-Agent and Accept. The upload sets Host, Content-Length and Connection itself:
+   * headers by those names, and Transfer-Encoding, are left out.
+   */
+  headers?: FetchHeadersInit
+}
+
 /**
- * Streaming multipart file upload (POST). The request body is sent as
- * `prefix` + the file at `filePath` (streamed from disk in chunks, never loaded
- * into RAM) + `suffix`, so a large recording uploads without an OOM. `auth` and
- * `contentType` set the Authorization / Content-Type headers (pass '' to skip).
+ * Streaming file upload. The request body is `prefix` + the file at `filePath` + `suffix`, sent with an
+ * exact Content-Length, so a presigned link that signs the length accepts it. `auth` and `contentType` set
+ * the Authorization / Content-Type headers (pass '' to skip); `init` sets the method (POST by default) and
+ * adds headers. The URL may be http or https, on any port it names.
  * Async: returns a job id, polled/collected with fetchReady/fetchResult/fetchRelease.
+ *
+ * On a board the file streams from the card in 2 KB reads, never whole in RAM. A desktop host reads the
+ * whole file into memory and sends it through its fetch backend. The web target has no device files: the
+ * result is an empty response (status 0).
+ *
+ * A failure before any response is a negative `status`: -13 a URL, method or header it will not send (a
+ * scheme other than http or https, credentials in the URL, a header value with CR or LF), -10 no network,
+ * -11 the file cannot be opened, -12 no connection to the host, -7 to -9 the body could not be sent, -4 no
+ * response after it.
  */
 export declare function fetchUploadFileAsync(
   url: string,
@@ -4060,6 +4081,7 @@ export declare function fetchUploadFileAsync(
   prefix: string,
   filePath: string,
   suffix: string,
+  init?: FetchUploadInit,
 ): number
 
 /**
@@ -4090,6 +4112,7 @@ declare global {
     prefix: string,
     filePath: string,
     suffix: string,
+    init?: FetchUploadInit,
   ): number
   function fetchDownloadFileAsync(url: string, auth: string, destPath: string): number
   function fetchUploadProgress(id: number): number

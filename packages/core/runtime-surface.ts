@@ -136,6 +136,7 @@ export type {
   FetchHeaders,
   FetchHeadersInit,
   FetchRequestInit,
+  FetchUploadInit,
   GeaAudioBlob,
   GeaEventMap,
   GeaJsxElement,
