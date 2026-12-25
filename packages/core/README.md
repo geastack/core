@@ -274,6 +274,32 @@ await write.writeValueWithoutResponse(new Uint8Array([4, 5]));
 `navigator.platform` names the host a build runs on: `"macos"`, `"ios"`,
 `"web"`, `"windows"`, `"linux"` or `"embedded"`.
 
+## Setting a device up over USB
+
+What a setup page (Web Serial in a browser, or a script on a computer) needs
+to provision a board the app runs on.
+
+### Identity and lifecycle: `System`
+
+```ts
+import { System } from '@geastack/core'
+
+System.firmwareVersion()   // the app's package.json version, from the build
+System.deviceId()          // factory MAC from eFuse, 12 hex digits, with or without Wi-Fi
+if (!System.isReleaseBuild()) { /* development-only commands */ }
+System.restart()           // writes pending localStorage first
+System.factoryReset({ storage: true })
+```
+
+- `isReleaseBuild()` is true in a `gea build --release-image` firmware and a
+  constant in the compiled program, so the branch it guards compiles out.
+- `factoryReset()` erases the whole NVS partition (everything GeaStack and the
+  app keep there, the stored Wi-Fi network, Bluetooth bonds) and
+  localStorage's file, then restarts. `storage: true` also formats the board's
+  storage partition (not an SD card). Neither it nor `restart()` returns.
+- Off ESP32 the version and id are `""`, `isReleaseBuild()` is `false`, and
+  `restart()`/`factoryReset()` throw.
+
 ## Assets a native build leaves out
 
 A native build embeds every image, font and WAV file in the app folder, apart

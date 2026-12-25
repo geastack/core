@@ -722,6 +722,8 @@ export function createGeaHostShims(): HostShimDefinitions {
           __gea_Magnetometer: "gea::host::Magnetometer",
           __gea_I2C: "gea::host::I2C",
           __gea_DevicePower: "gea::host::DevicePower",
+          // `System` (core runtime/system.ts) over the system control facade.
+          __gea_System: "gea::host::SystemControl",
           __gea_Uart: "gea::host::Uart",
           __gea_Led: "gea::host::Led",
           __gea_Clock: "gea::host::Clock",
@@ -1780,6 +1782,13 @@ export function createGeaHostShims(): HostShimDefinitions {
             transfer: "gea::host::I2C.transfer",
             submit: "gea::host::I2C.submit",
           },
+          __gea_System: {
+            firmwareVersion: "gea::host::SystemControl.firmwareVersion",
+            deviceId: "gea::host::SystemControl.deviceId",
+            isReleaseBuild: "gea::host::SystemControl.isReleaseBuild",
+            restart: "gea::host::SystemControl.restart",
+            factoryReset: "gea::host::SystemControl.factoryReset",
+          },
           __gea_DevicePower: {
             sleep: "gea::host::DevicePower.sleep",
             reason: "gea::host::DevicePower.reason",
@@ -2096,6 +2105,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           __gea_Magnetometer: ["open", "close", "count"],
           __gea_I2C: ["open", "close"],
           __gea_DevicePower: ["sleep", "reason", "external", "radioSleep"],
+          __gea_System: ["firmwareVersion", "deviceId", "isReleaseBuild"],
           __gea_Uart: ["open", "isOpen", "close", "available", "writable"],
           Led: ["set", "off", "attach", "setPixel", "show", "detach"],
           __gea_Led: ["set", "off", "attach", "setPixel", "show", "detach"],
