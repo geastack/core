@@ -104,6 +104,8 @@ const importBindingNames = new Map<string, string>([
   // Phone notification sync runs on the NimBLE stack.
   ['PhoneLink', 'ble'],
   ['WiFi', 'wifi'],
+  // The same controller under its lowercase export name.
+  ['wifi', 'wifi'],
   // The device HTTP server runs on lwip; importing `http` pulls in the same
   // WiFi/network bring-up binding so the TCP/IP stack is initialized.
   ['http', 'wifi'],
@@ -190,6 +192,8 @@ const hostGlobalCalls: Array<[pattern: RegExp, binding: string]> = [
   [/(?<![.\w$])new\s+(?:window\.|globalThis\.)?RTCPeerConnection\s*\(/, 'rtc'],
   // `navigator.bluetooth` is the same controller as the `BLE` import.
   [/(?<![.\w$])navigator\s*\.\s*bluetooth\b/, 'ble'],
+  // `navigator.wifi` is the same controller as the `WiFi` import.
+  [/(?<![.\w$])navigator\s*\.\s*wifi\b/, 'wifi'],
   [/(?<![.\w$])navigator\s*\.\s*mediaDevices\s*\.\s*getUserMedia\s*\(/, 'audio'],
   [/(?<![.\w$])navigator\s*\.\s*mediaDevices\s*\.\s*enumerateDevices\s*\(/, 'audio'],
   [/(?<![.\w$])new\s+(?:window\.|globalThis\.)?(?:AudioContext|PcmAudioStream)\s*\(/, 'audio'],

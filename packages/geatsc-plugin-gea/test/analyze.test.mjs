@@ -106,6 +106,18 @@ test('runtime dependencies still include services beside type-only imports', (t)
   }
 })
 
+test('every spelling of the Wi-Fi controller brings the network stack', (t) => {
+  for (const source of [
+    "import { WiFi } from '@geastack/core'\nWiFi.setEnabled(true)\n",
+    "import { wifi } from '@geastack/core'\nwifi.configure('a', 'b', true, 20000)\n",
+    "navigator.wifi.setEnabled(true)\n",
+  ]) {
+    const entry = app(t, { 'index.tsx': source })
+    assert.ok(analyzeSourceHostBindings(entry).bindings.includes('wifi'), source)
+    t.mock.restoreAll()
+  }
+})
+
 test('a WebSocket constructor and a wss literal both bring the network stack', (t) => {
   const entry = app(t, {
     'index.tsx': "const socket = new WebSocket(`wss://${host}/stream`)\n",
