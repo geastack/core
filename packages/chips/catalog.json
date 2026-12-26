@@ -17,7 +17,8 @@
       "adapters": {
         "esp32-idf": {
           "mcus": [
-            "esp32s3"
+            "esp32s3",
+            "esp32s31"
           ],
           "bindingSources": [
             "chip_bindings/displays/co5300.cpp"
@@ -216,6 +217,35 @@
         }
       },
       "configuration": []
+    },
+    "bmi270": {
+      "label": "BMI270 inertial measurement unit",
+      "category": "imu",
+      "interfaces": [
+        "i2c"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32s31"
+          ],
+          "bindingSources": [
+            "chip_bindings/imu/bmi270.cpp"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "address",
+          "label": "I2C address (104 with SDO low, 105 with SDO high)",
+          "type": "integer",
+          "min": 104,
+          "max": 105,
+          "default": 104
+        }
+      ]
     },
     "es8311": {
       "label": "ES8311 audio codec",
@@ -432,7 +462,8 @@
       "adapters": {
         "esp32-idf": {
           "mcus": [
-            "esp32p4"
+            "esp32p4",
+            "esp32s31"
           ],
           "bindingSources": [
             "chip_bindings/touch/cst9217.cpp",
