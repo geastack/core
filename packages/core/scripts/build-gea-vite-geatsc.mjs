@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resolveAppGeaVitePlugin } from './gea-vite-plugin-resolution.mjs'
 import { resolveGeaBuildTarget } from './gea-build-target.mjs'
 import { inlineJsonImports, transformGeaEmbeddedCompatSource } from './gea-embedded-compat-transform.mjs'
+import { SpreadPropsError, writeOutSpreadProps } from './gea-embedded-compat-spread-props.mjs'
 import { rewriteLottieSources } from './gea-vite-lottie-plugin.mjs'
 import { normalizeEmbeddedJsxOptions, shouldIgnoreCompatStagingDirectory } from './gea-embedded-compat-staging.mjs'
 import { dotEnvDefines, inlineProcessEnv } from './dotenv-defines.mjs'
@@ -28,6 +29,8 @@ import {
 
 const nativeModules = new Map()
 let nativeModuleSources = new Map()
+// Every staged source the build may rewrite: staged file -> the file it was staged from.
+const stagedCompatSources = new Map()
 const args = process.argv.slice(2)
 const corePackageJson = new URL('../package.json', import.meta.url)
 const requireFromLib = createRequire(corePackageJson)
@@ -315,6 +318,7 @@ function copyCompatSourceTree(srcDir, dstDir, envDefines = {}, linkOnly = () => 
         const transformed = transformGeaEmbeddedCompatSource(preparedSource, src,
           process.env.GEA_NATIVE_DEBUGGER === '1' ? map => { debugMap = map } : undefined)
         fs.writeFileSync(dst, inlineProcessEnv(transformed, envDefines))
+        stagedCompatSources.set(dst, src)
         if (process.env.GEA_NATIVE_DEBUGGER === '1') {
           fs.writeFileSync(dst + '.gea-source.json', JSON.stringify({
             source: src, original: code, staged: fs.readFileSync(dst, 'utf8'),
@@ -335,6 +339,36 @@ function copyCompatSourceTree(srcDir, dstDir, envDefines = {}, linkOnly = () => 
         fs.copyFileSync(src, dst)
         if (path.extname(entry.name) === '.css') copyCssUrlAssets(src, dst)
       }
+    }
+  }
+}
+
+// `{...object}` in JSX is written out as attributes by name: see
+// gea-embedded-compat-spread-props.mjs. The names come from the types of the
+// staged project, so this runs once the staged tree resolves its modules.
+function writeOutStagedSpreadProps(configPath, typescript) {
+  const files = [...stagedCompatSources.keys()].filter(
+    (file) => /\.[jt]sx$/.test(file) && /\{\s*\.\.\./.test(fs.readFileSync(file, 'utf8')),
+  )
+  if (files.length === 0) return
+  let written
+  try {
+    written = writeOutSpreadProps({
+      ts: typescript(),
+      files,
+      configPath,
+      nameOf: (file) => stagedCompatSources.get(file) ?? file,
+    })
+  } catch (error) {
+    if (error instanceof SpreadPropsError) fail(error.message)
+    throw error
+  }
+  for (const [file, text] of written) {
+    fs.writeFileSync(file, text)
+    const debugSource = file + '.gea-source.json'
+    if (fs.existsSync(debugSource)) {
+      const record = JSON.parse(fs.readFileSync(debugSource, 'utf8'))
+      fs.writeFileSync(debugSource, JSON.stringify({ ...record, staged: text, unmappedTransforms: true }))
     }
   }
 }
@@ -4606,6 +4640,10 @@ if (geaEmbeddedCompat) {
   stagedAppDir = path.join(compatSrcDir, path.relative(stagingRoot, appDir))
   linkCompatNodeModules(appDir, stagedAppDir, compatSrcDir)
   stateRuntimeAliasToTypeScript(path.join(compatSrcDir, path.relative(stagingRoot, appDir)), compatSrcDir, stagingRoot)
+  writeOutStagedSpreadProps(
+    path.join(compatSrcDir, path.relative(stagingRoot, appDir), 'tsconfig.json'),
+    () => createRequire(pathToFileURL(geatscBin))('typescript'),
+  )
   if (moduleGraphCompile) {
     compatEntry = writeAppendJsCompatEntry({ compatSrcDir, compatEntry, appendFiles: appendJsFiles })
   }

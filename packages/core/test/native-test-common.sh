@@ -10,6 +10,13 @@
 #
 #   cd /path/to/examples && bash /path/to/core/packages/core/test/run-tests.sh
 
+# What every pipeline here compiles with: the same compiler, runtime headers
+# and packages whether a script runs under run-tests.sh or on its own. An app
+# pipeline run on its own used to skip this and compile with whatever
+# @geastack/compiler packages/core has installed, which can be weeks behind
+# the compiler checkout next to it, so one test gave two answers.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/test-env.sh"
+
 gea_require_app_project() {
   GEA_APP_PROJECT="$(pwd -P)"
   [ -d "$GEA_APP_PROJECT/apps" ] && return 0
