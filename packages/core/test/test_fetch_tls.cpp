@@ -193,6 +193,11 @@ void locations() {
   assert(tls::resolveLocation(from, "8") == "https://api.example.com/v1/notes/8");
   assert(tls::resolveLocation(from, "?page=2") == "https://api.example.com/v1/notes/7?page=2");
   assert(tls::resolveLocation("https://h:8443", "x") == "https://h:8443/x");
+  // A URL inside the path or query does not make the location absolute.
+  assert(tls::resolveLocation(from, "/login?next=https://x.example.com/") ==
+         "https://api.example.com/login?next=https://x.example.com/");
+  assert(tls::resolveLocation(from, "login?next=https://x") == "https://api.example.com/v1/notes/login?next=https://x");
+  assert(tls::resolveLocation(from, "?next=https://x") == "https://api.example.com/v1/notes/7?next=https://x");
   assert(tls::resolveLocation(from, "").empty());
   std::puts("redirect locations OK");
 }

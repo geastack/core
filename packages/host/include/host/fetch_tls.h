@@ -161,10 +161,11 @@ inline std::string lowered(std::string text) {
   return text;
 }
 
-// Splits `scheme://authority` off a URL; false when it has no scheme.
+// Splits `scheme://authority` off a URL; false when it has no scheme. A "://"
+// inside a path or query, as in `/login?next=https://host/`, is not one.
 inline bool splitUrl(const std::string &url, std::string &scheme, std::string &authority, std::string &rest) {
-  const std::size_t colon = url.find("://");
-  if (colon == std::string::npos || colon == 0) return false;
+  const std::size_t colon = url.find_first_of(":/?#");
+  if (colon == std::string::npos || colon == 0 || url.compare(colon, 3, "://") != 0) return false;
   scheme = lowered(url.substr(0, colon));
   const std::size_t start = colon + 3;
   const std::size_t end = url.find_first_of("/?#", start);
