@@ -36,6 +36,9 @@
 #include "geolocation.h"
 #include "host/backends.h"
 
+// What the program asked the Wi-Fi backend for, for run-native-wifi-configure-contract.sh.
+std::vector<std::string> gea_test_wifi_calls;
+
 namespace gea::framework::bluetooth {
 
 void HidBackend::init(const std::string & /*device_name*/, double /*appearance*/, const std::string & /*mac_address*/) {}
@@ -144,9 +147,13 @@ double WifiBackend::rssi() { return -48.0; }
 std::string WifiBackend::ssid() { return "Gea Test"; }
 std::string WifiBackend::ip() { return "192.0.2.1"; }
 std::string WifiBackend::mac() { return "00:00:00:00:00:00"; }
-void WifiBackend::configure(const std::string & /*ssid*/, const std::string & /*password*/) {}
-void WifiBackend::join(const std::string & /*ssid*/, const std::string & /*password*/, bool /*store*/,
-                       double /*timeoutMs*/) {}
+void WifiBackend::configure(const std::string &ssid, const std::string &password) {
+  gea_test_wifi_calls.push_back("configure " + ssid + " " + password);
+}
+void WifiBackend::join(const std::string &ssid, const std::string &password, bool store, double timeoutMs) {
+  gea_test_wifi_calls.push_back("join " + ssid + " " + password + (store ? " store " : " ") +
+                                std::to_string(static_cast<long>(timeoutMs)));
+}
 void WifiBackend::forget() {}
 bool WifiBackend::hasStoredNetwork() { return false; }
 std::string WifiBackend::status() { return "off"; }

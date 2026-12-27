@@ -310,13 +310,13 @@ to provision a board the app runs on.
 
 ### Wi-Fi set at runtime
 
-`wifi.configure(ssid, password)` joins and keeps retrying. With `store` or a
-timeout it becomes a join whose outcome the app can wait for:
+`wifi.configure(ssid, password)` joins and keeps retrying. With an options
+object it becomes a join whose outcome the app can wait for:
 
 ```ts
 import { wifi } from '@geastack/core'
 
-wifi.configure(ssid, password, true, 20000)   // store on success, give up after 20 s
+wifi.configure(ssid, password, { store: true, timeoutMs: 20000 })   // both optional: false and 20 s
 // poll: 'connecting' until it has an address or has failed
 if (wifi.status() === 'connected' && wifi.lastError() === '') { /* joined and stored */ }
 if (wifi.status() === 'failed') console.log(wifi.lastError())   // 'wrong-password', 'no-ap-found', 'timeout', 'no-ip', 'unavailable'
@@ -341,7 +341,7 @@ if (wifi.status() === 'failed') console.log(wifi.lastError())   // 'wrong-passwo
   (empty while a join runs and after it succeeded; kept until the next
   `configure()`, `forget()` or `setEnabled(false)`, which all clear it).
   Targets without runtime credentials report `off`/`""`, and `configure` with
-  a store or timeout behaves as the plain call there.
+  options behaves as the plain call there.
 - On ESP32 the Wi-Fi driver's own log tag, `wifi`, is held at warnings for
   every app: at info it prints the network's name on every join, to a console
   anyone with the cable can read. GeaStack's station logs under `gea_wifi`

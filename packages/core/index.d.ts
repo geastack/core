@@ -3745,6 +3745,16 @@ export type WiFiError =
   | 'no-ip'
   | 'unavailable'
 
+export interface WiFiConfigureOptions {
+  /**
+   * Keep the network for the next start, in place of the build-time one, once
+   * it has connected (on ESP32, in GeaStack's own NVS storage). Default: false.
+   */
+  store?: boolean
+  /** Give up after this many milliseconds. 20000 when left out or 0. */
+  timeoutMs?: number
+}
+
 export interface WiFiController {
   accessPointMac(): string
   startCaptivePortal(): boolean
@@ -3761,18 +3771,16 @@ export interface WiFiController {
   mac(): string
   /**
    * Joins a network. `configure(ssid, password)` keeps retrying for as long as
-   * the radio is on. Passing `store` or `timeoutMs` makes it a join whose
+   * the radio is on. With `options`, even an empty object, it is a join whose
    * outcome `status()` and `lastError()` report: it gives up after
-   * `timeoutMs` (20 s when omitted), or sooner when the access point keeps
-   * refusing the password or cannot be found, and falls back to the previous
-   * network. With `store`, a network that connected is kept for the next
-   * start in place of the build-time one (on ESP32, in GeaStack's own
-   * NVS storage). Once connected, later drops reconnect as usual.
+   * `timeoutMs`, or sooner when the access point keeps refusing the password
+   * or cannot be found, and falls back to the previous network. Once
+   * connected, later drops reconnect as usual.
    */
-  configure(ssid: string, password: string, store?: boolean, timeoutMs?: number): void
+  configure(ssid: string, password: string, options?: WiFiConfigureOptions): void
   /** Drops the stored network and disconnects. */
   forget(): void
-  /** Whether a network stored by `configure(..., true)` is kept on the device. */
+  /** Whether a network stored by `configure()` is kept on the device. */
   hasStoredNetwork(): boolean
   /**
    * `'failed'` stays until the next `configure()`, `forget()` or
@@ -3781,7 +3789,7 @@ export interface WiFiController {
    */
   status(): WiFiStatus
   /**
-   * Why the last timed `configure()` failed: `'wrong-password'` (a best guess:
+   * Why the last `configure()` with options failed: `'wrong-password'` (a best guess:
    * the access point refused the handshake), `'no-ap-found'`, `'timeout'`,
    * `'no-ip'` (joined, but no address arrived) or `'unavailable'` (the radio
    * could not start or would not take the network). Empty while it runs, after

@@ -38,6 +38,7 @@ import type {
   HttpModule,
   HttpServer,
   AudioContext,
+  WiFiConfigureOptions,
   WiFiController,
   WiFiError,
   WiFiStatus,
@@ -1032,8 +1033,8 @@ export const WiFi: typeof navigator.wifi = {
   mac(): string {
     return navigator.wifi.mac()
   },
-  configure(ssid: string, password: string, store = false, timeoutMs = 0): void {
-    navigator.wifi.configure(ssid, password, store, timeoutMs)
+  configure(ssid: string, password: string, options?: WiFiConfigureOptions): void {
+    navigator.wifi.configure(ssid, password, options)
   },
   forget(): void {
     navigator.wifi.forget()

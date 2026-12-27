@@ -109,7 +109,7 @@ test('runtime dependencies still include services beside type-only imports', (t)
 test('every spelling of the Wi-Fi controller brings the network stack', (t) => {
   for (const source of [
     "import { WiFi } from '@geastack/core'\nWiFi.setEnabled(true)\n",
-    "import { wifi } from '@geastack/core'\nwifi.configure('a', 'b', true, 20000)\n",
+    "import { wifi } from '@geastack/core'\nwifi.configure('a', 'b', { store: true, timeoutMs: 20000 })\n",
     "navigator.wifi.setEnabled(true)\n",
   ]) {
     const entry = app(t, { 'index.tsx': source })

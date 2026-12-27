@@ -121,16 +121,20 @@ public:
     return gea::framework::network::WifiBackend::mac();
   }
   double rssi() const { return gea::framework::network::WifiBackend::rssi(); }
-  // configure(ssid, password) joins and keeps retrying. With `store` or a
-  // timeout it is a join whose outcome status() and lastError() report, giving
-  // up after `timeoutMs` (20 s when omitted); `store` keeps the network for the
-  // next start once it has connected.
+  // Joins and keeps retrying.
+  void configure(const std::string &ssid, const std::string &password) const {
+    gea::framework::network::WifiBackend::configure(ssid, password);
+  }
+  // With options it is a join whose outcome status() and lastError() report.
+  // options: the app's WiFiConfigureOptions record (a Ref to it). A record
+  // without one of these fields doesn't compile, so none is ignored unnoticed.
+  template <typename Options>
   void configure(const std::string &ssid, const std::string &password,
-                 bool store = false, double timeoutMs = 0) const {
-    if (!store && timeoutMs <= 0) {
-      gea::framework::network::WifiBackend::configure(ssid, password);
-      return;
-    }
+                 const Options &options) const {
+    const bool store = options->store.has_value() && *options->store;
+    const double timeoutMs = options->timeoutMs.has_value()
+                                 ? static_cast<double>(*options->timeoutMs)
+                                 : 0;
     gea::framework::network::WifiBackend::join(
         ssid, password, store, timeoutMs > 0 ? timeoutMs : 20000);
   }
