@@ -27,9 +27,10 @@ public:
 
 	// The app's secure byte store (gea::host::SecureStore): its own NVS
 	// namespace on esp32, so NVS encryption covers it when the app turns that
-	// on. Keys are at most 15 characters. secureGet is Absent only when nothing
-	// is stored under the key; when that could not be told it is Failed, so a
-	// caller never takes a value it could not read for one that was never set.
+	// on. Keys are 1-15 printable ASCII characters, which the caller checks.
+	// secureGet is Absent only when nothing is stored under the key; when that
+	// could not be told it is Failed, so a caller never takes a value it could
+	// not read for one that was never set.
 	// secureRemove is true when the key is gone afterwards. Flash operations:
 	// call from an internal-RAM stack.
 	enum class SecureRead { Found, Absent, Failed };

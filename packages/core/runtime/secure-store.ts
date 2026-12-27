@@ -4,10 +4,11 @@
 // whether it is. Other targets keep it in memory for as long as the app runs,
 // and encrypted() is false there.
 //
-// Keys are 1-15 characters (NVS's limit); a longer or empty key throws a
-// RangeError. get() is null only when nothing is stored under the key: an empty
-// value stays apart from a missing one, and a value that could not be read
-// throws, so an app never replaces a key or token it still has.
+// Keys are 1-15 printable ASCII characters, so that a character is one byte (NVS
+// takes 15); any other key throws a RangeError. get() is null only when nothing
+// is stored under the key: an empty value stays apart from a missing one, and a
+// value that could not be read throws, so an app never replaces a key or token
+// it still has.
 
 declare const __gea_SecureStore: {
   get(key: string): Uint8Array | null
@@ -17,12 +18,14 @@ declare const __gea_SecureStore: {
   encrypted(): boolean
 }
 
+// The same rule as secure_store::validKey() in host/secure_store.h.
 function checkKey(key: string): void {
-  if (key.length === 0 || key.length > 15) throw new RangeError('SecureStore keys are 1-15 characters')
+  let valid = key.length > 0 && key.length <= 15
   for (let i = 0; i < key.length; i++) {
     const code = key.charCodeAt(i)
-    if (code < 32 || code === 127) throw new RangeError('SecureStore keys are printable text')
+    if (code < 32 || code > 126) valid = false
   }
+  if (!valid) throw new RangeError('SecureStore keys are 1-15 printable ASCII characters')
 }
 
 // The browser runtime has no native store; it keeps entries for the page's life.

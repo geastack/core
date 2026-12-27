@@ -321,11 +321,12 @@ SecureStore.remove('token'); SecureStore.clear()
 SecureStore.encrypted()                // true with NVS encryption on (below)
 ```
 
-Keys are 1-15 characters (NVS's limit; others throw a `RangeError`). On ESP32
-the store is its own NVS namespace (`gea_secure`); with
-`gea.targets.esp32.nvsEncryption` it is encrypted at rest with keys derived
-from an eFuse HMAC key (see the CLI's docs/SPEC.md). Every other target keeps
-it in memory for as long as the app runs, and `encrypted()` is `false`.
+Keys are 1-15 printable ASCII characters (NVS takes 15 bytes); any other key
+throws a `RangeError`. On ESP32 the store is its own NVS namespace
+(`gea_secure`); with `gea.targets.esp32.nvsEncryption` it is encrypted at rest
+with keys derived from an eFuse HMAC key (see the CLI's docs/SPEC.md). Every
+other target keeps it in memory for as long as the app runs, and `encrypted()`
+is `false`.
 
 `get()` throws an `Error` when the value could not be read, so that an app never
 puts a new key or token over one it still has. Only `null` says that nothing is

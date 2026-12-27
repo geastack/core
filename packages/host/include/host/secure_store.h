@@ -19,15 +19,17 @@ namespace gea::host {
 // is); every other target keeps it in memory for the life of the process and
 // reports encrypted() false.
 //
-// Keys are 1-15 characters, NVS's limit. Every call is a flash operation on
-// ESP32, so it runs on an internal-RAM stack, like localStorage's flush.
+// Keys are 1-15 printable ASCII characters, the same rule as checkKey() in
+// secure-store.ts. NVS takes 15 bytes, and looks a longer key up by its first
+// 15. Every call is a flash operation on ESP32, so it runs on an internal-RAM
+// stack, like localStorage's flush.
 namespace secure_store {
 inline constexpr std::size_t kMaxKeyLength = 15;
 
 inline bool validKey(const std::string &key) {
   if (key.empty() || key.size() > kMaxKeyLength) return false;
   for (char c : key)
-    if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) == 0x7f) return false;
+    if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7e) return false;
   return true;
 }
 
@@ -47,10 +49,11 @@ struct SecureStoreFacade {
   using Read = gea::framework::services::StorageService::SecureRead;
 
   // Found fills `out`; Absent means nothing is stored under the key; Failed
-  // means that this could not be told, or that the value could not be read.
+  // means that the key is not valid, that this could not be told, or that the
+  // value could not be read.
   Read get(const std::string &key, std::vector<std::uint8_t> &out) const {
     out.clear();
-    if (!secure_store::validKey(key)) return Read::Absent;
+    if (!secure_store::validKey(key)) return Read::Failed;
 #ifdef ESP_PLATFORM
     Read result = Read::Failed;
     gea::platform::onInternalStack([&] { result = gea::framework::services::StorageService::secureGet(key.c_str(), out); });

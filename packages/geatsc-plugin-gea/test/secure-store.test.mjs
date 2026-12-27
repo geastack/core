@@ -19,6 +19,21 @@ function runtime(name, host = {}) {
   return exports
 }
 
+// Both sides check keys: checkKey() in the TypeScript and validKey() in the
+// native facade. The tests give both the same keys.
+const VALID_KEYS = ['a', ' ', '~', 'a'.repeat(15)]
+// The last three have 1, 15 and 8 characters, and 2, 16 and 16 bytes.
+const INVALID_KEYS = ['', 'a'.repeat(16), '\x1f', '\x7f', 'é', 'a'.repeat(14) + 'é', 'é'.repeat(8)]
+
+// Every byte is an octal escape, which ends after three digits.
+function cppStrings(keys) {
+  return keys.map((key) => {
+    const bytes = [...Buffer.from(key)]
+    const text = bytes.map((byte) => '\\' + byte.toString(8).padStart(3, '0')).join('')
+    return `std::string("${text}", ${bytes.length})`
+  }).join(', ')
+}
+
 // The native binding's contract: get() is null only when nothing is stored
 // under the key, and throws for a value it could not read.
 function fakeStore({ encrypted = false } = {}) {
@@ -80,8 +95,9 @@ test('SecureStore.get throws for a value that could not be read', () => {
 
 // The binding's template, compiled against the compiler runtime and the real
 // facade, keeps the three answers of a read apart. Off the device the facade
-// never fails, so an object that does takes its place for that one.
-test('native SecureStore.get keeps absent, empty and unreadable apart', () => {
+// fails only for a key that is not valid, so an object that always does takes
+// its place for a value that could not be read.
+test('native SecureStore keeps absent, empty and unreadable apart, and refuses invalid keys', () => {
   const packageRoot = resolve(import.meta.dirname, '..')
   const packages = resolve(packageRoot, '..')
   const require = createRequire(resolve(packageRoot, 'package.json'))
@@ -113,6 +129,15 @@ Value readFailing(const std::string& key) {
   return ${expression.replaceAll('gea::host::SecureStore.get', 'failing.get')};
 }
 
+bool throws(Value (*get)(const std::string&), const std::string& key) {
+  try {
+    get(key);
+  } catch (const gea::Value&) {
+    return true;
+  }
+  return false;
+}
+
 int main() {
   assert(!read("token").has_value());
   assert(gea::host::SecureStore.set("token", {10, 20, 30}));
@@ -124,13 +149,20 @@ int main() {
   assert(gea::host::SecureStore.remove("token"));
   assert(!read("token").has_value());
 
-  bool caught = false;
-  try {
-    readFailing("token");
-  } catch (const gea::Value&) {
-    caught = true;
+  assert(throws(readFailing, "token"));
+
+  for (const std::string& key : {${cppStrings(VALID_KEYS)}}) {
+    assert(gea::host::SecureStore.set(key, {1}));
+    assert(read(key).has_value());
+    assert(gea::host::SecureStore.remove(key));
   }
-  assert(caught);
+  gea::host::SecureStore.clear();
+  for (const std::string& key : {${cppStrings(INVALID_KEYS)}}) {
+    assert(throws(read, key));
+    assert(!gea::host::SecureStore.set(key, {1}));
+    assert(!gea::host::SecureStore.remove(key));
+  }
+  assert(gea::host::secure_store::memory().entries.empty());
 }
 `
   const compiled = spawnSync(
@@ -151,12 +183,24 @@ int main() {
   assert.equal(executed.status, 0, executed.error?.message ?? executed.stderr)
 })
 
-test('SecureStore keys are 1-15 printable characters', () => {
-  const { SecureStore } = runtime('secure-store', { __gea_SecureStore: fakeStore().host })
-  assert.equal(SecureStore.set('a'.repeat(15), Uint8Array.of(1)), true)
-  assert.throws(() => SecureStore.set('a'.repeat(16), Uint8Array.of(1)), RangeError)
-  assert.throws(() => SecureStore.get(''), RangeError)
-  assert.throws(() => SecureStore.remove('bad\nkey'), RangeError)
+test('SecureStore keys are 1-15 printable ASCII characters, with and without the native store', () => {
+  for (const host of [{ __gea_SecureStore: fakeStore().host }, {}]) {
+    const { SecureStore } = runtime('secure-store', host)
+    for (const key of VALID_KEYS) {
+      assert.equal(SecureStore.set(key, Uint8Array.of(1)), true)
+      assert.deepEqual([...SecureStore.get(key)], [1])
+      assert.equal(SecureStore.remove(key), true)
+    }
+  }
+  // This native store has no methods, so a key that reaches it is a TypeError.
+  for (const host of [{ __gea_SecureStore: {} }, {}]) {
+    const { SecureStore } = runtime('secure-store', host)
+    for (const key of INVALID_KEYS) {
+      assert.throws(() => SecureStore.get(key), RangeError)
+      assert.throws(() => SecureStore.set(key, Uint8Array.of(1)), RangeError)
+      assert.throws(() => SecureStore.remove(key), RangeError)
+    }
+  }
 })
 
 test('SecureStore without the native store lives in memory and is not encrypted', () => {
