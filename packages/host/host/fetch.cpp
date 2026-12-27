@@ -1232,7 +1232,10 @@ bool parseUrl(const std::string &url, Target &target) {
   }
   const std::size_t pathStart = url.find_first_of("/?#", rest);
   std::string authority = url.substr(rest, pathStart == std::string::npos ? std::string::npos : pathStart - rest);
-  if (authority.find('@') != std::string::npos) return false;  // no credentials in the URL
+  // Whitespace and controls would end up in the Host header; '@' ends credentials.
+  for (const unsigned char c : authority) {
+    if (c <= ' ' || c == 0x7f || c == '@') return false;
+  }
   std::string portText;
   if (!authority.empty() && authority.front() == '[') {
     const std::size_t close = authority.find(']');

@@ -125,7 +125,8 @@ struct Target {
 };
 
 // Splits `http(s)://host[:port][/path][?query]`. False for another scheme, no
-// host, or a port outside 1-65535.
+// host, credentials, whitespace or a control character in the host or port, or a
+// port outside 1-65535.
 bool parseUrl(const std::string &url, Target &target);
 
 // The request's headers other than Host, Content-Length and Connection, in

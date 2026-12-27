@@ -196,6 +196,25 @@ void desktopUpload() {
   bad.headers["x-a"] = "1\n";
   response = gea::host::uploadFile("http://host/x", "", "", "", path, "", bad);
   assert(!response.ok && response.status == -13 && lastUrl.empty());
+
+  // Nor does a URL with whitespace or a control character in its host or port.
+  const std::string damaged[] = {
+      "http://ho\rst/x",
+      "http://ho\nst/x",
+      std::string("http://ho") + '\0' + "st/x",
+      "http://ho st/x",
+      "http://ho\tst/x",
+      "http://ho\x7Fst/x",
+      "http://192.0.2.10\r\nx-a: b:80/x",
+      "http://[::1\r\nx-a: b]:8812/x",
+      "http://[::1]\r\n:8812/x",
+      "http://host:80\r\n/x",
+  };
+  for (const auto &url : damaged) {
+    response = gea::host::uploadFile(url, "", "", "", path, "", init);
+    assert(!response.ok && response.status == -13 && lastUrl.empty());
+  }
+
   response = gea::host::uploadFile("http://host/x", "", "", "", "/missing.bin", "", init);
   assert(!response.ok && response.status == -11);
   std::remove((root + path).c_str());

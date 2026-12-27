@@ -4064,9 +4064,9 @@ export interface FetchUploadInit {
  * result is an empty response (status 0).
  *
  * A failure before any response is a negative `status`: -13 a URL, method or header it will not send (a
- * scheme other than http or https, credentials in the URL, a header value with CR or LF), -10 no network,
- * -11 the file cannot be opened, -12 no connection to the host, -7 to -9 the body could not be sent, -4 no
- * response after it.
+ * scheme other than http or https, credentials in the URL, whitespace or a control character in its host, a
+ * header value with CR or LF), -10 no network, -11 the file cannot be opened, -12 no connection to the host,
+ * -7 to -9 the body could not be sent, -4 no response after it.
  */
 export declare function fetchUploadFileAsync(
   url: string,
