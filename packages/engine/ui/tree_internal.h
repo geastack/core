@@ -106,11 +106,14 @@ public:
 	// event types not tracked by the listener tables.
 	bool hasListenersForType(const char *type) const;
 	bool dispatchEvent(gea::framework::events::PointerEvent &event);
+	void setPointerCapture(int node, int pointerId);
+	void releasePointerCapture(int node, int pointerId);
 	bool dispatchEventAlongPath(gea::framework::events::PointerEvent &event,
 	    const std::vector<gea::framework::events::EventTarget> &path);
 	bool containsNode(int ancestor, int node) const;
 	void removeNode(int node);
 	gea::framework::graphics::Canvas *ensureCanvas(int node, int width = 0, int height = 0);
+	void resizeCanvas(int node, int width, int height);
 	const gea::framework::graphics::Canvas *canvas(int node) const;
 	bool canUseDisplayBackedCanvas(int node, int width = 0, int height = 0);
 	bool markDisplayBackedCanvas(int node, int width = 0, int height = 0);
@@ -161,6 +164,13 @@ public:
 	// False when that is not known (a mount, a clear, too many changes): the
 	// caller syncs its windows in full.
 	bool takeDetachedSyncNodes(std::vector<int> &changed, std::vector<int> &relaid);
+	// What changed outside `<window>` subtrees since the last call, for a native
+	// renderer: in `changed` every node that changed beyond its canvas pixels
+	// (restyle those views), in `canvases` every canvas whose pixels alone were
+	// redrawn (redraw just those views). False when the record is incomplete (a
+	// mount, a clear, an overflow): the caller syncs the main tree in full.
+	// Clears the record.
+	bool takeMainSyncChanges(std::vector<int> &changed, std::vector<int> &canvases);
 	void flushLayoutFor(int node);
 	void frame(int timestampMs);
 	void clear();
@@ -312,6 +322,12 @@ bool renderRetainedSnapshotRgb565(std::uint16_t *dst, int width, int height);
 // Snapshot replay temporarily binds only the primary canvas to an offscreen
 // buffer. A worker canvas still addresses the display framebuffer.
 extern bool gSnapshotRasterActive;
+
+// Fused replay (FUSE_REPLAY_FLUSH) rasterizes frames into the DMA chunks and
+// leaves the PSRAM framebuffer behind. A scroll that blits the framebuffer
+// repaints it whole first, and says so once the framebuffer is current again.
+bool fusedFramebufferStale();
+void noteFusedFramebufferCurrent();
 
 #if GEA_EMBEDDED_DISPLAY_BANDED_UI
 bool retainedFramebufferStale();

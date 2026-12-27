@@ -82,6 +82,13 @@ void clearTimeout(const gea::Optional<Number> &id)
 	if (id.has_value()) clearTimeout(static_cast<double>(*id));
 }
 void clearInterval(double id = 0);
+// As clearTimeout: an absent id (an interval never started) clears nothing.
+inline void clearInterval(const gea::Undefined &) {}
+template <typename Number, std::enable_if_t<std::is_arithmetic_v<Number>, int> = 0>
+void clearInterval(const gea::Optional<Number> &id)
+{
+	if (id.has_value()) clearInterval(static_cast<double>(*id));
+}
 void resetScheduledTimers();
 
 double requestAnimationFrame(AnimationFrameCallback callback);

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -14,6 +15,33 @@
 namespace gea::host {
 
 using FetchHeaderMap = std::map<std::string, std::string>;
+
+// A response's headers as a script reads them: `headers.get(name)` and
+// `headers.has(name)`, with names compared without regard to case.
+struct FetchHeaders {
+  FetchHeaderMap values;
+
+  FetchHeaders() = default;
+  explicit FetchHeaders(const FetchHeaderMap &from) : values(from) {}
+
+  const std::string *find(const std::string &name) const {
+    for (const auto &entry : values) {
+      if (entry.first.size() != name.size()) continue;
+      bool same = true;
+      for (std::size_t i = 0; i < name.size() && same; ++i)
+        same = std::tolower(static_cast<unsigned char>(entry.first[i])) == std::tolower(static_cast<unsigned char>(name[i]));
+      if (same) return &entry.second;
+    }
+    return nullptr;
+  }
+
+  std::optional<std::string> get(const std::string &name) const {
+    const std::string *found = find(name);
+    return found ? std::optional<std::string>(*found) : std::nullopt;
+  }
+
+  bool has(const std::string &name) const { return find(name) != nullptr; }
+};
 
 struct FetchResponse {
   bool ok = false;

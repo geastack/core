@@ -26,6 +26,7 @@ NODE_TESTS=(
   test_static_css_codegen.mjs
   test_viewgeometry_active_cache.mjs
   test_web_build_sources.mjs
+  test_simd_lanes.mjs
 )
 
 NATIVE_TESTS=(
@@ -35,9 +36,11 @@ NATIVE_TESTS=(
   run-text-sprite-cache.sh
   run-canvas-rounded-rect-alpha.sh
   run-canvas-opaque-fill.sh
+  run-canvas-draw-rows.sh
   run-transformed-rounded-rect.sh
   run-renderer-features.sh
   run-rotated-projected-text.sh
+  run-unsized-text.sh
   run-position-storage.sh
   run-canvas-overlay.sh
   run-native-jpeg.sh
@@ -101,6 +104,12 @@ for path in "$TEST_DIR"/run-*.sh; do
   case " ${NATIVE_TESTS[*]} ${PIPELINES[*]} " in *" $script "*) continue ;; esac
   echo "==> $script"
   bash "$path"
+done
+
+for path in "$TEST_DIR"/run-*.mjs; do
+  [ -e "$path" ] || continue
+  echo "==> ${path##*/}"
+  node "$path"
 done
 
 echo "All standalone GEA tests and native example pipelines passed."

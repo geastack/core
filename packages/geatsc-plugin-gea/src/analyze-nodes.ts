@@ -11,9 +11,11 @@ export const svgNodeAnalysisVersion = 'node-svg-analysis-v1'
 const nodeFreeCoreExports = new RegExp('^(?:' + [
   'Component', 'ReactiveComponent', 'Store', 'mount', 'Display', 'rgb', 'rgba',
   'touch', 'Input', 'Accelerometer', 'Magnetometer', 'Geolocation', 'geolocation', 'Clock', 'Battery', 'Memory', 'Profiler',
-  'WiFi', 'wifi', 'BLE', 'bluetooth', 'BLEServer', 'registerBleServer', 'initBleServers', 'LoRaWAN', 'LoRa', 'EspNow', 'I2C', 'Power', 'Uart', 'Gpio', 'Digital', 'Buttons', 'Led', 'Haptics', 'BackgroundSession', 'Notify', 'PhoneLink', 'LocalNotifications', 'NotificationRelay', 'DeviceControl', 'Cryptography', 'Opus', 'Files', 'MenuBar', 'Menu', 'MenuItem',
+  'WiFi', 'wifi', 'BLE', 'bluetooth', 'BLEServer', 'registerBleServer', 'initBleServers', 'LoRaWAN', 'LoRa', 'EspNow', 'Ieee802154', 'UsbDrive', 'BluetoothSpeaker', 'I2C', 'Power', 'Uart', 'Gpio', 'Digital', 'Buttons', 'Led', 'Haptics', 'BackgroundSession', 'Notify', 'PhoneLink', 'LocalNotifications', 'NotificationRelay', 'DeviceControl', 'Cryptography', 'Opus', 'Files', 'MenuBar', 'Menu', 'MenuItem',
   'Audio', 'audioContext', 'flushAudioWorkletOutput',
   'writeCacheFile', 'readCacheFile', 'removeCacheFile', 'listCacheFiles', 'readFileRange', 'readMapArchive',
+  // Image handles for a canvas: `name` below keeps the image payload for them.
+  'loadImage', 'loadImageWithOpaque', 'loadImageFile', 'loadAssetImage', 'Simd',
   'http', 'fetchBytes', 'fetchText', 'fetchAsync', 'fetchReady', 'fetchResult', 'fetchRelease',
 ].join('|') + ')$')
 
@@ -30,9 +32,11 @@ export function addNodeFeatures(file: string, text: string, features: Set<string
   if (/\.css$/i.test(file)) return
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, /\.[jt]sx$/i.test(file) ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
   const unknown = (): void => addUnknownNodeFeatures(features)
-  const name = (value: string): void => {
-    if (/^(?:img|image)$/i.test(value) || /^(?:ImageElement|HTMLImageElement|createImage|loadImage)$/.test(value)) features.add('node-images')
-    if (/^(?:input|textarea|select|contenteditable)$/i.test(value) || /^(?:TextInput|InputElement|TextInputElement|HTMLInputElement|HTMLTextAreaElement|HTMLSelectElement|VirtualKeyboard|createInput|createTextInput)$/.test(value)) features.add('node-inputs')
+  const name = (value: string, identifier = false): void => {
+    if (/^(?:img|image)$/i.test(value) || /^(?:ImageElement|HTMLImageElement|createImage|loadImage|loadImageWithOpaque|loadImageFile|loadAssetImage)$/.test(value)) features.add('node-images')
+    // `input` and `select` are everyday variable and method names. As a bare
+    // identifier they create nothing: a tag arrives as JSX or as a string.
+    if ((!identifier && /^(?:input|textarea|select)$/i.test(value)) || /^contenteditable$/i.test(value) || /^(?:TextInput|InputElement|TextInputElement|HTMLInputElement|HTMLTextAreaElement|HTMLSelectElement|VirtualKeyboard|createInput|createTextInput)$/.test(value)) features.add('node-inputs')
     if (/^video$/i.test(value) || /^(?:VideoElement|HTMLVideoElement|createVideo)$/.test(value)) features.add('node-videos')
     // Shapes draw only inside an <svg> root, so the root tag is the proof.
     // (`path`, `rect`, `line` are everyday identifiers and would prove nothing.)
@@ -40,7 +44,7 @@ export function addNodeFeatures(file: string, text: string, features: Set<string
   }
   const visit = (node: ts.Node): void => {
     if (ts.isIdentifier(node)) {
-      name(node.text)
+      name(node.text, true)
       // A destructured or bare factory can receive a tag outside this call site.
       if (/^(?:createElement|createElementNS)$/.test(node.text) &&
           !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)) unknown()

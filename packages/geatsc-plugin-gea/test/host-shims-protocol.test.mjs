@@ -271,3 +271,11 @@ test("insertBefore states the actual Node return, nullable reference and direct 
   assert.ok(rows.every(row=>row.returnType==="gea::embedded::ui::NodeHandle"));
   assert.ok(rows.every(row=>row.emit==="({receiver}).insertBefore({arg0}, {arg1})"));
 });
+
+test("all display imports can request full-frame damage", () => {
+  const shims = createGeaHostShims();
+  for (const name of ["Display", "display", "__gea_Display"]) {
+    assert.equal(shims.hostNamespaceMethods[name].invalidate, "gea::host::Display.invalidate");
+    assert.ok(shims.hostNamespaceNoThrowMethods[name].includes("invalidate"));
+  }
+});

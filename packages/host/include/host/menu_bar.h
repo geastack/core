@@ -29,6 +29,9 @@ struct MenuBarFacade {
   // A top-level menu `title` in the app's own menu bar, before Window. Again
   // with the same title replaces it; -1 removes it.
   void setAppMenu(const std::string &title, double menu) const;
+  // Opens the app's help book (macOS Help Viewer) at `anchor`, or at its
+  // start page when the anchor is empty. A no-op without a help book.
+  void showHelp(const std::string &anchor) const;
 };
 
 inline constexpr MenuBarFacade MenuBar{};
@@ -44,6 +47,7 @@ void show();
 void hide();
 void setMenu(double menu);
 void setAppMenu(const std::string &title, double menu);
+void showHelp(const std::string &anchor);
 // The NSMenu a right-click on the icon shows right now (nullptr off-Mac or
 // before install). For the macOS replay harness, which opens it headlessly.
 void *nativeSecondaryMenu();

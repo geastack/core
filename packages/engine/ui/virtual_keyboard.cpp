@@ -941,7 +941,26 @@ void pinStyle(Tree &tree, int node, Property property, int previousComputed, int
 		KeyboardState::SavedStyle &saved = gState.savedStyles[gState.savedStyleCount++];
 		saved.property = property;
 		saved.computed = previousComputed;
-		saved.hadInline = inlineStyleEntry(node, property, saved.inlineValue);
+		// A pixel height replaces the entire height declaration, including
+		// the percentage or expression and its inline override.
+#if GEA_CSS_HEIGHT_PERCENT || GEA_CSS_HEIGHT_EXPRESSIONS
+		if (property == Property::Height) {
+			const auto &style = tree.node(node).computedStyle();
+#if GEA_CSS_HEIGHT_PERCENT
+			if (style.height_percent != kUnset) {
+				saved.property = Property::HeightPercent;
+				saved.computed = style.height_percent;
+			}
+#endif
+#if GEA_CSS_HEIGHT_EXPRESSIONS
+			if (style.height_expression >= 0) {
+				saved.property = Property::HeightExpression;
+				saved.computed = style.height_expression;
+			}
+#endif
+		}
+#endif
+		saved.hadInline = inlineStyleEntry(node, saved.property, saved.inlineValue);
 	}
 	tree.setStyle(node, property, value);
 }

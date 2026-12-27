@@ -19,6 +19,7 @@
 #include "services/storage_service.h"
 
 #include "host/storage.h"
+#include "ethernet.h"
 #include "wifi.h"
 
 #if __has_include("wifi_config.h")
@@ -504,8 +505,13 @@ bool Runtime::boot(const RuntimeOptions &options)
 	services::HeapProbe::log("runtime:after_display_init");
 #endif
 
+	// A wired port comes up with the board: it needs no credentials and no
+	// radio memory, and the PHY's supply rail is on once the display's is.
+	network::ethernet().start();
+
 #if GEA_EMBEDDED_WIFI_EARLY_CONNECT
-	if (GEA_EMBEDDED_WIFI_SSID[0] != '\0') {
+	// A board with a wired port keeps the radio for an app that asks for it.
+	if (GEA_EMBEDDED_WIFI_SSID[0] != '\0' && !network::ethernet().present()) {
 		// Both radios need large contiguous internal allocations, and BLE has the
 		// stricter one-shot controller allocation, so it is claimed first above.
 		// WiFi comes up AFTER Display::init(), not before it. The elastic-RAM

@@ -1,6 +1,7 @@
 // An absolutely positioned box with children (a progress fill cropping its
 // artwork) changing width is out of flow: it must repaint only its own old and
 // new boxes, not the whole viewport, and match a full repaint.
+// Absolutely positioned text keeps its margins when its content changes.
 #include "display.h"
 #include "canvas.h"
 #include "native_test_harness.h"
@@ -95,7 +96,35 @@ int main()
 			++failures;
 		}
 	}
+
+	auto count = document.createText("07");
+	count.style().setProperty("position", "absolute");
+	count.style().left(60); count.style().top(5);
+	count.style().setProperty("margin-top", "9px");
+	count.style().setProperty("margin-left", "7px");
+	count.style().color(0xffff);
+	root.appendChild(count);
+	document.refresh(root, kW, kH);
+	const auto placed = [&](const char *text, int top) {
+		const auto &box = Tree::instance().node(count.id()).layout;
+		if (box.x == 67 && box.y == top + 9) return;
+		std::fprintf(stderr, "[test_absolute_box_resize] text %s with margins at %d,%d instead of 67,%d\n", text, box.x, box.y, top + 9);
+		++failures;
+	};
+	placed("07", 5);
+	int top = 5;
+	for (const char *text : {"08", "17", "9"}) {
+		count.setText(text);
+		document.refresh(root, kW, kH);
+		placed(text, top);
+		// A roller moves the row in the same frame that renames it.
+		count.setText(text[0] == '9' ? "10" : "99");
+		count.style().top(++top);
+		document.refresh(root, kW, kH);
+		placed("moved", top);
+	}
 	if (failures) return EXIT_FAILURE;
 	std::puts("PASS: an absolute box with children resizes with a local repaint that matches a full repaint");
+	std::puts("PASS: absolute text keeps its margins when its content changes");
 	return EXIT_SUCCESS;
 }

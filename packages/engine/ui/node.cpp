@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "node.h"
 #include "child_node_list.h"
+#include "text_content_observer.h"
+#include "document.h"
 #include "tree_state.h"
 #include "internal.h"
 
@@ -321,6 +323,62 @@ void NodeHandle::pause() const
 	gea::host::HTMLAudioElement(*this).pause();
 }
 
+void NodeHandle::select() const
+{
+	if (!valid()) return;
+	Document::instance().selectAllChildren(*this);
+}
+
+void NodeHandle::setPointerCapture(int pointerId) const
+{
+	if (!valid()) return;
+	Tree::instance().setPointerCapture(id(), pointerId);
+}
+
+void NodeHandle::releasePointerCapture(int pointerId) const
+{
+	if (!valid()) return;
+	Tree::instance().releasePointerCapture(id(), pointerId);
+}
+
+double NodeHandle::canvasWidth() const
+{
+	if (!valid()) return 300.0;
+	const char *attr = getAttribute("width");
+	if (attr && *attr) {
+		const int v = std::atoi(attr);
+		return static_cast<double>(v >= 0 ? v : 0);
+	}
+	return 300.0;
+}
+
+double NodeHandle::canvasHeight() const
+{
+	if (!valid()) return 150.0;
+	const char *attr = getAttribute("height");
+	if (attr && *attr) {
+		const int v = std::atoi(attr);
+		return static_cast<double>(v >= 0 ? v : 0);
+	}
+	return 150.0;
+}
+
+void NodeHandle::setCanvasWidth(double w) const
+{
+	if (!valid()) return;
+	const int iw = w > 0.0 ? static_cast<int>(w + 0.5) : 0;
+	setAttribute("width", std::to_string(iw).c_str());
+	Tree::instance().resizeCanvas(id(), iw, static_cast<int>(canvasHeight()));
+}
+
+void NodeHandle::setCanvasHeight(double h) const
+{
+	if (!valid()) return;
+	const int ih = h > 0.0 ? static_cast<int>(h + 0.5) : 0;
+	setAttribute("height", std::to_string(ih).c_str());
+	Tree::instance().resizeCanvas(id(), static_cast<int>(canvasWidth()), ih);
+}
+
 void NodeHandle::setTagName(const char *tagName) const
 {
 	if (!valid()) return;
@@ -365,6 +423,7 @@ std::string NativeComputedStyle::display() const
 	case kDisplayNone: return "none";
 	case kDisplayFlex: return "flex";
 	case kDisplayGrid: return "grid";
+	case kDisplayContents: return "contents";
 	default: return LayoutEngine::isCssInlineLevelBox(node) ? "inline" : "block";
 	}
 }
@@ -572,6 +631,13 @@ const std::string *NodeHandle::characterData() const
 	return &Tree::instance().node(id()).text.str();
 }
 
+static TextContentObserver textContentObserver = nullptr;
+
+TextContentObserver setTextContentObserver(TextContentObserver observer)
+{
+	return std::exchange(textContentObserver, observer);
+}
+
 void NodeHandle::setDomTextContent(const char *text) const
 {
 	const int type = static_cast<int>(nodeType);
@@ -590,6 +656,7 @@ void NodeHandle::setDomTextContent(const char *text) const
 	setText("");
 	while (auto child = firstChildHandle()) removeChild(child);
 	if (replacement) appendChild(replacement);
+	if (type == 1 && textContentObserver) textContentObserver(*this);
 }
 
 void NodeHandle::setCharacterData(const char *text) const
@@ -683,5 +750,5 @@ std::vector<NodeHandle> NodeHandle::querySelectorAll(const char *s) const {
  std::vector<int> pending; for(int c=t.node(id()).last_child,left=t.nodeCount();left>0&&NodeHandle(c).valid();--left,c=t.node(c).prev_sibling)pending.push_back(c);
  for(int left=t.nodeCount();left>0&&!pending.empty();--left){int n=pending.back();pending.pop_back();if(!NodeHandle(n).valid())continue;if(q.matches(t,n,id()))out.emplace_back(n);for(int c=t.node(n).last_child,b=t.nodeCount();b>0&&NodeHandle(c).valid();--b,c=t.node(c).prev_sibling)pending.push_back(c);}return out;
 }
-NodeHandle NodeHandle::querySelector(const char*s) const {auto all=querySelectorAll(s);return all.empty()?NodeHandle():all.front();}
+NodeHandle NodeHandle::querySelector(const char*s) const {auto q=selector::parse(s);q.requireValid();if(!valid())return {};const int n=q.firstMatch(Tree::instance(),id(),false);return n>=0?NodeHandle(n):NodeHandle();}
 }

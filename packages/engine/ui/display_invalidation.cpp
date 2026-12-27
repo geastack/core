@@ -44,6 +44,7 @@ bool DisplayInvalidation::rebuildsNodeDisplayCommands(Property prop)
 	case Property::BackgroundAlpha:
 	case Property::BackgroundClip:
 	case Property::BackgroundImage:
+	case Property::MixBlendMode:
 	case Property::Containment:
 	case Property::ActiveBackgroundColor:
 	case Property::Color:
@@ -115,7 +116,9 @@ bool DisplayInvalidation::rebuildsNodeDisplayCommands(Property prop)
 	case Property::BoxShadowAlpha:
 		return true;
 	default:
-		return false;
+		// Outset and extra box-shadow layers spill past the node box like the inset one.
+		return static_cast<int>(prop) >= static_cast<int>(Property::OutsetShadowOffsetX) &&
+		       static_cast<int>(prop) <= static_cast<int>(Property::ExtraShadow5Alpha);
 	}
 }
 

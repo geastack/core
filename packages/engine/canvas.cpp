@@ -3,6 +3,7 @@
 #include "ui/state_init.h"
 #include "canvas.h"
 #include "display.h"
+#include "memory.h"
 #include "graphics/font.h"
 #include "pixel.h"
 #include "canvas_hw.h"
@@ -1387,7 +1388,8 @@ public:
 #if GEA_EMBEDDED_RENDERER_CIRCLES
 	static CanvasMath &instance()
 	{
-		static CanvasMath math;
+		// 13 KB, read once for each row of a circle.
+		GEA_EXT_BSS static CanvasMath math;
 		return math;
 	}
 
@@ -1421,6 +1423,12 @@ void Canvas::writePixelNativeExact(int x, int y, pixel::native_t value)
 	if (x < clipStack_[clipDepth_].x0 || x > clipStack_[clipDepth_].x1 ||
 	    y < clipStack_[clipDepth_].y0 || y > clipStack_[clipDepth_].y1)
 		return;
+	replacePixelUnclipped(x,y,value);
+}
+
+void Canvas::replacePixelUnclipped(int x,int y,pixel::native_t value)
+{
+	if (!pixels_ || x < 0 || y < 0 || x >= width_ || y >= height_) return;
 #if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
 	if (landscapeRot_) {
 		rotSet(x, y, value);
@@ -1569,6 +1577,18 @@ static inline void blendSpanTable(pixel::native_t *dst, int count, const pixel::
 #define GEA_CANVAS_CONST_BLEND 0
 #endif
 
+#if GEA_CANVAS_CONST_BLEND && GEA_PIXEL_FAST_BLEND
+using SpanBlend = pixel::SolidBlend565;
+#elif !GEA_PIXEL_STORAGE_PACKED
+struct SpanBlend
+{
+	pixel::native_t color;
+	int alpha;
+	SpanBlend(pixel::native_t c, int a) : color(c), alpha(a) {}
+	pixel::native_t apply(pixel::native_t bg) const { return pixel::blendNative(color, bg, alpha); }
+};
+#endif
+
 // A run blends one colour at one alpha, so the result for a given destination
 // pixel repeats -- and under a chart the destination is mostly one colour.
 void Canvas::blendSpanAlpha(int y, int phys, int x, int n, pixel::native_t color, int a)
@@ -1592,14 +1612,15 @@ void Canvas::blendSpanAlpha(int y, int phys, int x, int n, pixel::native_t color
 		return;
 	}
 #endif
+	const SpanBlend blend(color, a);
 	pixel::native_t lastBg = p[0];
-	pixel::native_t lastOut = pixel::blendNative(color, lastBg, a);
+	pixel::native_t lastOut = blend.apply(lastBg);
 	p[0] = lastOut;
 	for (int i = 1; i < n; ++i) {
 		const pixel::native_t bg = p[i];
 		if (bg != lastBg) {
 			lastBg = bg;
-			lastOut = pixel::blendNative(color, bg, a);
+			lastOut = blend.apply(bg);
 		}
 		p[i] = lastOut;
 	}
@@ -1656,7 +1677,8 @@ void Canvas::fillSpanGlobalAlpha(int phys, int x0, int count, pixel::native_t co
 		return;
 	}
 #endif
-	for (int i = 0; i < count; i++) dst[i] = pixel::blendNative(c, dst[i], a);
+	const SpanBlend blend(c, a);
+	for (int i = 0; i < count; i++) dst[i] = blend.apply(dst[i]);
 #endif
 }
 
@@ -5571,7 +5593,7 @@ void Canvas::drawImage(
 	}
 
 	auto sourceAxis = [](int dest, int srcSize, int dstSize, int *i0, int *i1, int *frac) {
-		const int coord = (((dest * 2 + 1) * srcSize * 256) / (dstSize * 2)) - 128;
+		const int coord = static_cast<int>((int64_t(dest * 2 + 1) * srcSize * 256) / (dstSize * 2)) - 128;
 		if (coord <= 0 || srcSize == 1) {
 			*i0 = 0;
 			*i1 = 0;
@@ -5589,6 +5611,10 @@ void Canvas::drawImage(
 		*i0 = coord / 256;
 		*i1 = *i0 + 1;
 		*frac = coord - *i0 * 256;
+#if GEA_PIXEL_FORMAT_IS_8888
+		// Browser raster scaling quantizes bilinear phase to 1/16 of a texel.
+		*frac &= ~15;
+#endif
 	};
 
 	const ClipRect *clip = &clipStack_[clipDepth_];

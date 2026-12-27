@@ -198,8 +198,8 @@ public:
 		}
 
 		const Node &innerNode = tree.nodes()[activeScrollNode_];
-		const int dx = x - scrollLastX_;
-		const int dy = y - scrollLastY_;
+		int dx = x - scrollLastX_;
+		int dy = y - scrollLastY_;
 		scrollLastX_ = x;
 		scrollLastY_ = y;
 		// Sample the finger on every move — even when scroll hits a boundary
@@ -210,7 +210,7 @@ public:
 
 		if (activeScrollAxis_ == ScrollAxis::None) {
 			// Decide the axis from the whole movement since the finger landed,
-			// once it has moved far enough to tell (LVGL's scroll limit), and
+			// once it has moved far enough to tell, and
 			// hand the gesture to the scroller that can actually take it: the
 			// innermost one, or the nearest ancestor when the inner one cannot
 			// scroll that way (a vertical page inside a horizontal pager), or is
@@ -248,6 +248,25 @@ public:
 				}
 			}
 			if (chosen < 0) return 0;
+			const int travel = chosenAxis == ScrollAxis::X ? tx : ty;
+			if (std::abs(travel) <= kAxisSlopPx) return 0;
+			const bool rowSnap = chosenAxis == ScrollAxis::Y && nodeSnapStepY(chosen) > 0;
+			// Landing jitter on a vertical page must not commit its parent
+			// pager to a sideways swipe. Preserve the longer decision window
+			// where two axes compete, and the original snap gestures.
+			const auto other = chosenAxis == ScrollAxis::X ? ScrollAxis::Y : ScrollAxis::X;
+			if (std::abs(travel) <= kAxisDecisionPx) {
+				if (rowSnap || nodeSnapsToPages(chosen)) return 0;
+				for (int i = activeScrollNode_; i >= 0 && i < tree.nodeCount(); i = tree.node(i).parent)
+					if (nodeCanScrollAxis(i, tree.node(i), other)) return 0;
+			}
+			// Subtract slop once from total travel so coalesced and finely
+			// sampled drags land at the same offset. Later moves use raw deltas.
+			if (!rowSnap && !nodeSnapsToPages(chosen)) {
+				const int step = travel > 0 ? travel - kAxisSlopPx : travel + kAxisSlopPx;
+				if (chosenAxis == ScrollAxis::X) dx = step;
+				else dy = step;
+			}
 			if (chosen != activeScrollNode_) {
 				activeScrollNode_ = chosen;
 				activeScrollOwner_ = NodeHandle(chosen);
@@ -489,13 +508,7 @@ public:
 			if (momentumAxis_ == ScrollAxis::X)
 				setScrollLeft(momentumNode_, next);
 			else
-				setScrollTop(momentumNode_, next);
-			// A <virtual-list>'s recycled slots stay in sync on the scroll-only
-			// fast path: RootScrollOnlyRefresh reconciles repositioned slot
-			// children natively (no layout pass) and replays their old/new
-			// rects, so momentum ticks no longer force the full-relayout path.
-			// (That forced `non_scroll_dirty` halved the frame rate during
-			// flings — 33-50ms full repaints — which read as scroll judder.)
+				setScrollTop(momentumNode_, next, true);
 			if (scrollTraceEnabled())
 				std::fprintf(stderr, "[sc.fl] t=%d dt=%d v=%.3f px=%d s=%d%s\n",
 				             timestampMs, dt, momentumVelocity_, wholePixels, next,
@@ -515,8 +528,12 @@ public:
 		const float decay = std::exp(-static_cast<float>(dt) / kMomentumDecayMs);
 		momentumVelocity_ *= decay;
 
-		// Stop once velocity falls below a visible sub-pixel coast.
-		if (std::fabs(momentumVelocity_) < kStopVelocity) {
+		// Scroll offsets are integral. Once a normal tick cannot advance a
+		// pixel, accumulating fractions produces repeated holds and jumps.
+		// Smooth the cadence so a single short catch-up tick cannot end a fling.
+		momentumTickMs_ += (static_cast<float>(dt) - momentumTickMs_) * 0.125f;
+		const float speed = std::fabs(momentumVelocity_);
+		if (speed < kStopVelocity || speed * momentumTickMs_ < 1.0f) {
 			if (scrollTraceEnabled())
 				std::fprintf(stderr, "[sc.stop] t=%d\n", timestampMs);
 			cancelMomentum();
@@ -857,13 +874,13 @@ private:
 #endif
 }
 
-	static void setScrollTop(int nodeId, int next)
+	static void setScrollTop(int nodeId, int next, bool momentum = false)
 	{
 #if GEA_CSS_SCROLLING
 		Tree &tree = Tree::instance();
 		if (nodeId < 0 || nodeId >= tree.nodeCount()) return;
 		if (tree.node(nodeId).type == NodeType::VirtualList) {
-			VirtualListRenderer::setScrollTop(nodeId, next);
+			VirtualListRenderer::setScrollTop(nodeId, next, momentum);
 			return;
 		}
 		Node &node = tree.node(nodeId);
@@ -1109,6 +1126,7 @@ private:
 		momentumAxis_ = axis;
 		momentumVelocity_ = velocityPxPerMs;
 		momentumLastTickMs_ = nowMs;
+		momentumTickMs_ = 1000.0f / 60.0f;
 		momentumScrollAccum_ = 0.0f;
 		treeState().inputTickRequired = true;
 		if (scrollTraceEnabled())
@@ -1155,13 +1173,9 @@ private:
 	int downY_ = 0;
 	int gestureStartScroll_ = 0;
 
+	static constexpr int kAxisSlopPx = 4;
+	static constexpr int kAxisDecisionPx = 10;
 	// Page-snap animation state (snap-page scrollers).
-	// LVGL v8's LV_INDEV_DEF_SCROLL_LIMIT: the axis is decided only once the
-	// finger is more than this far from where it landed, and a tie goes
-	// vertical (lv_indev_scroll.c). At 6 px a finger's landing jitter often
-	// read as horizontal and handed a vertical scroll to the tab pager, which
-	// then slid the whole screen sideways and snapped back.
-	static constexpr int kAxisSlopPx = 10;
 	static constexpr int kSnapSpeedPxPerS = 400;
 	static constexpr int kSnapMinMs = 200;
 	static constexpr int kSnapMaxMs = 400;
@@ -1183,6 +1197,7 @@ private:
 	ScrollAxis momentumAxis_ = ScrollAxis::None;
 	float momentumVelocity_ = 0.0f;   // px/ms in finger movement direction
 	int momentumLastTickMs_ = 0;
+	float momentumTickMs_ = 0.0f;
 	float momentumScrollAccum_ = 0.0f;
 
 	// Leftover fling velocity at the moment a new pointerDown lands.

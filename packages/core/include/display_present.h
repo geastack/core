@@ -15,6 +15,7 @@
 #include <optional>
 
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -161,6 +162,8 @@ struct Command {
 	// extent is cached in the Command's y0/y1 fields for whole-chunk skips.
 	std::unique_ptr<gea::framework::graphics::TriangleEntry[], HeapCapsFree> trianglesBuffer;
 	int trianglesCount = 0;
+	// PaintRows: w and h are the area it covers, from the top-left corner.
+	std::shared_ptr<const gea::platform::display::DisplayRowPaint> painter;
 
 	const CircleEntry *circleEntries() const
 	{
@@ -263,6 +266,8 @@ inline Rect commandBounds(const Command &command, int width, int height)
 		return rectFromBox(command.x, command.y, command.w, command.srcHeight);
 	case Type::FillText:
 		return textBounds(command);
+	case Type::PaintRows:
+		return rectFromBox(0, 0, command.w, command.h);
 	}
 	return {};
 }
@@ -401,6 +406,9 @@ inline bool commandsEqual(const Command &a, const Command &b)
 	case Type::FillText:
 		return a.x == b.x && a.y == b.y && a.color == b.color && a.scale == b.scale &&
 		       a.fontFamilyId == b.fontFamilyId && a.fontSizePx == b.fontSizePx && a.text == b.text;
+	case Type::PaintRows:
+		// What it will paint is known only to the app.
+		return false;
 	}
 	return false;
 }
@@ -672,6 +680,14 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 			out.fontSizePx = command.fillText.fontSizePx;
 			out.alpha = command.fillText.alpha;
 			break;
+		case gea::platform::display::DisplayPresentCommandType::PaintRows:
+			if (!command.paintRows.painter || !*command.paintRows.painter || command.paintRows.w <= 0 ||
+			    command.paintRows.h <= 0)
+				return reject();
+			out.painter = *command.paintRows.painter;
+			out.w = command.paintRows.w;
+			out.h = command.paintRows.h;
+			break;
 		}
 		if (out.pixels)
 			out.imageReference = gea::framework::graphics::ImageReference(
@@ -695,10 +711,20 @@ inline bool frameHasOpaqueBase(const Frame &frame, int width, int height)
 		// A full-panel opaque image (putImageData of a whole-screen buffer)
 		// paints every pixel, the same as a full-panel fill.
 		bounds = rectFromBox(first.x, first.y, first.srcWidth, first.srcHeight);
+	} else if (first.type == Type::PaintRows) {
+		bounds = rectFromBox(0, 0, first.w, first.h);
 	} else {
 		return false;
 	}
 	return bounds.x0 <= 0 && bounds.y0 <= 0 && bounds.x1 >= width - 1 && bounds.y1 >= height - 1;
+}
+
+// Whether the app named the rows that differ, so that nothing else of the
+// background has to be sent again.
+inline bool namesChangedRows(const Command &command)
+{
+	return command.type == gea::platform::display::DisplayPresentCommandType::PaintRows && command.painter &&
+	       command.painter->changedCount >= 0;
 }
 
 inline int dirtyRects(const Frame *previous,
@@ -736,6 +762,16 @@ inline int dirtyRects(const Frame *previous,
 		const Command *oldCommand = i < oldEnd ? &previous->commands[i] : nullptr;
 		const Command *newCommand = i < newEnd ? &current.commands[i] : nullptr;
 		if (oldCommand && newCommand && commandsEqual(*oldCommand, *newCommand)) continue;
+		if (oldCommand && newCommand && oldCommand->type == newCommand->type && namesChangedRows(*newCommand) &&
+		    oldCommand->w == newCommand->w && oldCommand->h == newCommand->h) {
+			const auto &rows = *newCommand->painter;
+			for (int n = 0; n < rows.changedCount; n++) {
+				const int from = std::max(0, rows.changed[n * 2]);
+				const int to = std::min(newCommand->h, rows.changed[n * 2 + 1]);
+				if (from < to) addRect(rects, &count, capacity, rectFromBox(0, from, newCommand->w, to - from), width, height);
+			}
+			continue;
+		}
 		if (oldCommand) addCommandBounds(*oldCommand, rects, &count, capacity, width, height);
 		if (newCommand) addCommandBounds(*newCommand, rects, &count, capacity, width, height);
 	}
@@ -790,6 +826,10 @@ inline bool commandRowExtent(const Command &command, int displayHeight, int &out
 		outY0 = command.y;
 		outY1 = command.y + command.h - 1;
 		return true;
+	case Type::PaintRows:
+		outY0 = 0;
+		outY1 = command.h - 1;
+		return true;
 	case Type::FillText:
 		if (command.fontFamilyId < 0) {
 			const Rect bounds = textBounds(command);
@@ -804,6 +844,44 @@ inline bool commandRowExtent(const Command &command, int displayHeight, int &out
 	outY0 = 0;
 	outY1 = displayHeight - 1;
 	return false;
+}
+
+// Runs a row painter over the part of its area inside one raster strip. Whole
+// RGB565 rows are painted where they are sent from; a narrower region or another
+// pixel format goes through a few rows of its own.
+inline void paintCommandRows(gea::framework::graphics::pixel::native_t *buffer,
+                             int stridePixels,
+                             int regionX0,
+                             int regionWidth,
+                             int row,
+                             int chunkRows,
+                             const Command &command)
+{
+	namespace pixel = gea::framework::graphics::pixel;
+	const int first = std::max(row, 0);
+	const int last = std::min(row + chunkRows, command.h);
+	const int left = std::max(regionX0, 0);
+	const int right = std::min(regionX0 + regionWidth, command.w);
+	if (!command.painter || first >= last || left >= right) return;
+	auto *out = buffer + static_cast<std::ptrdiff_t>(first - row) * stridePixels + (left - regionX0);
+	if constexpr (std::is_same_v<pixel::native_t, std::uint16_t>) {
+		if (left == 0 && right == command.w && stridePixels == command.w) {
+			auto *strip = reinterpret_cast<std::uint16_t *>(out);
+			(*command.painter)(strip, command.w, first, last - first);
+			pixel::rgb565ToPanelOrder(strip, command.w * (last - first));
+			return;
+		}
+	}
+	constexpr int blockRows = 16;
+	std::vector<std::uint16_t> block(static_cast<std::size_t>(command.w) * std::min(blockRows, last - first));
+	for (int y = first; y < last; y += blockRows) {
+		const int rows = std::min(blockRows, last - y);
+		(*command.painter)(block.data(), command.w, y, rows);
+		for (int k = 0; k < rows; ++k, out += stridePixels) {
+			const std::uint16_t *source = block.data() + static_cast<std::size_t>(k) * command.w + left;
+			for (int x = 0; x < right - left; ++x) out[x] = pixel::standard565ToNative(source[x]);
+		}
+	}
 }
 
 inline void rasterCommandRows(gea::framework::graphics::Canvas &canvas,
@@ -840,12 +918,17 @@ inline void rasterCommandRows(gea::framework::graphics::Canvas &canvas,
 		else std::fill_n(buffer, pixelCount, command.color);
 		return;
 	}
+	if (command.type == Type::PaintRows) {
+		paintCommandRows(buffer, regionWidth, regionX0, regionWidth, row, chunkRows, command);
+		return;
+	}
 
 	canvas.setGlobalAlpha(command.alpha);
 	const int ox = regionX0;
 	const int oy = row;
 	switch (command.type) {
 	case Type::Clear:
+	case Type::PaintRows:
 		break;
 	case Type::FillRectRgb565:
 		if (!command.verticalRuns.empty()) {
@@ -1018,6 +1101,10 @@ inline void rasterFrameRowsStrided(gea::framework::graphics::pixel::native_t *bu
 					std::fill_n(dst, regionWidth, command.color);
 				}
 			}
+			continue;
+		}
+		if (command.type == gea::platform::display::DisplayPresentCommandType::PaintRows) {
+			paintCommandRows(buffer, stridePixels, regionX0, regionWidth, row, chunkRows, command);
 			continue;
 		}
 		rasterCommandRows(canvas, buffer, regionX0, regionWidth, row, chunkRows, displayHeight, command, frame.bitmapSemantics);

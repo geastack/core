@@ -289,6 +289,27 @@ struct DisplayFacade {
       fullOnCover = detail::epaperConfigNumber(config.record_get_literal("fullOnCover"));
     if (fullOnCover >= 0.0)
       gea::framework::display::DisplayBackend::setEpaperFullOnCover(fullOnCover != 0.0);
+    // Optional per-pixel drive toggle: -1 = absent (leave unchanged), 0/1 = off/on.
+    double pixelDrive = -1.0;
+    if constexpr (requires { config.pixelDrive; })
+      pixelDrive = detail::epaperConfigNumber(config.pixelDrive);
+    else if constexpr (requires { config.record_get_literal("pixelDrive"); })
+      pixelDrive = detail::epaperConfigNumber(config.record_get_literal("pixelDrive"));
+    if (pixelDrive >= 0.0)
+      gea::framework::display::DisplayBackend::setEpaperPixelDrive(pixelDrive != 0.0);
+    // Pixel drive's cleaning thresholds in scans: -1 = absent (leave unchanged).
+    double cleanScans = -1.0;
+    double hardCapScans = -1.0;
+    if constexpr (requires { config.pixelDriveCleanScans; })
+      cleanScans = detail::epaperConfigNumber(config.pixelDriveCleanScans);
+    else if constexpr (requires { config.record_get_literal("pixelDriveCleanScans"); })
+      cleanScans = detail::epaperConfigNumber(config.record_get_literal("pixelDriveCleanScans"));
+    if constexpr (requires { config.pixelDriveHardCapScans; })
+      hardCapScans = detail::epaperConfigNumber(config.pixelDriveHardCapScans);
+    else if constexpr (requires { config.record_get_literal("pixelDriveHardCapScans"); })
+      hardCapScans = detail::epaperConfigNumber(config.record_get_literal("pixelDriveHardCapScans"));
+    if (cleanScans >= 0.0 || hardCapScans >= 0.0)
+      gea::framework::display::DisplayBackend::setEpaperPixelDriveCleaning(cleanScans, hardCapScans);
   }
   void epaperFullRefresh() const { gea::framework::display::DisplayBackend::epaperFullRefresh(); }
 };

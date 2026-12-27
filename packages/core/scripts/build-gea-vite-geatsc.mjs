@@ -7,7 +7,9 @@ import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resolveAppGeaVitePlugin } from './gea-vite-plugin-resolution.mjs'
+import { resolveGeaBuildTarget } from './gea-build-target.mjs'
 import { inlineJsonImports, transformGeaEmbeddedCompatSource } from './gea-embedded-compat-transform.mjs'
+import { SpreadPropsError, writeOutSpreadProps } from './gea-embedded-compat-spread-props.mjs'
 import { rewriteLottieSources } from './gea-vite-lottie-plugin.mjs'
 import { normalizeEmbeddedJsxOptions, shouldIgnoreCompatStagingDirectory } from './gea-embedded-compat-staging.mjs'
 import { dotEnvDefines, inlineProcessEnv } from './dotenv-defines.mjs'
@@ -27,6 +29,8 @@ import {
 
 const nativeModules = new Map()
 let nativeModuleSources = new Map()
+// Every staged source the build may rewrite: staged file -> the file it was staged from.
+const stagedCompatSources = new Map()
 const args = process.argv.slice(2)
 const corePackageJson = new URL('../package.json', import.meta.url)
 const requireFromLib = createRequire(corePackageJson)
@@ -84,9 +88,15 @@ const traverseModule = requireFromLib('@babel/traverse')
 const t = requireFromLib('@babel/types')
 const traverse = traverseModule.default || traverseModule
 const buildConfigPath = readOption('--build-config') ?? process.env.GEA_BUILD_CONFIG_JSON
-const nativeBuildSettings = buildConfigPath
-  ? JSON.parse(fs.readFileSync(path.resolve(buildConfigPath), 'utf8')).settings || {}
+const nativeBuildConfig = buildConfigPath
+  ? JSON.parse(fs.readFileSync(path.resolve(buildConfigPath), 'utf8'))
   : {}
+const nativeBuildSettings = nativeBuildConfig.settings || {}
+const applePlatform = readOption('--apple-platform') ?? ''
+const geaTarget = resolveGeaBuildTarget({
+  configuredPlatform: nativeBuildConfig.platform,
+  applePlatform,
+})
 const compilerSettings = nativeBuildSettings.compiler || {}
 for (const name of ['GEA_STATIC_CSS_RULES', 'GEA_STATIC_CSS_TAPE', 'GEA_STATIC_CSS_TAPE_MIN_CHUNK', 'GEA_CPP_TRANSLATION_UNITS', 'GEA_PER_FILE_UNITS', 'GEA_SKIP_STORE_RELOWER', 'GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT', 'GEA_EMBEDDED_NUMBER_F32']) {
   if (process.env[name] !== undefined) fail(`${name} is no longer a build override; declare compiler settings in package.json and build through gea`)
@@ -308,6 +318,7 @@ function copyCompatSourceTree(srcDir, dstDir, envDefines = {}, linkOnly = () => 
         const transformed = transformGeaEmbeddedCompatSource(preparedSource, src,
           process.env.GEA_NATIVE_DEBUGGER === '1' ? map => { debugMap = map } : undefined)
         fs.writeFileSync(dst, inlineProcessEnv(transformed, envDefines))
+        stagedCompatSources.set(dst, src)
         if (process.env.GEA_NATIVE_DEBUGGER === '1') {
           fs.writeFileSync(dst + '.gea-source.json', JSON.stringify({
             source: src, original: code, staged: fs.readFileSync(dst, 'utf8'),
@@ -328,6 +339,36 @@ function copyCompatSourceTree(srcDir, dstDir, envDefines = {}, linkOnly = () => 
         fs.copyFileSync(src, dst)
         if (path.extname(entry.name) === '.css') copyCssUrlAssets(src, dst)
       }
+    }
+  }
+}
+
+// `{...object}` in JSX is written out as attributes by name: see
+// gea-embedded-compat-spread-props.mjs. The names come from the types of the
+// staged project, so this runs once the staged tree resolves its modules.
+function writeOutStagedSpreadProps(configPath, typescript) {
+  const files = [...stagedCompatSources.keys()].filter(
+    (file) => /\.[jt]sx$/.test(file) && /\{\s*\.\.\./.test(fs.readFileSync(file, 'utf8')),
+  )
+  if (files.length === 0) return
+  let written
+  try {
+    written = writeOutSpreadProps({
+      ts: typescript(),
+      files,
+      configPath,
+      nameOf: (file) => stagedCompatSources.get(file) ?? file,
+    })
+  } catch (error) {
+    if (error instanceof SpreadPropsError) fail(error.message)
+    throw error
+  }
+  for (const [file, text] of written) {
+    fs.writeFileSync(file, text)
+    const debugSource = file + '.gea-source.json'
+    if (fs.existsSync(debugSource)) {
+      const record = JSON.parse(fs.readFileSync(debugSource, 'utf8'))
+      fs.writeFileSync(debugSource, JSON.stringify({ ...record, staged: text, unmappedTransforms: true }))
     }
   }
 }
@@ -1654,6 +1695,12 @@ function stripStaticSelectorPseudoElement(selector) {
 function parseStaticSimpleSelectorSpec(rawSimple) {
   const simple = rawSimple.trim()
   if (!simple || simple.includes('::')) return null
+  // An attribute test has no field in the static spec. Folded into the class
+  // token it named a class no node has, and the bogus plan, cached under the
+  // selector's text, shadowed the engine's own parse, which does test
+  // attributes: `.pin[data-mode="hi"]` never matched. No plan here leaves the
+  // selector to that parse.
+  if (simple.includes('[')) return null
   const spec = {
     tag: null,
     id: null,
@@ -1772,6 +1819,7 @@ function staticMediaFeatureForName(name) {
   const max = (kind) => ({ kind, compare: 'Max' })
   switch (feature) {
     case 'orientation': return exact('Orientation')
+    case 'prefers-color-scheme': return exact('PrefersColorScheme')
     case 'monochrome': return exact('Monochrome')
     case 'min-monochrome': return min('Monochrome')
     case 'max-monochrome': return max('Monochrome')
@@ -1805,6 +1853,13 @@ function alwaysFalseStaticMediaTerm() {
 function compileStaticMediaFeatureTerm(name, rawValue) {
   const feature = staticMediaFeatureForName(name)
   if (!feature) return alwaysFalseStaticMediaTerm()
+  if (feature.kind === 'PrefersColorScheme') {
+    // The term's `orientation` slot carries the scheme: 1 = light, 2 = dark.
+    const scheme = rawValue.trim().toLowerCase()
+    if (scheme === 'light') return { ...feature, value: 0, orientation: 1 }
+    if (scheme === 'dark') return { ...feature, value: 0, orientation: 2 }
+    return alwaysFalseStaticMediaTerm()
+  }
   if (feature.kind === 'Orientation') {
     const orientation = rawValue.trim().toLowerCase()
     if (orientation === 'portrait') return { ...feature, value: 0, orientation: 1 }
@@ -1922,6 +1977,17 @@ function staticCssFunctionInner(rawValue, name) {
   return value.slice(prefix.length, -1)
 }
 
+/** True when the '(' at the start of value is closed by the ')' at index end. */
+function cssGroupCloses(value, end) {
+  if (value[end] !== ')') return false
+  let depth = 0
+  for (let i = 0; i <= end; i++) {
+    if (value[i] === '(') depth++
+    else if (value[i] === ')' && --depth === 0) return i === end
+  }
+  return false
+}
+
 function findTopLevelCssOperator(value, operators) {
   let depth = 0
   for (let i = 0; i < value.length; i++) {
@@ -2037,6 +2103,12 @@ function parseStaticCssLengthSpec(rawValue) {
       return { setup: [...left.setup, ...right.setup, ...emitted.setup], spec: emitted.spec }
     }
     return parseStaticCssLengthSpec(text)
+  }
+
+  // A parenthesised group inside calc(), as in calc((100vw - 368px) / 2),
+  // is a nested calc().
+  if (value.startsWith('(') && cssGroupCloses(value, value.length - 1)) {
+    return parseStaticCssLengthSpec(`calc${value}`)
   }
 
   return null
@@ -2171,7 +2243,6 @@ function cssIgnoredProperty(property) {
   return new Set([
     'color-scheme',
     'isolation',
-    'letter-spacing',
     'outline',
     'scroll-snap-align',
     'scroll-snap-type',
@@ -3126,7 +3197,8 @@ function parseStaticGridTemplateTrack(rawToken) {
   if (lower.endsWith('fr')) {
     const number = Number(lower.slice(0, -2).trim())
     if (!Number.isFinite(number)) return null
-    return { type: 2, value: Math.max(1, roundCssNumber(number)), length: zeroStaticLengthSpec() }
+    // Hundredths of an fr, as the engine stores them (style.cpp compileGridTrackSpec).
+    return { type: 2, value: Math.min(32000, Math.max(1, roundCssNumber(number * 100))), length: zeroStaticLengthSpec() }
   }
   const length = parseStaticCssLengthSpec(token)
   if (!length) return null
@@ -3890,8 +3962,7 @@ function emitCssRules(cssText, mediaCondition, calls) {
     for (const selector of selectorRules) {
       calls.push(...staticSelectorPlanRegistration(selector))
     }
-    const declarations = ruleMatch[2]
-      .split(';')
+    const declarations = splitTopLevelCss(ruleMatch[2], ';')
       .map((decl) => decl.trim())
       .filter(Boolean)
     for (const declaration of declarations) {
@@ -4004,8 +4075,7 @@ function emitCssKeyframes(blocks, calls) {
         .map(keyframeOffsetPermille)
         .filter(offset => offset !== null)
       if (offsets.length === 0) continue
-      const declarations = frameMatch[2]
-        .split(';')
+      const declarations = splitTopLevelCss(frameMatch[2], ';')
         .map(decl => decl.trim())
         .filter(Boolean)
       for (const declaration of declarations) {
@@ -4492,7 +4562,6 @@ const effectiveFontSupersample = readOption('--font-supersample')
 const effectiveFontAtlasBits = readOption('--font-atlas-bits')
 const geaEmbeddedCompat = hasFlag('--gea-embedded-compat') || usesGeaEmbeddedCompat(appDir)
 const appleNative = !hasFlag('--no-apple-native') && (hasFlag('--apple-native') || usesAppleNative(appDir))
-const applePlatform = readOption('--apple-platform') ?? ''
 const reactApp = !geaEmbeddedCompat && !appleNative && isReactApp(appDir)
 const moduleGraphCompile = !moduleGraphCompileDisabled && (moduleGraphCompileRequested || geaEmbeddedCompat || appleNative || reactApp)
 const moduleGraphEnabled = moduleGraphOnly || moduleGraphCompile || !!moduleGraphOutOption
@@ -4532,6 +4601,9 @@ let stagedEntryFile = null
 // their original depth so relative url()s still resolve), so point the scan at
 // that instead. Identical for an app that is its own staging root.
 let fontSourceDir = appDir
+// The app dir's staged copy (compat builds): the module graph names assets by
+// their staged paths, which the asset generator maps back to the app.
+let stagedAppDir = ''
 // Compiled Lottie programs, written by the Vite plugin and embedded by
 // generate-gea-embedded-assets. Cleared so a removed animation is not embedded.
 const lottieDir = path.join(outDir, 'lottie')
@@ -4547,6 +4619,10 @@ if (geaEmbeddedCompat) {
   // ancestor so the staged sources keep resolving each other, and aim the
   // vite entry at the app's staged location.
   const escapedDirs = escapedCompatImportDirs(appDir, entry)
+  // The build system watches the app dir for edits that should rerun this
+  // step; sources imported from outside it (a benchmark's shared scenes, an
+  // examples/shared component) are listed here so its depfile covers them too.
+  fs.writeFileSync(path.join(outDir, 'gea-source-dirs.txt'), escapedDirs.map((dir) => `${dir}\n`).join(''))
   // App .env vars, baked into the staged sources as process.env.<KEY> literals.
   const envDefines = dotEnvDefines(appDir)
   let compatEntry = entry
@@ -4559,8 +4635,15 @@ if (geaEmbeddedCompat) {
     for (const dir of escapedDirs) copyCompatSourceTree(dir, path.join(compatSrcDir, path.relative(stagingRoot, dir)), envDefines)
     compatEntry = path.join(path.relative(stagingRoot, appDir), entry)
   }
-  linkCompatNodeModules(appDir, path.join(compatSrcDir, path.dirname(compatEntry)), compatSrcDir)
+  // The staged app dir mirrors appDir level for level (the entry may sit in a
+  // subdirectory such as src/, which is not where the app's node_modules lives).
+  stagedAppDir = path.join(compatSrcDir, path.relative(stagingRoot, appDir))
+  linkCompatNodeModules(appDir, stagedAppDir, compatSrcDir)
   stateRuntimeAliasToTypeScript(path.join(compatSrcDir, path.relative(stagingRoot, appDir)), compatSrcDir, stagingRoot)
+  writeOutStagedSpreadProps(
+    path.join(compatSrcDir, path.relative(stagingRoot, appDir), 'tsconfig.json'),
+    () => createRequire(pathToFileURL(geatscBin))('typescript'),
+  )
   if (moduleGraphCompile) {
     compatEntry = writeAppendJsCompatEntry({ compatSrcDir, compatEntry, appendFiles: appendJsFiles })
   }
@@ -4655,6 +4738,7 @@ run('node', [
   ...(moduleGraphOutDir && fs.existsSync(path.join(moduleGraphOutDir, 'gea-module-graph.json'))
     ? ['--module-graph', path.join(moduleGraphOutDir, 'gea-module-graph.json')]
     : []),
+  ...(stagedAppDir ? ['--staged-app-dir', stagedAppDir] : []),
 ])
 const typeHints = collectBundledTypeHints(appDir, entry)
 const typeHintsPath = path.join(path.dirname(bundlePath), 'gea-type-hints.d.ts')
@@ -4719,6 +4803,7 @@ const geatscArgs = [
   '--plugin-option',
   `gea.native-signature-host-root=${process.env.GEA_HOST_DIR || path.resolve(coreRoot, '..', 'host')}`,
 ]
+if (geaTarget) geatscArgs.push('--plugin-option', `gea.target=${geaTarget}`)
 if (!moduleGraphCompile) {
   // The bundled JavaScript already includes the app's implementation files.
   // Keep the project's options and ambient declarations without compiling a
@@ -4796,7 +4881,13 @@ const geatscHeapMiB = (() => {
   return value
 })()
 const geatscNodeArgs = ['--stack_size=8192', `--max-old-space-size=${geatscHeapMiB}`]
-run('node', [...geatscNodeArgs, ...geatscArgs])
+// Plugins that need compatibility with older build drivers can read the same
+// CLI-generated target config. Keep the path available in the compiler process
+// as well as resolving the target above for the canonical gea.target option.
+const geatscEnv = buildConfigPath
+  ? { ...process.env, GEA_BUILD_CONFIG_JSON: path.resolve(buildConfigPath) }
+  : process.env
+run('node', [...geatscNodeArgs, ...geatscArgs], { env: geatscEnv })
 
 if (nativeModules.size) {
   const nativeSources = []
@@ -4817,6 +4908,11 @@ if (nativeModules.size) {
       '--entry-symbol', module.symbol, '--isolate-symbols', '--realm-storage',
       '--plugin-option', `gea.microtasks-namespace=gea::framework::app::generated::gea_${module.kind}_${module.id}`,
     ]
+    // Workers are compiled independently. Carry the app's native bindings
+    // into their realm so declared host calls resolve just as in the entry.
+    if (module.kind === 'worker') {
+      for (const plugin of extraGeatscPlugins) moduleArgs.push('--plugin', plugin)
+    }
     if (module.kind === 'worker' && hasFlag('--cooperative-workers')) {
       moduleArgs.push('--plugin', path.join(coreRoot, 'scripts/gea-worker-modules.mjs'))
     }

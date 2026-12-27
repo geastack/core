@@ -15,6 +15,7 @@
 #include "canvas.h"
 #include "display.h"
 #include "ui/document.h"
+#include "ui/canvas_element.h"
 #include "ui/internal.h"
 #include "ui/node.h"
 #include "ui/style.h"
@@ -636,6 +637,267 @@ void gaugeDamageTests()
 	check(worst > 0 && worstOffHalf <= 2000, "a gauge step with miter joins repaints only around the moving tip");
 }
 
+void svgTextAndSemanticTagTests()
+{
+	resetNativeHost();
+	setNativeDisplaySize(200, 120);
+	setViewportMetrics(200, 120, 1.0);
+	auto &sheet = StyleSheet::instance();
+	sheet.clear();
+	auto &doc = Document::instance();
+	auto &tree = Tree::instance();
+
+	const auto kBlack = pixel::nativeColor(0, 0, 0);
+
+	auto root = doc.createView();
+	root.setTagName("div");
+	root.style().width(200);
+	root.style().height(120);
+	root.style().backgroundColor(kBlack);
+
+	auto svgNode = element("svg", {{"width", "200"}, {"height", "80"}, {"viewBox", "0 0 200 80"}});
+	auto leftText = element("text", {{"x", "10"}, {"y", "30"}, {"fill", "#ffffff"}, {"font-size", "14"}});
+	leftText.setText("HELLO");
+	auto midText = element("text", {{"x", "100"}, {"y", "60"}, {"text-anchor", "middle"}, {"fill", "#ff0000"}, {"font-size", "14"}});
+	midText.setText("MID");
+	svgNode.appendChild(leftText);
+	svgNode.appendChild(midText);
+	root.appendChild(svgNode);
+
+	doc.refresh(root, 200, 120);
+
+	int leftNonBlack = 0;
+	for (int y = 12; y <= 36; ++y)
+		for (int x = 8; x <= 80; ++x)
+			if (displayPixelAt(x, y) != kBlack) ++leftNonBlack;
+	check(leftNonBlack > 10, "svg <text> renders visible pixels for left-aligned text");
+
+	int midNonBlack = 0;
+	int midSumX = 0;
+	for (int y = 42; y <= 66; ++y)
+		for (int x = 70; x <= 130; ++x)
+			if (displayPixelAt(x, y) != kBlack) {
+				++midNonBlack;
+				midSumX += x;
+			}
+	check(midNonBlack > 5, "svg <text text-anchor=middle> renders visible pixels");
+	if (midNonBlack > 0) {
+		const float meanX = static_cast<float>(midSumX) / static_cast<float>(midNonBlack);
+		check(meanX > 85.0f && meanX < 115.0f, "svg <text text-anchor=middle> is centered near x=100");
+	}
+
+	// Hit-test <text> element.
+	const int hitLeft = svg::hitTest(svgNode.id(), 20.0f, 24.0f);
+	check(hitLeft == leftText.id(), "svg::hitTest returns <text> node id");
+
+	// Dynamic text update invalidates SVG scene incrementally (not full 200x80=16000 px box).
+	std::vector<pixel::native_t> beforeText;
+	for (int y = 12; y <= 36; ++y)
+		for (int x = 8; x <= 80; ++x) beforeText.push_back(displayPixelAt(x, y));
+	const int flushBefore = flushPixelCount();
+	leftText.setText("WORLD");
+	doc.refresh(root, 200, 120);
+	const int flushDelta = flushPixelCount() - flushBefore;
+	int changedPx = 0;
+	std::size_t idx = 0;
+	for (int y = 12; y <= 36; ++y)
+		for (int x = 8; x <= 80; ++x)
+			if (displayPixelAt(x, y) != beforeText[idx++]) ++changedPx;
+	check(changedPx > 5, "mutating svg <text> content invalidates scene and repaints");
+	check(flushDelta > 0 && flushDelta < 8000, "mutating svg <text> damages only text bounds, not full svg box");
+
+	// Alpha + document-order paint & hit-test: text under opaque rect vs text over rect.
+	{
+		auto orderSvg = element("svg", {{"width", "200"}, {"height", "40"}, {"viewBox", "0 0 200 40"}});
+		auto dimText = element("text", {{"x", "10"}, {"y", "26"}, {"fill", "#ffffff"}, {"fill-opacity", "0.25"}, {"font-size", "16"}});
+		dimText.setText("DIM");
+		auto underText = element("text", {{"x", "80"}, {"y", "26"}, {"fill", "#ffffff"}, {"font-size", "16"}});
+		underText.setText("UNDER");
+		auto coverRect = element("rect", {{"x", "75"}, {"y", "5"}, {"width", "60"}, {"height", "30"}, {"fill", "#00ff00"}});
+		auto baseRect = element("rect", {{"x", "145"}, {"y", "5"}, {"width", "50"}, {"height", "30"}, {"fill", "#0000ff"}});
+		auto overText = element("text", {{"x", "150"}, {"y", "26"}, {"fill", "#ffffff"}, {"font-size", "16"}});
+		overText.setText("TOP");
+		orderSvg.appendChild(dimText);
+		orderSvg.appendChild(underText);
+		orderSvg.appendChild(coverRect);
+		orderSvg.appendChild(baseRect);
+		orderSvg.appendChild(overText);
+		root.appendChild(orderSvg);
+		doc.refresh(root, 200, 120);
+
+		int dimPx = 0, fullWhitePx = 0;
+		for (int y = 80; y < 120; ++y)
+			for (int x = 8; x < 50; ++x) {
+				const auto p = displayPixelAt(x, y);
+				if (p != kBlack) {
+					++dimPx;
+					if (p == kWhite) ++fullWhitePx;
+				}
+			}
+		check(dimPx > 5 && fullWhitePx == 0, "svg <text> applies fill-opacity when painting");
+		check(pixelIs(95, 96, kGreen, "rect after <text> paints over it"), "document order: rect paints over earlier <text>");
+		check(svg::hitTest(orderSvg.id(), 95, 96) == coverRect.id(), "document order: hitTest picks rect over earlier <text>");
+		check(svg::hitTest(orderSvg.id(), 160, 96) == overText.id(), "document order: hitTest picks later <text> over earlier rect");
+	}
+
+	// canvas.width / canvas.height: HTML 300x150 default and actual buffer resize on set.
+	{
+		auto cv = doc.createElement("canvas");
+		cv.style().width(80);
+		cv.style().height(40);
+		root.appendChild(cv);
+		doc.refresh(root, 200, 120);
+		check(cv.canvasWidth() == 300.0 && cv.canvasHeight() == 150.0, "canvas defaults to HTML 300x150 without attributes");
+		cv.setCanvasWidth(120.0);
+		cv.setCanvasHeight(60.0);
+		const auto *surf = tree.canvas(cv.id());
+		check(surf != nullptr && surf->width() == 120 && surf->height() == 60, "setting canvas.width/height resizes drawing buffer");
+		auto *ensured = tree.ensureCanvas(cv.id());
+		check(ensured != nullptr && ensured->width() == 120 && ensured->height() == 60, "ensureCanvas preserves explicit resized buffer");
+	}
+
+	// setPointerCapture / releasePointerCapture routing.
+	{
+		auto a = doc.createView();
+		auto b = doc.createView();
+		root.appendChild(a);
+		root.appendChild(b);
+		int aMoves = 0, bMoves = 0, aUps = 0, bUps = 0;
+		auto inc = [](int *counter, gea::framework::events::PointerEvent &) { ++(*counter); };
+		a.addEventListener("pointermove", gea::framework::events::explicitEventCallback(inc, &aMoves));
+		b.addEventListener("pointermove", gea::framework::events::explicitEventCallback(inc, &bMoves));
+		a.addEventListener("pointerup", gea::framework::events::explicitEventCallback(inc, &aUps));
+		b.addEventListener("pointerup", gea::framework::events::explicitEventCallback(inc, &bUps));
+
+		a.setPointerCapture(7);
+		gea::framework::events::PointerEvent move{};
+		move.type = gea::framework::events::PointerEventType::TouchMove;
+		move.pointerId = 7;
+		move.targetId = b.id();
+		tree.dispatchEvent(move);
+		check(aMoves == 1 && bMoves == 0, "setPointerCapture routes pointermove to captured node");
+
+		gea::framework::events::PointerEvent up{};
+		up.type = gea::framework::events::PointerEventType::TouchEnd;
+		up.pointerId = 7;
+		up.targetId = b.id();
+		tree.dispatchEvent(up);
+		check(aUps == 1 && bUps == 0, "setPointerCapture routes pointerup to captured node and auto-releases");
+
+		move.targetId = b.id();
+		tree.dispatchEvent(move);
+		check(aMoves == 1 && bMoves == 1, "pointermove returns to hit target after pointerup releases capture");
+
+		a.setPointerCapture(9);
+		a.releasePointerCapture(9);
+		move.pointerId = 9;
+		move.targetId = b.id();
+		tree.dispatchEvent(move);
+		check(aMoves == 1 && bMoves == 2, "releasePointerCapture stops routing to captured node");
+	}
+
+	// Canvas 2D: save/restore, setTransform, rect/clip, setLineDash, offscreen canvas drawImage.
+	{
+		auto mainCv = doc.createElement("canvas");
+		mainCv.style().width(100);
+		mainCv.style().height(80);
+		root.appendChild(mainCv);
+		doc.refresh(root, 200, 120);
+		mainCv.setCanvasWidth(100.0);
+		mainCv.setCanvasHeight(80.0);
+		CanvasRenderingContext2D ctx(mainCv.id());
+		ctx.setFillStyle("#000000");
+		ctx.fillRect(0.0, 0.0, 100.0, 80.0);
+
+		// save + setTransform(2x + translate 10,10) + rect/clip + fillRect + restore
+		ctx.setFillStyle("#ff0000");
+		ctx.save();
+		ctx.setFillStyle("#00ff00");
+		ctx.setTransform(2.0, 0.0, 0.0, 2.0, 10.0, 10.0);
+		ctx.beginPath();
+		ctx.rect(0.0, 0.0, 10.0, 10.0);
+		ctx.clip();
+		ctx.fillRect(0.0, 0.0, 40.0, 40.0);
+		ctx.restore();
+		ctx.fillRect(40.0, 40.0, 10.0, 10.0);
+
+		// setLineDash([6, 6]) along y = 60
+		ctx.setStrokeStyle("#ffffff");
+		ctx.setLineWidth(2.0);
+		ctx.setLineDash(std::vector<double>{6.0, 6.0});
+		ctx.beginPath();
+		ctx.moveTo(0.0, 60.0);
+		ctx.lineTo(60.0, 60.0);
+		ctx.stroke();
+
+		// Offscreen canvas drawImage
+		auto offCv = doc.createElement("canvas");
+		offCv.setCanvasWidth(20.0);
+		offCv.setCanvasHeight(20.0);
+		CanvasRenderingContext2D offCtx(offCv.id());
+		offCtx.setFillStyle("#0000ff");
+		offCtx.fillRect(0.0, 0.0, 20.0, 20.0);
+		ctx.drawImage(offCv, 70.0, 10.0);
+
+		const auto *surf = tree.canvas(mainCv.id());
+		check(surf != nullptr, "main canvas surface exists");
+		if (surf) {
+			check(surf->readPixelNative(20, 20) == kGreen, "Canvas2D setTransform+rect+clip paints inside transformed clip");
+			check(surf->readPixelNative(35, 35) == kBlack, "Canvas2D clip blocks pixels outside clip");
+			check(surf->readPixelNative(45, 45) == kRed, "Canvas2D restore restores clip, transform, and fillStyle");
+			check(surf->readPixelNative(3, 60) == kWhite, "Canvas2D setLineDash paints dash-on segment");
+			check(surf->readPixelNative(9, 60) == kBlack, "Canvas2D setLineDash skips dash-off gap");
+			check(surf->readPixelNative(15, 60) == kWhite, "Canvas2D setLineDash paints second dash-on segment");
+			check(surf->readPixelNative(80, 20) == kBlue, "Canvas2D drawImage blits offscreen <canvas> buffer");
+		}
+		const auto tm = ctx.measureText("HELLO");
+		check(tm.width > 0.0, "Canvas2D measureText returns TextMetrics with positive width");
+	}
+
+	// Semantic HTML5 & table tags: verify creation, tag names, and horizontal <tr> default layout.
+	auto mainEl = doc.createElement("main");
+	auto headerEl = doc.createElement("header");
+	auto navEl = doc.createElement("nav");
+	auto asideEl = doc.createElement("aside");
+	auto sectionEl = doc.createElement("section");
+	auto tableEl = doc.createElement("table");
+	auto theadEl = doc.createElement("thead");
+	auto tbodyEl = doc.createElement("tbody");
+	auto headRow = doc.createElement("tr");
+	auto th1 = doc.createElement("th");
+	auto th2 = doc.createElement("th");
+	auto bodyRow = doc.createElement("tr");
+	auto td1 = doc.createElement("td");
+	auto td2 = doc.createElement("td");
+	th1.style().width(40);
+	th1.style().height(16);
+	th2.style().width(40);
+	th2.style().height(16);
+	td1.style().width(40);
+	td1.style().height(16);
+	td2.style().width(40);
+	td2.style().height(16);
+	headRow.appendChild(th1);
+	headRow.appendChild(th2);
+	theadEl.appendChild(headRow);
+	bodyRow.appendChild(td1);
+	bodyRow.appendChild(td2);
+	tbodyEl.appendChild(bodyRow);
+	tableEl.appendChild(theadEl);
+	tableEl.appendChild(tbodyEl);
+	sectionEl.appendChild(tableEl);
+	mainEl.appendChild(headerEl);
+	mainEl.appendChild(navEl);
+	mainEl.appendChild(asideEl);
+	mainEl.appendChild(sectionEl);
+	root.appendChild(mainEl);
+
+	doc.refresh(root, 200, 120);
+	const auto &nTd1 = tree.node(td1.id()).layout;
+	const auto &nTd2 = tree.node(td2.id()).layout;
+	check(nTd2.x >= nTd1.x + 40 && nTd2.y == nTd1.y, "<tr> lays out <td> cells horizontally by default");
+}
+
 }  // namespace
 
 int main()
@@ -655,6 +917,7 @@ int main()
 	geometryTests();
 	treeTests();
 	gaugeDamageTests();
+	svgTextAndSemanticTagTests();
 	if (failures) {
 		std::fprintf(stderr, "[svg] %d failure(s)\n", failures);
 		return 1;

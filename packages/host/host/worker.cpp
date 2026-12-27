@@ -287,6 +287,12 @@ void Context::loop(std::function<void()> entry) {
   { auto &state = registry(); std::lock_guard lock(state.mutex); runner = state.realmRunner; }
   auto body = [this, entry = std::move(entry)]() mutable {
   post(std::move(entry));
+#if defined(ESP_PLATFORM) && defined(GEA_DEDICATED_WORKER_YIELD_MS)
+  // Dispatch still checks timers and shutdown between turns. An application
+  // can opt into a longer interval between blocking yields on its JS worker.
+  const auto yieldInterval = std::chrono::milliseconds(GEA_DEDICATED_WORKER_YIELD_MS);
+  auto busySince = Clock::now();
+#endif
   while (!state_->stopping) {
     const auto turnStart = Clock::now();
     constexpr double turnBudgetMs = 4;
@@ -304,6 +310,10 @@ void Context::loop(std::function<void()> entry) {
       // and excludes lower-priority transport/UI tasks on FreeRTOS.
       if (now - turnStart >= std::chrono::milliseconds(4)) {
 #ifdef ESP_PLATFORM
+#if defined(GEA_DEDICATED_WORKER_YIELD_MS)
+        if (state_->name == "gea_worker" && now - busySince < yieldInterval) continue;
+        busySince = now;
+#endif
         vTaskDelay(1);
 #elif defined(GEA_HOST_COOPERATIVE_THREADS) && GEA_HOST_COOPERATIVE_THREADS
         gea::host::cooperative::yield();
@@ -322,6 +332,9 @@ void Context::loop(std::function<void()> entry) {
       for (const auto &timer : state_->timers) deadline = std::min(deadline, timer.due);
       state_->wake.wait_until(lock, deadline);
     }
+#if defined(ESP_PLATFORM) && defined(GEA_DEDICATED_WORKER_YIELD_MS)
+    busySince = Clock::now();
+#endif
   }
   finish();
   };
@@ -421,9 +434,20 @@ void Context::start(std::function<void()> entry) {
   // Publish allocation ownership before creation: the task can run immediately.
   start->capsStack = true;
   state_->capsStack = true;
-  result = xTaskCreatePinnedToCoreWithCaps(taskEntry, state_->name.c_str(),
-      16384, start, state_->priority, &state_->task, core, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  externalStack = result == pdPASS;
+#if defined(GEA_DEDICATED_WORKER_INTERNAL_STACK_BYTES)
+  // Opt in only after measuring the dedicated worker's high-water mark
+  // and verifying the remaining internal heap can service display DMA.
+  if (state_->name == "gea_worker") {
+    result = xTaskCreatePinnedToCoreWithCaps(taskEntry, state_->name.c_str(),
+        GEA_DEDICATED_WORKER_INTERNAL_STACK_BYTES, start, state_->priority, &state_->task,
+        core, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  }
+#endif
+  if (result != pdPASS) {
+    result = xTaskCreatePinnedToCoreWithCaps(taskEntry, state_->name.c_str(),
+        16384, start, state_->priority, &state_->task, core, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    externalStack = result == pdPASS;
+  }
 #endif
   if (result != pdPASS) {
     start->capsStack = false;

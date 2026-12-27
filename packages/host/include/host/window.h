@@ -6,6 +6,7 @@
 #include <ui/document.h>
 #include <ui/tree_events.h>
 #include <cstddef>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -126,6 +127,54 @@ struct SelectionFacade {
 struct HTMLIFrameElementInterface {};
 inline constexpr HTMLIFrameElementInterface htmlIFrameElementInterface{};
 
+struct HTMLInputElementInterface {};
+inline constexpr HTMLInputElementInterface htmlInputElementInterface{};
+
+struct HTMLTextAreaElementInterface {};
+inline constexpr HTMLTextAreaElementInterface htmlTextAreaElementInterface{};
+
+struct HTMLCanvasElementInterface {};
+inline constexpr HTMLCanvasElementInterface htmlCanvasElementInterface{};
+
+template <typename T>
+bool isHtmlTag(const T &value, const char *expectedTag)
+{
+  using gea::embedded::ui::NodeHandle;
+  using gea::embedded::ui::ViewElement;
+  using gea::framework::events::EventTarget;
+  auto matches = [expectedTag](const NodeHandle &nh) {
+    if (!nh.valid()) return false;
+    const char *tag = nh.tagName();
+    return tag && std::strcmp(tag, expectedTag) == 0;
+  };
+  if constexpr (std::is_base_of_v<NodeHandle, T>) {
+    return matches(value);
+  } else if constexpr (std::is_same_v<T, EventTarget>) {
+    return value.valid() && matches(NodeHandle(value.id()));
+  } else if constexpr (std::is_same_v<T, gea::Value>) {
+    if (value.payloadType() == gea::detail::payloadTypeTagFor<NodeHandle>() && value.payload())
+      return matches(value.template as<NodeHandle>());
+    if (value.payloadType() == gea::detail::payloadTypeTagFor<ViewElement>() && value.payload())
+      return matches(value.template as<ViewElement>());
+    if (value.payloadType() == gea::detail::payloadTypeTagFor<EventTarget>() && value.payload()) {
+      const auto &et = value.template as<EventTarget>();
+      return et.valid() && matches(NodeHandle(et.id()));
+    }
+    return false;
+  } else {
+    return false;
+  }
+}
+
+template <typename T>
+bool isHtmlInput(const T &value) { return isHtmlTag(value, "input"); }
+
+template <typename T>
+bool isHtmlTextArea(const T &value) { return isHtmlTag(value, "textarea"); }
+
+template <typename T>
+bool isHtmlCanvas(const T &value) { return isHtmlTag(value, "canvas"); }
+
 template <typename T>
 bool isHtmlIFrame(const T &value)
 {
@@ -235,6 +284,7 @@ struct WindowFacade {
 
   double scrollX() const { return gea::embedded::ui::Document::instance().viewportScrollX(); }
   double scrollY() const { return gea::embedded::ui::Document::instance().viewportScrollY(); }
+  double devicePixelRatio() const { return gea::embedded::ui::devicePixelRatio(); }
   void scrollTo(double x, double y) const { gea::embedded::ui::Document::instance().scrollViewportTo(x, y); }
 };
 

@@ -8,6 +8,7 @@
 // POSITION_UNAVAILABLE / TIMEOUT, which our host object never sets.
 import type {
   LoRaRawOptions, LoRaSecureOptions, LoRaPacket, LoRaWANPacket, LoRaWANOptions,
+  Ieee802154Options, Ieee802154SendStatus,
   UartOptions,
   MagnetometerReading,
   CanvasRenderingContext2D,
@@ -357,6 +358,15 @@ declare const __gea_Display: {
     // Whether a full-screen-covering partial (an e-reader page turn) is
     // promoted to a flashing full refresh. Omit to leave unchanged.
     fullOnCover?: boolean
+    // Per-pixel drive (SSD1681): only changed pixels are driven, in ~20 ms
+    // scans; analog supply off when idle. Omit to leave unchanged.
+    pixelDrive?: boolean
+    // Pixel drive's cleaning flash: after pixelDriveCleanScans scans once the
+    // screen is idle, and after pixelDriveHardCapScans even mid-animation.
+    // 0 turns either trigger off. Omit to leave unchanged. Whole scans: a
+    // fraction rounds up, a negative or non-finite value is ignored.
+    pixelDriveCleanScans?: number
+    pixelDriveHardCapScans?: number
   }): void
   // Force a full (flashing, anti-ghost) refresh of the current frame now.
   epaperFullRefresh(): void
@@ -459,6 +469,48 @@ declare const __gea_EspNow: {
   send(address: Uint8Array, bytes: Uint8Array): number
   receive(source: Uint8Array, bytes: Uint8Array): number
 }
+declare const __gea_Ieee802154: {
+  available(): boolean
+  open(channel: number, panId: number, address: number, transmitPower: number, promiscuous: boolean): boolean
+  isOpen(): boolean
+  close(): void
+  setChannel(channel: number): boolean
+  extendedAddress(address: Uint8Array): boolean
+  send(frame: Uint8Array): number
+  sent(): number
+  receive(buffer: Uint8Array): number
+  rssi(): number
+  lqi(): number
+  dropped(): number
+  measure(milliseconds: number): boolean
+  energy(): number
+}
+declare const __gea_UsbDrive: {
+  available(): boolean
+  start(): boolean
+  stop(): void
+  isRunning(): boolean
+  connected(): boolean
+}
+declare const __gea_BluetoothSpeaker: {
+  available(): boolean
+  start(name: string): boolean
+  stop(): void
+  isRunning(): boolean
+  connected(): boolean
+  playing(): boolean
+  device(): string
+  title(): string
+  artist(): string
+  album(): string
+  play(): boolean
+  pause(): boolean
+  next(): boolean
+  previous(): boolean
+  volume(): number
+  setVolume(percent: number): void
+  seq(): number
+}
 declare const __gea_Led: {
   // A WS2812/NeoPixel strand on one pin — what "the onboard LED" is on most
   // modern ESP32 modules. set() is the one-call default (attach if needed,
@@ -523,6 +575,7 @@ declare const __gea_MenuBar: {
   hide(): void
   setMenu(menu: number): void
   setAppMenu(title: string, menu: number): void
+  showHelp(anchor: string): void
 }
 declare const __gea_Haptics: {
   vibrate(durationMs: number, strength: number): boolean
@@ -539,6 +592,7 @@ declare const __gea_Battery: {
   level(): number
 }
 declare const __gea_Simd: {
+  lanes(length: i32): Int16Array
   sumWindowsU8(
     dst: Uint8Array,
     dstStart: number,
@@ -551,6 +605,30 @@ declare const __gea_Simd: {
     rows: number,
     multiplier: number,
     shift: number,
+  ): void
+  interleave(
+    out: Uint8Array | Int16Array | Uint16Array,
+    outStart: i32,
+    outRow: i32,
+    lanes: Int16Array,
+    start: i32,
+    row: i32,
+    step: i32,
+    skip: i32,
+    planes: i32,
+    groups: i32,
+    rows: i32,
+  ): void
+  enlarge565(out: Uint16Array, outStart: i32, from: Uint16Array, above: i32, below: i32, count: i32): void
+  enlarge(out: Uint16Array, outStart: i32, from: Uint16Array, above: i32, below: i32, count: i32): void
+  blend565(
+    out: Uint16Array,
+    outStart: i32,
+    over: Uint16Array,
+    overStart: i32,
+    opacity: Uint16Array,
+    opacityStart: i32,
+    count: i32,
   ): void
 }
 declare const __gea_Notify: {
@@ -1499,6 +1577,75 @@ export const EspNow = {
     return typeof __gea_EspNow !== 'undefined' ? __gea_EspNow.receive(source, bytes) : -1
   },
 }
+
+// The order of gea::platform::ieee802154::Sent.
+const ieee802154SendStatuses: Ieee802154SendStatus[] = ['none', 'pending', 'sent', 'acknowledged', 'busy', 'unacknowledged', 'failed']
+
+export const Ieee802154 = {
+  available(): boolean { return typeof __gea_Ieee802154 !== 'undefined' && __gea_Ieee802154.available() },
+  open(options: Ieee802154Options): boolean {
+    if (typeof __gea_Ieee802154 === 'undefined') return false
+    const panId = options.panId ?? 0xffff
+    const address = options.address ?? 0xffff
+    const power = options.transmitPower ?? 10
+    const promiscuous = options.promiscuous ?? false
+    return __gea_Ieee802154.open(options.channel, panId, address, power, promiscuous)
+  },
+  isOpen(): boolean { return typeof __gea_Ieee802154 !== 'undefined' && __gea_Ieee802154.isOpen() },
+  close(): void { if (typeof __gea_Ieee802154 !== 'undefined') __gea_Ieee802154.close() },
+  setChannel(channel: number): boolean {
+    return typeof __gea_Ieee802154 !== 'undefined' && __gea_Ieee802154.setChannel(channel)
+  },
+  extendedAddress(): Uint8Array {
+    const address = new Uint8Array(8)
+    if (typeof __gea_Ieee802154 === 'undefined' || !__gea_Ieee802154.extendedAddress(address)) return new Uint8Array(0)
+    return address
+  },
+  send(frame: Uint8Array): number {
+    return typeof __gea_Ieee802154 !== 'undefined' ? __gea_Ieee802154.send(frame) : -1
+  },
+  sendStatus(): Ieee802154SendStatus {
+    return typeof __gea_Ieee802154 !== 'undefined' ? ieee802154SendStatuses[__gea_Ieee802154.sent()] : 'none'
+  },
+  receive(buffer: Uint8Array): number {
+    return typeof __gea_Ieee802154 !== 'undefined' ? __gea_Ieee802154.receive(buffer) : -1
+  },
+  rssi(): number { return typeof __gea_Ieee802154 !== 'undefined' ? __gea_Ieee802154.rssi() : 0 },
+  lqi(): number { return typeof __gea_Ieee802154 !== 'undefined' ? __gea_Ieee802154.lqi() : 0 },
+  dropped(): number { return typeof __gea_Ieee802154 !== 'undefined' ? __gea_Ieee802154.dropped() : 0 },
+  measureEnergy(milliseconds: number = 10): boolean {
+    return typeof __gea_Ieee802154 !== 'undefined' && __gea_Ieee802154.measure(milliseconds)
+  },
+  energy(): number { return typeof __gea_Ieee802154 !== 'undefined' ? __gea_Ieee802154.energy() : NaN },
+}
+
+export const UsbDrive = {
+  available(): boolean { return typeof __gea_UsbDrive !== 'undefined' && __gea_UsbDrive.available() },
+  start(): boolean { return typeof __gea_UsbDrive !== 'undefined' && __gea_UsbDrive.start() },
+  stop(): void { if (typeof __gea_UsbDrive !== 'undefined') __gea_UsbDrive.stop() },
+  isRunning(): boolean { return typeof __gea_UsbDrive !== 'undefined' && __gea_UsbDrive.isRunning() },
+  connected(): boolean { return typeof __gea_UsbDrive !== 'undefined' && __gea_UsbDrive.connected() },
+}
+
+export const BluetoothSpeaker = {
+  available(): boolean { return typeof __gea_BluetoothSpeaker !== 'undefined' && __gea_BluetoothSpeaker.available() },
+  start(name: string): boolean { return typeof __gea_BluetoothSpeaker !== 'undefined' && __gea_BluetoothSpeaker.start(name) },
+  stop(): void { if (typeof __gea_BluetoothSpeaker !== 'undefined') __gea_BluetoothSpeaker.stop() },
+  isRunning(): boolean { return typeof __gea_BluetoothSpeaker !== 'undefined' && __gea_BluetoothSpeaker.isRunning() },
+  connected(): boolean { return typeof __gea_BluetoothSpeaker !== 'undefined' && __gea_BluetoothSpeaker.connected() },
+  playing(): boolean { return typeof __gea_BluetoothSpeaker !== 'undefined' && __gea_BluetoothSpeaker.playing() },
+  device(): string { return typeof __gea_BluetoothSpeaker !== 'undefined' ? __gea_BluetoothSpeaker.device() : '' },
+  title(): string { return typeof __gea_BluetoothSpeaker !== 'undefined' ? __gea_BluetoothSpeaker.title() : '' },
+  artist(): string { return typeof __gea_BluetoothSpeaker !== 'undefined' ? __gea_BluetoothSpeaker.artist() : '' },
+  album(): string { return typeof __gea_BluetoothSpeaker !== 'undefined' ? __gea_BluetoothSpeaker.album() : '' },
+  play(): boolean { return typeof __gea_BluetoothSpeaker !== 'undefined' && __gea_BluetoothSpeaker.play() },
+  pause(): boolean { return typeof __gea_BluetoothSpeaker !== 'undefined' && __gea_BluetoothSpeaker.pause() },
+  next(): boolean { return typeof __gea_BluetoothSpeaker !== 'undefined' && __gea_BluetoothSpeaker.next() },
+  previous(): boolean { return typeof __gea_BluetoothSpeaker !== 'undefined' && __gea_BluetoothSpeaker.previous() },
+  volume(): number { return typeof __gea_BluetoothSpeaker !== 'undefined' ? __gea_BluetoothSpeaker.volume() : 0 },
+  setVolume(percent: number): void { if (typeof __gea_BluetoothSpeaker !== 'undefined') __gea_BluetoothSpeaker.setVolume(percent) },
+  seq(): number { return typeof __gea_BluetoothSpeaker !== 'undefined' ? __gea_BluetoothSpeaker.seq() : 0 },
+}
 export const Led = {
   set(pin: number, r: number, g: number, b: number): boolean {
     return __gea_Led.set(pin, r, g, b)
@@ -1643,6 +1790,10 @@ export const MenuBar = {
   setAppMenu(title: string, menu: Menu | null): void {
     __gea_MenuBar.setAppMenu(title, menu === null ? -1 : menu.nativeHandle())
   },
+  /** Opens the app's help book at `anchor` (its start page when omitted). */
+  showHelp(anchor = ''): void {
+    __gea_MenuBar.showHelp(anchor)
+  },
 }
 export const Haptics = {
   vibrate(durationMs: number, strength = 100): boolean {
@@ -1673,6 +1824,9 @@ export const Battery = {
   },
 }
 export const Simd = {
+  lanes(length: i32): Int16Array {
+    return __gea_Simd.lanes(length)
+  },
   sumWindowsU8(
     dst: Uint8Array,
     dstStart: number,
@@ -1687,6 +1841,38 @@ export const Simd = {
     shift: number,
   ): void {
     __gea_Simd.sumWindowsU8(dst, dstStart, dstStride, src, offsets, windows, srcStride, width, rows, multiplier, shift)
+  },
+  interleave(
+    out: Uint8Array | Int16Array | Uint16Array,
+    outStart: i32,
+    outRow: i32,
+    lanes: Int16Array,
+    start: i32,
+    row: i32,
+    step: i32,
+    skip: i32,
+    planes: i32,
+    groups: i32,
+    rows: i32,
+  ): void {
+    __gea_Simd.interleave(out, outStart, outRow, lanes, start, row, step, skip, planes, groups, rows)
+  },
+  enlarge565(out: Uint16Array, outStart: i32, from: Uint16Array, above: i32, below: i32, count: i32): void {
+    __gea_Simd.enlarge565(out, outStart, from, above, below, count)
+  },
+  enlarge(out: Uint16Array, outStart: i32, from: Uint16Array, above: i32, below: i32, count: i32): void {
+    __gea_Simd.enlarge(out, outStart, from, above, below, count)
+  },
+  blend565(
+    out: Uint16Array,
+    outStart: i32,
+    over: Uint16Array,
+    overStart: i32,
+    opacity: Uint16Array,
+    opacityStart: i32,
+    count: i32,
+  ): void {
+    __gea_Simd.blend565(out, outStart, over, overStart, opacity, opacityStart, count)
   },
 }
 export const Notify = {

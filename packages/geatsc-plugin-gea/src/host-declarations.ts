@@ -70,6 +70,9 @@ const geaMagnetometerHostMethods = ['open', 'close', 'count', 'read']
 const geaLoRaWANHostMethods = ['join', 'joined', 'send', 'receive', 'downlinkPort', 'close', 'complete', 'listen', 'unsubscribe']
 const geaLoRaHostMethods = ['openSecure', 'sendTo', 'sender', 'available', 'open', 'send', 'receive', 'rssi', 'snr', 'close', 'complete', 'listen', 'unsubscribe']
 const geaEspNowHostMethods = ['open', 'isOpen', 'canSend', 'setMaxTxPower', 'getMaxTxPower', 'close', 'addPeer', 'send', 'receive']
+const geaIeee802154HostMethods = ['available', 'open', 'isOpen', 'close', 'setChannel', 'extendedAddress', 'send', 'sent', 'receive', 'rssi', 'lqi', 'dropped', 'measure', 'energy']
+const geaUsbDriveHostMethods = ['available', 'start', 'stop', 'isRunning', 'connected']
+const geaBluetoothSpeakerHostMethods = ['available', 'start', 'stop', 'isRunning', 'connected', 'playing', 'device', 'title', 'artist', 'album', 'play', 'pause', 'next', 'previous', 'volume', 'setVolume', 'seq']
 const geaUartHostMethods = ['open', 'isOpen', 'close', 'read', 'write', 'available', 'writable']
 const geaLedHostMethods = ['set', 'off', 'attach', 'setPixel', 'show', 'detach']
 const geaClockHostMethods = ['epochMs', 'setEpochMs']
@@ -80,7 +83,25 @@ const geaNotifyHostMethods = ['text', 'seq']
 const geaPhoneLinkHostMethods = ['start', 'stop', 'state', 'platform', 'peerName', 'passkey', 'forget', 'phoneTime', 'seq', 'next', 'kind', 'uid', 'appId', 'appName', 'title', 'subtitle', 'message', 'time', 'category', 'flags', 'positiveLabel', 'negativeLabel', 'performAction']
 const geaLocalNotificationsHostMethods = ['permission', 'requestPermission', 'post', 'cancelAll']
 const geaNotificationRelayHostMethods = ['supported', 'listenerEnabled', 'openListenerSettings', 'pair', 'paired', 'deviceName', 'forget', 'link', 'enabled', 'setEnabled', 'mutedApps', 'setMutedApps', 'forwardedCount', 'lastForwarded', 'appCount', 'appIdAt', 'appNameAt', 'sendTest']
-const geaSimdHostMethods = ['sumWindowsU8']
+const geaSimdHostMethods = [
+  'sumWindowsU8',
+  'combine',
+  'interpolate',
+  'absolute',
+  'copy',
+  'pack',
+  'mask',
+  'widen',
+  'take',
+  'split565',
+  'join565',
+  'interleave',
+  'enlarge565',
+  'enlarge',
+  'blend565',
+  'lanes',
+  'play',
+]
 const geaDeviceControlHostMethods = ['exec']
 const geaNativeBenchHostMethods = [
   'loopOverhead', 'arrayRead', 'arrayWrite', 'closure', 'methodCalls', 'mathIntensive',
@@ -166,6 +187,9 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ...geaLoRaWANHostMethods.map((method): [string, string[]] => [`gea::host::LoRaWAN.${method}`, geaHostDeclarations]),
       ...geaLoRaHostMethods.map((method): [string, string[]] => [`gea::host::LoRa.${method}`, geaHostDeclarations]),
       ...geaEspNowHostMethods.map((method): [string, string[]] => [`gea::host::EspNow.${method}`, geaHostDeclarations]),
+      ...geaIeee802154HostMethods.map((method): [string, string[]] => [`gea::host::Ieee802154.${method}`, geaHostDeclarations]),
+      ...geaUsbDriveHostMethods.map((method): [string, string[]] => [`gea::host::UsbDrive.${method}`, geaHostDeclarations]),
+      ...geaBluetoothSpeakerHostMethods.map((method): [string, string[]] => [`gea::host::BluetoothSpeaker.${method}`, geaHostDeclarations]),
       ...['open', 'close', 'transfer'].map((method): [string, string[]] => [`gea::host::I2C.${method}`, geaHostDeclarations]),
       ...['sleep', 'reason', 'external', 'radioSleep'].map((method): [string, string[]] => [`gea::host::DevicePower.${method}`, geaHostDeclarations]),
       ...geaUartHostMethods.map((method): [string, string[]] => [`gea::host::Uart.${method}`, geaHostDeclarations]),
@@ -235,6 +259,7 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ['gea::host::MenuBar.hide', geaHostDeclarations],
       ['gea::host::MenuBar.setMenu', geaHostDeclarations],
       ['gea::host::MenuBar.setAppMenu', geaHostDeclarations],
+      ['gea::host::MenuBar.showHelp', geaHostDeclarations],
       ['gea::host::Haptics.vibrate', geaHostDeclarations],
       ['gea::host::BackgroundSession.start', geaHostDeclarations],
       ['gea::host::BackgroundSession.stop', geaHostDeclarations],

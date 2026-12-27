@@ -61,7 +61,7 @@ export function analyzeSourceHostBindings(entry: string): HostBindingAnalysisPat
     addBindingsForGeaEmbeddedImports(text, bindings)
     addBindingsForEmbeddedHostNames(text, bindings)
     addBindingsForHostGlobals(text, bindings)
-    addMediaCapabilities(file, text, bindings, features)
+    addRuntimeCapabilities(file, text, bindings, features)
     addFeaturesForUrlSchemes(text, features)
     if (analyzeWorkerModules(file, text).realms) features.add('worker-realms')
     addRendererFeatures(file, text, features, observer, variables)
@@ -74,6 +74,7 @@ export function analyzeSourceHostBindings(entry: string): HostBindingAnalysisPat
     features.add(`node-class-storage-v1-${classCapacity}`)
   }
   features.add('runtime-analysis-v1')
+  if (!discovery.unknown) features.add(deviceIoAnalysisVersion)
   if (inferCanvasOnly(literalSources, discovery.unknown || discovery.runtimeUnknown)) features.add('runtime-canvas-only')
   variables.finish()
   css.finish()
@@ -126,6 +127,10 @@ const importBindingNames = new Map<string, string>([
   ['listCacheFiles', 'storage'],
   ['Camera', 'camera'],
   ['CameraView', 'camera'],
+  // The app-facing I2C bus and deep sleep (host/device_io.h): the firmware
+  // links the device I/O host only for apps that use one of them.
+  ['I2C', 'i2c'],
+  ['Power', 'power'],
 ])
 
 const embeddedHostNamePrefixes: Array<[prefix: string, binding: string]> = [
@@ -138,9 +143,15 @@ const embeddedHostNamePrefixes: Array<[prefix: string, binding: string]> = [
   ['__gea_Camera', 'camera'],
   ['__gea_PhoneLink', 'ble'],
   ['__gea_Files', 'storage'],
+  ['__gea_I2C', 'i2c'],
+  ['__gea_DevicePower', 'power'],
 ]
 
-const namespaceImportBindings = ['apps', 'audio', 'ble', 'camera', 'display', 'image', 'imu', 'memory', 'storage', 'wifi']
+const namespaceImportBindings = ['apps', 'audio', 'ble', 'camera', 'display', 'i2c', 'image', 'imu', 'memory', 'power', 'storage', 'wifi']
+// Absence of the i2c and power bindings proves the app reaches no device I/O
+// only when this marker is present and every source was seen; older analyzers
+// and opaque programs keep the device I/O host linked.
+export const deviceIoAnalysisVersion = 'device-io-analysis-v1'
 // Property access (`document.` / `document[`), plus VALUE positions: an
 // interface cast (`document as unknown as EventSourceLike` — sky-hop-canvas
 // bindInput's whole DOM usage) and argument/assignment positions. Without the
@@ -166,6 +177,8 @@ function addBindingsForGeaEmbeddedImports(text: string, bindings: Set<string>): 
       if (binding) bindings.add(binding)
     }
   }
+  // The ECMA-419 spelling of the same bus.
+  if (/\bfrom\s+['"]embedded:io\/i2c['"]/.test(text)) bindings.add('i2c')
 }
 
 // `fetch(...)` and `new WebSocket(...)` are globals, never imports, so the
@@ -200,8 +213,51 @@ function addBindingsForHostGlobals(text: string, bindings: Set<string>): void {
   }
 }
 
-function addMediaCapabilities(file: string, text: string, bindings: Set<string>, features: Set<string>): void {
+// Hardware the firmware links only for a program that uses the value. A core
+// namespace handed on whole selects the two LoRa radios and nothing else here:
+// the Bluetooth speaker excludes Bluetooth LE from the build, so an app must
+// name it.
+const valueSelectedBindings = new Map<string, string>([
+  ['LoRa', 'lora'],
+  ['LoRaWAN', 'lorawan'],
+  ['EspNow', 'espnow'],
+  ['Ieee802154', 'ieee802154'],
+  ['UsbDrive', 'usb-drive'],
+  ['BluetoothSpeaker', 'bluetooth-speaker'],
+])
+
+function addRuntimeCapabilities(file: string, text: string, bindings: Set<string>, features: Set<string>): void {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
+  // Resolve radio imports before walking value references. An unused import,
+  // a type, or a label containing "LoRa" must not initialize the transceiver.
+  const radios = new Map<string, string>()
+  const namespaces = new Set<string>()
+  const radioBinding = (name: string) => valueSelectedBindings.get(name)
+  for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue
+    const spec = statement.moduleSpecifier
+    if (!spec || !ts.isStringLiteral(spec) || !['@geastack/core', '@geajs/core', 'gea-embedded'].includes(spec.text)) continue
+    if (ts.isExportDeclaration(statement)) {
+      if (statement.isTypeOnly) continue
+      if (statement.exportClause && ts.isNamedExports(statement.exportClause)) {
+        for (const item of statement.exportClause.elements) {
+          const binding = radioBinding((item.propertyName ?? item.name).text)
+          if (binding && !item.isTypeOnly) bindings.add(binding)
+        }
+      } else {
+        bindings.add('lora')
+        bindings.add('lorawan')
+      }
+      continue
+    }
+    const clause = statement.importClause
+    if (!clause?.namedBindings || clause.isTypeOnly) continue
+    if (ts.isNamespaceImport(clause.namedBindings)) namespaces.add(clause.namedBindings.name.text)
+    else for (const item of clause.namedBindings.elements) {
+      const binding = radioBinding((item.propertyName ?? item.name).text)
+      if (binding && !item.isTypeOnly) radios.set(item.name.text, binding)
+    }
+  }
   // getUserMedia defaults echoCancellation to true, so only a literal
   // `echoCancellation: false` on every microphone request opts the app out
   // of the automatic AEC pipeline (and its 16 kHz device clock).
@@ -213,6 +269,24 @@ function addMediaCapabilities(file: string, text: string, bindings: Set<string>,
     return Boolean(echo && ts.isPropertyAssignment(echo) && echo.initializer.kind === ts.SyntaxKind.FalseKeyword)
   }
   const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isTypeNode(node)) return
+    if (ts.isIdentifier(node) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)) {
+      const binding = radios.get(node.text) ?? (node.text.startsWith('__gea_') ? radioBinding(node.text.slice(6)) : undefined)
+      if (binding) bindings.add(binding)
+      if (namespaces.has(node.text)) {
+        const parent = node.parent
+        const member = ts.isPropertyAccessExpression(parent) ? parent.name.text :
+          ts.isElementAccessExpression(parent) && ts.isStringLiteral(parent.argumentExpression) ? parent.argumentExpression.text : undefined
+        if (member === undefined) {
+          // A namespace escaping to another function may expose either API.
+          bindings.add('lora')
+          bindings.add('lorawan')
+        } else {
+          const selected = radioBinding(member)
+          if (selected) bindings.add(selected)
+        }
+      }
+    }
     if (ts.isCallExpression(node) && node.expression.getText(source) === 'navigator.mediaDevices.getUserMedia') {
       const constraints = node.arguments[0]
       for (const kind of ['audio', 'video']) {
@@ -375,6 +449,16 @@ function discoverSourceFiles(entry: string): { files: string[]; unknown: boolean
       // Framework host imports do not inject renderer instructions. Other
       // external code may supply styles/components we cannot inspect here.
       if (/^(?:gea-embedded|@geastack\/(?:core|engine)|@geajs\/core)(?:\/|$)/.test(specifier)) continue
+      // The ECMA-419 I2C module is the same host binding as `I2C`.
+      if (specifier === 'embedded:io/i2c') continue
+      // `?raw` imports a file's text as one string: data, like imported JSON,
+      // whatever the file's own type is. Its use as markup or CSS is still
+      // observed at the call site.
+      const raw = specifier.endsWith('?raw') && specifier.slice(0, -'?raw'.length)
+      if (raw) {
+        if (!(raw.startsWith('.') ? resolveRelativeModule(resolved, raw) : resolvePackageModule(resolved, raw))) unknown = true
+        continue
+      }
       const aliased = aliasedModule(aliases, specifier)
       const dependency = aliased ?? (specifier.startsWith('.') ? resolveRelativeModule(resolved, specifier) : resolvePackageModule(resolved, specifier))
       if (dependency) visit(dependency)

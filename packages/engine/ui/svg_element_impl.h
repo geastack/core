@@ -8,6 +8,7 @@
 
 #include "svg_element.h"
 #include "svg_geometry.h"
+#include "svg_bitmap.h"
 #include "svg_scene.h"
 
 #include "display.h"
@@ -29,7 +30,7 @@ namespace gea::embedded::ui::svg {
 
 namespace {
 
-enum class Kind : std::uint8_t { None, Svg, Group, Path, Polyline, Polygon, Line, Circle, Ellipse, Rect, Skip };
+enum class Kind : std::uint8_t { None, Svg, Group, Path, Polyline, Polygon, Line, Circle, Ellipse, Rect, Text, Skip };
 
 struct TagIds {
 	std::int16_t svg, g, path, polyline, polygon, line, circle, ellipse, rect, defs, title, desc, text, linearGradient, stop;
@@ -53,6 +54,15 @@ const TagIds &tagIds()
 // can never match, and the tag table is never touched by apps without <svg>.
 std::int16_t g_svgTag = -2;
 
+bool resourceTag(const char *tag)
+{
+	if (!tag) return false;
+	const auto name = document::lower(tag);
+	return document::special(name) || name == "fegaussianblur" || name == "feoffset" ||
+	       name == "fecolormatrix" || name == "fedropshadow" || name == "femerge" ||
+	       name == "femergenode" || name == "fecomposite" || name == "feflood" || name == "feblend";
+}
+
 Kind kindOf(std::int16_t tag)
 {
 	if (g_svgTag == -2) return Kind::None;
@@ -66,12 +76,14 @@ Kind kindOf(std::int16_t tag)
 	if (tag == t.circle) return Kind::Circle;
 	if (tag == t.ellipse) return Kind::Ellipse;
 	if (tag == t.rect) return Kind::Rect;
-	if (tag == t.defs || tag == t.title || tag == t.desc || tag == t.text || t.isLinearGradient(tag) || tag == t.stop) return Kind::Skip;
-	return Kind::None;
+	if (tag == t.text) return Kind::Text;
+	if (tag == t.defs || tag == t.title || tag == t.desc || t.isLinearGradient(tag) || tag == t.stop) return Kind::Skip;
+	return resourceTag(tagFromId(tag)) ? Kind::Skip : Kind::None;
 }
 
 bool isSvgTagName(const char *tag)
 {
+	if (resourceTag(tag)) return true;
 	static const char *const names[] = {"svg", "g", "path", "polyline", "polygon", "line", "circle",
 	                                    "ellipse", "rect", "defs", "title", "desc", "text", "linearGradient", "lineargradient", "stop"};
 	for (const char *n : names)
@@ -169,11 +181,18 @@ void translateItem(Item &item, float dx, float dy)
 		}
 	translateBounds(item.fillBounds, dx, dy);
 	translateBounds(item.strokeBounds, dx, dy);
+	if (item.isText) {
+		item.textX += dx;
+		item.textY += dy;
+	}
 	item.tx += dx;
 	item.ty += dy;
 }
 
 struct Scene {
+	document::Layer composite;
+	int dx = 0, dy = 0, stride = 0, rows = 0;
+	std::vector<int> owners;
 	bool dirty = true;
 	bool recorded = false;
 	// The display list's record serial when the scene was made: once a whole
@@ -184,6 +203,7 @@ struct Scene {
 	int width = -1, height = -1;
 	std::uint64_t signature = 0;
 	std::vector<Item> items;
+	bool hasText = false;
 	// Damage of the last rebuild, in svg-local pixels: the old and new bounds
 	// of every item whose geometry or paint changed, and of every item that
 	// went away. damageFull asks for the whole box (first build, resize,
@@ -638,7 +658,17 @@ ResolvedPaint resolveGradient(const Paint &paint, int id, const Matrix &matrix, 
 	return out;
 }
 
-void walk(int id, const Context &parent, std::vector<Item> &items, ItemCache &cache)
+void collectTextContent(int id, std::string &out)
+{
+	const auto &state = treeState();
+	const Node &n = state.nodes[id];
+	if (!n.text.empty()) out.append(n.text);
+	for (int child = n.first_child; child >= 0; child = state.nodes[child].next_sibling) {
+		collectTextContent(child, out);
+	}
+}
+
+void walk(int id, const Context &parent, std::vector<Item> &items, bool &hasText, ItemCache &cache)
 {
 	const auto &state = treeState();
 	const Node &node = state.nodes[id];
@@ -655,6 +685,107 @@ void walk(int id, const Context &parent, std::vector<Item> &items, ItemCache &ca
 		float opacity = std::clamp(attrNumber(id, "opacity", 1), 0.0f, 1.0f);
 		opacity *= node.computedStyle().opacity / 255.0f;
 		ctx.opacity *= opacity;
+	}
+	if (kind == Kind::Text) {
+		if (!ctx.visible || ctx.opacity <= 0) return;
+		std::string content;
+		collectTextContent(id, content);
+		if (content.empty()) return;
+		const ResolvedPaint fill = resolvePaint(ctx.fill, node, ctx.opacity * ctx.fillOpacity);
+		if (!fill.on) return;
+		const float rawX = attrNumber(id, "x", 0.0f) + attrNumber(id, "dx", 0.0f);
+		const float rawY = attrNumber(id, "y", 0.0f) + attrNumber(id, "dy", 0.0f);
+		// Note: arbitrary-angle rotated SVG <text> is not supported yet;
+		// Canvas::drawText* is axis-aligned, so scale and translation are honored.
+		const Point pt = ctx.matrix.apply({rawX, rawY});
+		float fontSize = attrNumber(id, "font-size", 0.0f);
+		if (fontSize <= 0.0f) {
+			const int cs = node.computedStyle().font_size;
+			fontSize = cs > 0 ? static_cast<float>(cs) : 12.0f;
+		}
+		const int fontSizePx = std::max(6, static_cast<int>(std::round(fontSize * ctx.matrix.scale())));
+		int fontFamilyId = node.computedStyle().font_id;
+		if (const char *ff = attr(id, "font-family"); ff && *ff) {
+			const int idFromAttr = gea::framework::graphics::FontRegistry::familyId(ff);
+			if (idFromAttr >= 0) fontFamilyId = idFromAttr;
+		}
+		gea::framework::graphics::RasterizedFont rasterFont{};
+		if (fontFamilyId >= 0) {
+			rasterFont = gea::framework::graphics::FontRegistry::rasterizedFamily(fontFamilyId, fontSizePx);
+			if (!rasterFont.valid()) fontFamilyId = -1;
+		}
+		std::uint8_t anchor = 0;
+		if (const char *ta = attr(id, "text-anchor")) {
+			if (!std::strcmp(ta, "middle")) anchor = 1;
+			else if (!std::strcmp(ta, "end")) anchor = 2;
+		}
+		std::uint64_t key = 0x54455854ull;  // "TEXT"
+		for (unsigned char ch : content) key = mixKey(key, ch);
+		key = mixKey(key, floatBits(rawX));
+		key = mixKey(key, floatBits(rawY));
+		key = mixKey(key, static_cast<std::uint64_t>(fontSizePx));
+		key = mixKey(key, static_cast<std::uint64_t>(fontFamilyId + 1));
+		key = mixKey(key, anchor);
+		key = mixKey(key, floatBits(ctx.matrix.a));
+		key = mixKey(key, floatBits(ctx.matrix.b));
+		key = mixKey(key, floatBits(ctx.matrix.c));
+		key = mixKey(key, floatBits(ctx.matrix.d));
+		hasText = true;
+		if (Item *reused = cache.take(id, key); reused && reused->isText && reused->text == content) {
+			const float dx = ctx.matrix.e - reused->tx;
+			const float dy = ctx.matrix.f - reused->ty;
+			const bool moved = dx != 0.0f || dy != 0.0f;
+			const bool paintChanged = !samePaint(reused->fill, fill);
+			if (moved || paintChanged) addItemDamage(cache.damage, *reused);
+			if (moved) translateItem(*reused, dx, dy);
+			reused->fill = fill;
+			reused->hittable = ctx.hittable;
+			if (moved || paintChanged) addItemDamage(cache.damage, *reused);
+			items.push_back(std::move(*reused));
+			reused->node = -1;
+			return;
+		}
+		float textW = 0.0f;
+		float ascender = 0.0f;
+		float lineH = 0.0f;
+		if (fontFamilyId >= 0) {
+			textW = static_cast<float>(gea::framework::graphics::Canvas::measureTextFontFamily(content.c_str(), fontFamilyId, fontSizePx));
+			ascender = static_cast<float>(rasterFont.ascender());
+			lineH = static_cast<float>(rasterFont.lineHeight() > 0 ? rasterFont.lineHeight() : fontSizePx);
+		} else {
+			// Fallback bitmap font (8x16): measure per UTF-8 codepoint (glyph), not per byte.
+			std::size_t glyphCount = 0;
+			for (unsigned char ch : content)
+				if ((ch & 0xC0u) != 0x80u) ++glyphCount;
+			const float scale = std::max(0.5f, static_cast<float>(fontSizePx) / 16.0f);
+			const int glyphW = std::max(1, static_cast<int>(8.0f * scale + 0.5f));
+			const int glyphH = std::max(1, static_cast<int>(16.0f * scale + 0.5f));
+			textW = static_cast<float>(glyphCount * static_cast<std::size_t>(glyphW));
+			ascender = static_cast<float>(glyphH * 12) / 16.0f;
+			lineH = static_cast<float>(glyphH);
+		}
+		float drawX = pt.x;
+		if (anchor == 1) drawX -= textW * 0.5f;
+		else if (anchor == 2) drawX -= textW;
+		const float drawY = pt.y - ascender;
+		Item item;
+		item.node = id;
+		item.isText = true;
+		item.geometryKey = key;
+		item.tx = ctx.matrix.e;
+		item.ty = ctx.matrix.f;
+		item.text = std::move(content);
+		item.textX = drawX;
+		item.textY = drawY;
+		item.fontSizePx = fontSizePx;
+		item.fontFamilyId = fontFamilyId;
+		item.fill = fill;
+		item.hittable = ctx.hittable;
+		item.fillBounds.add(Point{drawX, drawY});
+		item.fillBounds.add(Point{drawX + textW, drawY + lineH});
+		addItemDamage(cache.damage, item);
+		items.push_back(std::move(item));
+		return;
 	}
 	if (kind != Kind::Svg && kind != Kind::Group) {
 		if (!ctx.visible || ctx.opacity <= 0) return;
@@ -741,13 +872,110 @@ void walk(int id, const Context &parent, std::vector<Item> &items, ItemCache &ca
 		items.push_back(std::move(item));
 		return;
 	}
-	for (int child = node.first_child; child >= 0; child = state.nodes[child].next_sibling) walk(child, ctx, items, cache);
+	for (int child = node.first_child; child >= 0; child = state.nodes[child].next_sibling) walk(child, ctx, items, hasText, cache);
+}
+
+// Keep the incremental edge cache for ordinary shapes. Resources such as
+// masks can affect siblings, so their composed result is cached per viewport.
+bool needsCompositing(int id)
+{
+	const auto &n = treeState().nodes[id];
+	if (resourceTag(tagFromId(n.tag_id)) || attr(id, "filter") || attr(id, "clip-path") ||
+	    attr(id, "mask") || attr(id, "stroke-dasharray") || attr(id, "gradientTransform")) return true;
+	if (n.tag_id == tagIds().g && (attr(id, "opacity") || n.computedStyle().opacity != 255)) return true;
+	if (n.tag_id == tagIds().text && (kindOf(n.tag_id) == Kind::Skip || n.computedStyle().font_weight >= 600)) return true;
+	if (attr(id, "font-weight") || (n.tag_id == tagIds().text && attr(id, "font-family"))) return true;
+	for (int c = n.first_child; c >= 0; c = treeState().nodes[c].next_sibling)
+		if (treeState().nodes[c].tag_id == g_svgTag || needsCompositing(c)) return true;
+	return false;
+}
+
+document::Element snapshotSvg(int id)
+{
+	const auto &n = treeState().nodes[id];
+	document::Element el;
+	const char *tag = tagFromId(n.tag_id);
+	el.tag = document::lower(tag ? tag : "");
+	el.text = n.text;
+	if (el.tag == "text") {
+		for (int c = n.first_child; c >= 0; c = treeState().nodes[c].next_sibling)
+			el.text += treeState().nodes[c].text;
+	}
+	el.node = id;
+	auto it = g_attrs.find(id);
+	if (it != g_attrs.end())
+		for (auto &a : it->second.values) el.a[a.first] = a.second;
+	const auto &style = n.computedStyle();
+	if (style.font_weight >= 600) el.a["font-weight"] = std::to_string(style.font_weight);
+	if (style.display == kDisplayNone) el.a["display"] = "none";
+	if (style.visibility) el.a["visibility"] = "hidden";
+	if (style.pointer_events == 1) el.a["pointer-events"] = "none";
+	if (style.opacity != 255 && el.tag != "svg") el.a["opacity"] = document::numberText(style.opacity / 255.0f);
+	if (!el.a.count("color")) {
+		int r, g, b, a;
+		gea::framework::graphics::pixel::unpackNative8(style.text_color, &r, &g, &b, &a);
+		char hex[10];
+		std::snprintf(hex, sizeof hex, "#%02x%02x%02x%02x", r, g, b, style.text_alpha);
+		el.a["color"] = hex;
+	}
+	const auto &rare = rstyle(style);
+	auto cssPaint = [&](const char *key, auto value) {
+		if (!value) return;
+		auto p = decodePaint(value);
+		if (p.kind == PaintKind::None) el.a[key] = "none";
+		if (p.kind == PaintKind::CurrentColor) el.a[key] = "currentColor";
+		if (p.kind == PaintKind::Color) {
+			char hex[10];
+			std::snprintf(hex, sizeof hex, "#%02x%02x%02x%02x", p.color.r, p.color.g, p.color.b, p.color.a);
+			el.a[key] = hex;
+		}
+	};
+	cssPaint("fill", rare.svg_fill);
+	cssPaint("stroke", rare.svg_stroke);
+	if (rare.svg_stroke_width >= 0) el.a["stroke-width"] = document::numberText(rare.svg_stroke_width / 100.0f);
+	if (rare.svg_fill_opacity >= 0) el.a["fill-opacity"] = document::numberText(rare.svg_fill_opacity / 1000.0f);
+	if (rare.svg_stroke_opacity >= 0) el.a["stroke-opacity"] = document::numberText(rare.svg_stroke_opacity / 1000.0f);
+	if (rare.svg_fill_rule >= 0) el.a["fill-rule"] = rare.svg_fill_rule ? "evenodd" : "nonzero";
+	if (rare.svg_stroke_linecap >= 0)
+		el.a["stroke-linecap"] = rare.svg_stroke_linecap == 1 ? "round" : rare.svg_stroke_linecap == 2 ? "square" : "butt";
+	if (rare.svg_stroke_linejoin >= 0)
+		el.a["stroke-linejoin"] = rare.svg_stroke_linejoin == 1 ? "round" : rare.svg_stroke_linejoin == 2 ? "bevel" : "miter";
+	for (int c = n.first_child; c >= 0; c = treeState().nodes[c].next_sibling)
+		el.children.push_back(snapshotSvg(c));
+	return el;
 }
 
 void buildScene(int root, Scene &scene, int width, int height)
 {
+	const char *overflow = attr(root, "overflow");
+	const bool visible = overflow && !std::strcmp(overflow, "visible");
+	if (needsCompositing(root)) {
+		scene.items.clear();
+		auto svg = snapshotSvg(root);
+		if (!attr(root, "viewBox") && devicePixelRatio() != 1)
+			svg.a["viewBox"] = "0 0 " + document::numberText(width / devicePixelRatio()) + " " + document::numberText(height / devicePixelRatio());
+		auto *display = visible ? gea::platform::display::Display::canvas() : nullptr;
+		const auto &layout = treeState().nodes[root].layout;
+		scene.dx = display ? layout.x : 0;
+		scene.dy = display ? layout.y : 0;
+		scene.stride = display ? display->width() : width;
+		scene.rows = display ? display->height() : height;
+		scene.composite = document::Renderer(scene.stride, scene.rows, document::decodeBitmap)
+			.render(svg, &scene.owners, width, height, scene.dx, scene.dy);
+		scene.width = width;
+		scene.height = height;
+		scene.dirty = false;
+		scene.built = scene.damageValid = scene.damageFull = true;
+		return;
+	}
+	if (!scene.composite.empty()) {
+		scene.composite.clear();
+		scene.owners.clear();
+		scene.width = -1;
+	}
 	std::vector<Item> previous = std::move(scene.items);
 	scene.items.clear();
+	scene.hasText = false;
 	ItemCache cache;
 	// A resized viewport changes every matrix, so nothing would match anyway.
 	if (scene.width == width && scene.height == height) cache.items = &previous;
@@ -757,12 +985,13 @@ void buildScene(int root, Scene &scene, int width, int height)
 	float vb[4];
 	if (const char *v = attr(root, "viewBox"); v && parseNumberList(v, vb, 4))
 		ctx.matrix = viewBoxTransform(vb, static_cast<float>(width), static_cast<float>(height), attr(root, "preserveAspectRatio"));
-	walk(root, ctx, scene.items, cache);
+	else ctx.matrix = Matrix::scaling(devicePixelRatio(), devicePixelRatio());
+	walk(root, ctx, scene.items, scene.hasText, cache);
 	cache.finish();
 	scene.dirty = false;
 	scene.built = true;
 	scene.damageValid = true;
-	scene.damageFull = !cache.items || cache.full;
+	scene.damageFull = visible || !cache.items || cache.full;
 	scene.damage = cache.damage;
 }
 
@@ -793,6 +1022,10 @@ std::uint64_t subtreeSignature(int root)
 		               static_cast<std::uint64_t>(static_cast<std::uint8_t>(r.svg_stroke_linejoin)) << 8 |
 		               static_cast<std::uint8_t>(r.svg_fill_rule));
 		h = mix(h, static_cast<std::uint64_t>(s.text_color));
+		if (!n.text.empty()) {
+			const std::string &txt = n.text;
+			for (unsigned char ch : txt) h = mix(h, ch);
+		}
 		h = mix(h, static_cast<std::uint64_t>(s.text_alpha) << 24 | static_cast<std::uint64_t>(s.opacity) << 16 |
 		               static_cast<std::uint64_t>(static_cast<std::uint8_t>(s.display)) << 8 |
 		               static_cast<std::uint64_t>(static_cast<std::uint8_t>(s.visibility)) << 4 |
@@ -1057,6 +1290,7 @@ bool isShape(int node)
 {
 	if (g_svgTag == -2) return false;
 	const Kind kind = kindOfNode(node);
+	if (kind == Kind::Skip && rootOf(node) < 0) return false;
 	return kind != Kind::None && kind != Kind::Svg;
 }
 
@@ -1078,6 +1312,8 @@ void noteTagChanged(int node)
 		g_scenes[node];
 		return;
 	}
+	// The native shell also uses <symbol> outside SVG.
+	if (kind == Kind::Skip && !std::strcmp(tagFromId(state.nodes[node].tag_id), "symbol")) return;
 	// Shapes, groups and metadata take no part in CSS layout: out of flow, no
 	// box. Inline (not default) styles, so this holds in every build.
 	tree().setStyle(node, Property::Position, 1);
@@ -1088,11 +1324,12 @@ void noteTagChanged(int node)
 bool noteAttribute(int node, const char *name, const char *value)
 {
 	if (!name || kindOfNode(node) == Kind::None) return false;
+	const bool shellSymbol = rootOf(node) < 0 && !std::strcmp(tagFromId(treeState().nodes[node].tag_id), "symbol");
 	Attrs &attrs = g_attrs[node];
 	auto it = std::find_if(attrs.values.begin(), attrs.values.end(), [&](const auto &kv) { return kv.first == name; });
 	if (value) {
 		if (it != attrs.values.end()) {
-			if (it->second == value) return true;
+			if (it->second == value) return !shellSymbol;
 			it->second = value;
 		} else {
 			attrs.values.emplace_back(name, value);
@@ -1122,7 +1359,7 @@ bool noteAttribute(int node, const char *name, const char *value)
 		}
 	}
 	noteNodeChanged(node);
-	return true;
+	return !shellSymbol;
 }
 
 const char *attribute(int node, const char *name) { return name ? attr(node, name) : nullptr; }
@@ -1226,6 +1463,20 @@ void validateScenes()
 #endif
 }
 
+void ensureScene(const Node &node)
+{
+	const int id = static_cast<int>(&node - tree().nodes());
+	auto it = g_scenes.find(id);
+	if (it == g_scenes.end()) it = g_scenes.emplace(id, Scene{}).first;
+	Scene &scene = it->second;
+	if (node.layout.width <= 0 || node.layout.height <= 0) return;
+	const std::uint64_t sig = subtreeSignature(id);
+	if (scene.dirty || scene.width != node.layout.width || scene.height != node.layout.height || scene.signature != sig) {
+		buildScene(id, scene, node.layout.width, node.layout.height);
+		scene.signature = sig;
+	}
+}
+
 void record(const Node &node)
 {
 	const int id = static_cast<int>(&node - tree().nodes());
@@ -1245,7 +1496,7 @@ void record(const Node &node)
 		buildScene(id, scene, node.layout.width, node.layout.height);
 		scene.signature = subtreeSignature(id);
 	}
-	if (scene.items.empty()) return;
+	if (scene.items.empty() && scene.composite.empty()) return;
 	DisplayCommand *cmd = DisplayList::instance().append();
 	if (!cmd) return;
 	cmd->type = DisplayCommandType::DrawSvg;
@@ -1254,6 +1505,30 @@ void record(const Node &node)
 	cmd->bw = node.layout.width;
 	cmd->bh = node.layout.height;
 	cmd->svg = {static_cast<std::int16_t>(id), node.layout.x, node.layout.y, node.layout.width, node.layout.height};
+	if (!scene.composite.empty()) {
+		cmd->svg.x = cmd->bx -= scene.dx;
+		cmd->svg.y = cmd->by -= scene.dy;
+		cmd->svg.w = cmd->bw = scene.stride;
+		cmd->svg.h = cmd->bh = scene.rows;
+	} else if (const char *v = attr(id, "overflow"); v && !std::strcmp(v, "visible")) {
+		// Expand the display-list bounds without changing the user-space origin.
+		Bounds box;
+		box.add(Point{0, 0});
+		box.add(Point{float(node.layout.width), float(node.layout.height)});
+		for (const auto &item : scene.items)
+			for (const auto *b : {&item.fillBounds, &item.strokeBounds})
+				if (!b->empty()) {
+					box.add(Point{b->x0, b->y0});
+					box.add(Point{b->x1, b->y1});
+				}
+		auto *display = gea::platform::display::Display::canvas();
+		if (display) {
+			cmd->bx = std::max(0.f, std::floor(box.x0) + node.layout.x);
+			cmd->by = std::max(0.f, std::floor(box.y0) + node.layout.y);
+			cmd->bw = std::min(float(display->width()), std::ceil(box.x1) + node.layout.x) - cmd->bx;
+			cmd->bh = std::min(float(display->height()), std::ceil(box.y1) + node.layout.y) - cmd->by;
+		}
+	}
 	scene.recorded = true;
 }
 
@@ -1267,11 +1542,25 @@ void paint(const DisplayCommand &c)
 	int cx0, cy0, cx1, cy1;
 	canvas->currentClip(&cx0, &cy0, &cx1, &cy1);
 	// The svg viewport clips its content (overflow: hidden is SVG's default).
-	cx0 = std::max(cx0, static_cast<int>(c.svg.x));
-	cy0 = std::max(cy0, static_cast<int>(c.svg.y));
-	cx1 = std::min(cx1 + 1, c.svg.x + c.svg.w);
-	cy1 = std::min(cy1 + 1, c.svg.y + c.svg.h);
+	cx0 = std::max(cx0, static_cast<int>(c.bx));
+	cy0 = std::max(cy0, static_cast<int>(c.by));
+	cx1 = std::min(cx1 + 1, c.bx + c.bw);
+	cy1 = std::min(cy1 + 1, c.by + c.bh);
 	if (cx0 >= cx1 || cy0 >= cy1) return;
+	const auto &scene = it->second;
+	if (!scene.composite.empty()) {
+		RowSink sink{canvas, 0, c.svg.x, c.svg.y};
+		for (int y = cy0 - c.svg.y; y < std::min(scene.rows, cy1 - c.svg.y); ++y)
+			for (int x = cx0 - c.svg.x; x < std::min(scene.stride, cx1 - c.svg.x); ++x) {
+				auto pixel = scene.composite[y * scene.stride + x];
+				if (!pixel.a) continue;
+				sink.color = gea::framework::graphics::pixel::nativeColor(pixel.r, pixel.g, pixel.b);
+				sink.lastA = -1;
+				sink.span(y, x, 1, pixel.a);
+			}
+		sink.markDirty();
+		return;
+	}
 	struct Band {
 		const std::vector<Item> *items;
 		gea::framework::graphics::Canvas *canvas;
@@ -1313,7 +1602,7 @@ void paint(const DisplayCommand &c)
 	// this core spins in paintWorkerWait meanwhile. On the CrowPanel 7.0 that
 	// made the Analytics charts cost 13-30 ms of every swipe frame's strip.
 	constexpr int kMinSplitRows = 48;
-	if (cy1 - cy0 >= kMinSplitRows && (cx1 - cx0) * (cy1 - cy0) >= 8000 && !gea_display_second_core_busy()) {
+	if (!it->second.hasText && cy1 - cy0 >= kMinSplitRows && (cx1 - cx0) * (cy1 - cy0) >= 8000 && !gea_display_second_core_busy()) {
 		Scene &scene = it->second;
 		const int rows = cy1 - cy0;
 		const int mid = cy0 + std::clamp(static_cast<int>(rows * scene.split + 0.5f), 1, rows - 1);
@@ -1347,10 +1636,23 @@ void visitScene(int root, void (*visit)(void *user, const ScenePaint &paint), vo
 	auto it = g_scenes.find(root);
 	if (it == g_scenes.end()) return;
 	for (const Item &item : it->second.items) {
+		if (item.isText) {
+			if (item.fill.on && !item.text.empty()) {
+				ScenePaint p{};
+				p.color = item.fill.color;
+				p.alpha = std::min(1.0f, item.fill.alpha);
+				p.text = item.text.c_str();
+				p.textX = item.textX;
+				p.textY = item.textY;
+				p.fontSizePx = item.fontSizePx;
+				visit(user, p);
+			}
+			continue;
+		}
 		if (item.fill.on)
-			visit(user, {&item.geometry, nullptr, item.evenOdd, item.fill.gradient, item.fill.color, std::min(1.0f, item.fill.alpha)});
+			visit(user, {&item.geometry, nullptr, item.evenOdd, item.fill.gradient, item.fill.color, std::min(1.0f, item.fill.alpha), nullptr, 0, 0, 12});
 		if (!item.strokeEdges.empty())
-			visit(user, {&item.geometry, &item.strokeStyle, false, item.stroke.gradient, item.stroke.color, std::min(1.0f, item.stroke.alpha)});
+			visit(user, {&item.geometry, &item.strokeStyle, false, item.stroke.gradient, item.stroke.color, std::min(1.0f, item.stroke.alpha), nullptr, 0, 0, 12});
 	}
 }
 
@@ -1361,9 +1663,23 @@ int hitTest(int rootId, int x, int y)
 	const Node &root = tree().node(rootId);
 	const Point p{static_cast<float>(x - root.layout.x), static_cast<float>(y - root.layout.y)};
 	constexpr float kSlop = 3.0f;  // fingers are wider than hairlines
+	if (!it->second.composite.empty()) {
+		const Scene &scene = it->second;
+		const float x = p.x + scene.dx, y = p.y + scene.dy;
+		if (x < 0 || y < 0 || x >= scene.stride || y >= scene.rows) return -1;
+		return scene.owners[int(y) * scene.stride + int(x)];
+	}
 	const auto &items = it->second.items;
 	for (auto item = items.rbegin(); item != items.rend(); ++item) {
 		if (!item->hittable) continue;
+		if (item->isText) {
+			if (!item->fillBounds.empty() &&
+			    p.x >= item->fillBounds.x0 - kSlop && p.x <= item->fillBounds.x1 + kSlop &&
+			    p.y >= item->fillBounds.y0 - kSlop && p.y <= item->fillBounds.y1 + kSlop) {
+				return item->node;
+			}
+			continue;
+		}
 		if (item->fill.on && insideFill(item->geometry.contours, p, item->evenOdd)) return item->node;
 		if (!item->strokeEdges.empty() && distanceToPath(item->geometry, p) <= item->halfStroke + kSlop) return item->node;
 	}

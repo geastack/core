@@ -137,12 +137,46 @@ enum class Property : int {
 	BoxShadowSpread,
 	BoxShadowColor,
 	BoxShadowAlpha,
+	OutsetShadowOffsetX,
+	OutsetShadowOffsetY,
+	OutsetShadowBlur,
+	OutsetShadowSpread,
+	OutsetShadowColor,
+	OutsetShadowAlpha,
+	// box-shadow layers past the first outset and first inset, in authored
+	// order: Offsets packs x (low 16) / y (high 16), Size packs blur (low 15),
+	// the inset flag (bit 15) and spread (high 16). See RareStyle::extra_box_shadows.
+	ExtraShadow0Offsets,
+	ExtraShadow0Size,
+	ExtraShadow0Color,
+	ExtraShadow0Alpha,
+	ExtraShadow1Offsets,
+	ExtraShadow1Size,
+	ExtraShadow1Color,
+	ExtraShadow1Alpha,
+	ExtraShadow2Offsets,
+	ExtraShadow2Size,
+	ExtraShadow2Color,
+	ExtraShadow2Alpha,
+	ExtraShadow3Offsets,
+	ExtraShadow3Size,
+	ExtraShadow3Color,
+	ExtraShadow3Alpha,
+	ExtraShadow4Offsets,
+	ExtraShadow4Size,
+	ExtraShadow4Color,
+	ExtraShadow4Alpha,
+	ExtraShadow5Offsets,
+	ExtraShadow5Size,
+	ExtraShadow5Color,
+	ExtraShadow5Alpha,
 	TextDecoration,
 	TextTransform,
 	WhiteSpace,
 	TextOverflow,
 	Backface,
 	PointerEvents,
+	MixBlendMode,
 	Order,
 	BoxSizing,
 	Float,
@@ -234,6 +268,7 @@ enum class Property : int {
 	SvgStrokeLinejoin,
 	SvgFillRule,
 	LetterSpacing,
+	ObjectPosition,
 	Count
 };
 
@@ -319,6 +354,7 @@ enum class StyleDeclaration : std::uint8_t {
 	TextOverflow,
 	BackfaceVisibility,
 	PointerEvents,
+	MixBlendMode,
 	Overflow,
 	OverflowX,
 	OverflowY,
@@ -383,7 +419,8 @@ enum class StyleDeclaration : std::uint8_t {
 	BorderTopStyle,
 	BorderRightStyle,
 	BorderBottomStyle,
-	BorderLeftStyle
+	BorderLeftStyle,
+	ObjectPosition
 };
 
 class Style {
@@ -461,7 +498,8 @@ enum class StaticStyleMediaFeatureKind : std::uint8_t {
 	Width,
 	Height,
 	AspectRatio,
-	Resolution
+	Resolution,
+	PrefersColorScheme
 };
 
 enum class StaticStyleMediaCompare : std::uint8_t {
@@ -679,6 +717,13 @@ public:
 	static StyleSheet &instance();
 
 	void clear();
+	// A host that shows documents (a browser, an app loader) registers the
+	// program's own rules first, then calls beginDocumentRules() before each
+	// document's. clearDocumentRules() removes exactly the rules, keyframes and
+	// compiled values registered since, and leaves the program's own in place.
+	// beginDocumentRules() drops the previous document's rules first.
+	void beginDocumentRules();
+	void clearDocumentRules();
 	void beginRuleRegistrationBatch();
 	void endRuleRegistrationBatch();
 	void registerRule(const std::string &className, const std::string &property, const std::string &value, const std::string &media = std::string());
@@ -913,6 +958,11 @@ private:
 };
 
 void setViewportMetrics(int width, int height, double devicePixelRatio);
+// The user's light or dark preference, as `@media (prefers-color-scheme)`
+// sees it. A target sets it from the system and again whenever it changes;
+// styles that depend on it are recomputed. Light until set.
+void setPreferredColorScheme(bool dark);
+bool prefersDarkColorScheme();
 double devicePixelRatio();
 void setDevicePixelRatio(double devicePixelRatio);
 void applyAnimatedStyleValue(int nodeId, Property property, int value);

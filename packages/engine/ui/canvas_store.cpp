@@ -124,7 +124,10 @@ gea::framework::graphics::Canvas *CanvasStore::bindOwned(CanvasSurfaceState &sur
 	constexpr std::size_t kCanvasAlign = 128;
 #endif
 	const auto pixelBytes = static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * sizeof(gea::framework::graphics::pixel::native_t);
-	const auto byteCount = (pixelBytes + (kCanvasAlign - 1)) & ~(kCanvasAlign - 1);
+	// The display list consumes a separate alpha plane. Keep it alive
+	// exactly as long as the owned bitmap, including retained replays.
+	const auto alphaBytes = GEA_PIXEL_FORMAT_IS_8888 ? pixelBytes / sizeof(*surface.pixels) : 0;
+	const auto byteCount = (pixelBytes + alphaBytes + (kCanvasAlign - 1)) & ~(kCanvasAlign - 1);
 	surface.pixels = static_cast<gea::framework::graphics::pixel::native_t *>(
 	    gea::framework::memory::Allocator::allocatePreferSpiram(byteCount, kCanvasAlign));
 	if (!surface.pixels) return nullptr;

@@ -24,6 +24,14 @@ and include roots to compile, and run its build driver, which bundles the app
 with Vite, compiles it with `geatsc` and the Gea plugin, and hands the emitted
 C++ to the target.
 
+The build driver forwards the CLI-selected target to compiler plugins as the
+`gea.target` plugin option (for example, `windows`, `macos`, `ios`, `linux`,
+or `esp32`). It comes from the resolved build configuration, not
+`process.platform`, so cross-compilation reports the destination target.
+Apple target scripts also provide their concrete platform; a disagreement
+between the two sources is a build error. Builds without an explicit target
+leave the option unset rather than guessing from the host.
+
 ## Component startup
 
 Use `@geastack/core` for applications targeting the native GeaStack hosts.
@@ -67,6 +75,35 @@ issues in `geastack/core`, Apple rendering/bindings in `geastack/apple`, and web
 target integration in `geastack/simulator`. Contributions should include a
 reproduction and target-specific validation. Lifecycle and representation
 changes need to preserve the shared component and native-type contracts.
+
+## Spread attributes
+
+A native build gives a component its props, and an element its attributes, by
+name. `{...object}` in JSX is therefore written out when the app is built, from
+the keys that the type of the object has:
+
+```tsx
+<TaskRow key={task.id} {...task} />
+// is built as
+<TaskRow key={task.id} label={task.label} note={task.note} />
+```
+
+- An object literal gives the keys it has. Any other object gives the keys of
+  its type: a prop, a store object, a row of a list, a component's own `props`.
+  An object of a class gives its fields, not its methods or getters.
+- A key that the component or the element does not take is left out. So is
+  `key`, and `children` when something stands between the tags.
+- The order means what it means in the browser: an attribute written after a
+  spread wins over the object, and the object wins over what stands before it.
+
+The build stops, and says where, when the answer is not known at build time:
+
+- the type does not say which keys the object has (`any`, `unknown`, an index
+  signature, a union of types with different keys);
+- an optional key, or an object that may be missing, comes after something that
+  already gave the same name. Write that name after the spread instead;
+- the object would have to be worked out once for each key, as a call would.
+  Keep it in a constant, a field or a store and spread that.
 
 ## Native WebSocket connection headers
 

@@ -49,8 +49,8 @@ npm install
 
 The suite compiles against the `@geastack/compiler` that `npm install` puts in
 `packages/core/node_modules`, or against a `compiler` checkout next to `core`
-when there is one. Set `GEA_COMPILER_CLI` and `GEA_COMPILER_RUNTIME` to use
-another compiler.
+when there is one. A script of the suite run on its own makes the same choice.
+Set `GEA_COMPILER_CLI` and `GEA_COMPILER_RUNTIME` to use another compiler.
 
 ### What a clone of this repo alone covers
 

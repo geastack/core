@@ -7,6 +7,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -253,6 +255,7 @@ public:
 	void replaceChildren(const std::vector<NodeHandle> &children) const;
 	NodeHandle childAt(int index) const;
 	void appendChild(NodeHandle child) const;
+	void setVirtualRows(std::function<int(int)> factory, std::function<void(int)> release) const;
 	NodeHandle insertBefore(NodeHandle child, NodeHandle reference) const;
 	// A literal JS null appends through the same ownerless native sentinel.
 	NodeHandle insertBefore(NodeHandle child, std::nullptr_t) const { return insertBefore(child, NodeHandle()); }
@@ -293,6 +296,13 @@ public:
  template<class Options> requires requires(const Options& options){options->preventScroll;}
  void focus(const Options& options) const {(void)options;focus();}
 	void blur() const;
+	void select() const;
+	void setPointerCapture(int pointerId) const;
+	void releasePointerCapture(int pointerId) const;
+	double canvasWidth() const;
+	double canvasHeight() const;
+	void setCanvasWidth(double w) const;
+	void setCanvasHeight(double h) const;
 	bool play() const;
 	void pause() const;
 	void setTagName(const char *tagName) const;

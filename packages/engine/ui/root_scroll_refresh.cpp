@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
 #include <vector>
 
 #ifndef GEA_EMBEDDED_TEXT_DIRTY_GUARD_PX
@@ -129,10 +130,8 @@ bool isSlotRepositionCandidate(const TreeState &state, int node, int scrollNode)
 	const Node &n = state.nodes[node];
 	if (n.parent != scrollNode) return false;
 	if (state.nodes[scrollNode].type != NodeType::VirtualList) return false;
-	// The list is the slot's containing block only when it is itself positioned
-	// (matches containingBlockForAbsoluteNode in the layout engine).
-	const auto parentPosition = state.nodes[scrollNode].computedStyle().position;
-	if (parentPosition != 1 && parentPosition != 2) return false;
+	// VirtualList itself establishes the containing block, even when static
+	// (see containingBlockForAbsoluteNode in layout.cpp).
 	if (n.computedStyle().position != 1) return false;
 	// Anchored via top/bottom (the windowed axis); refresh() recomputes y from
 	// these offsets directly.
@@ -620,6 +619,13 @@ int RootScrollOnlyRefresh::refreshNode(int root,
 		Node *n = &state.nodes[i];
 		if (!n->render.dirty || i == foundNode) continue;
 
+		// Both layout snapshots still have the old size until layout runs.
+		// A recycled row with a new explicit height needs its children laid
+		// out again, even if its previous and current boxes still agree.
+		if (n->parent == foundNode && state.nodes[foundNode].type == NodeType::VirtualList &&
+		    n->computedStyle().height != kUnset && n->computedStyle().height != n->layout.height)
+			return -1;
+
 		if (isSlotRepositionCandidate(state, i, foundNode)) {
 			if (*slotCount >= kMaxSlotRepositionNodes) return -1;
 			slotNodes[(*slotCount)++] = i;
@@ -712,6 +718,170 @@ void RootScrollOnlyRefresh::shiftDescendantLayoutX(int id, int dx)
 		shiftDescendantLayoutX(c, dx);
 	}
 }
+
+#if GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH
+extern unsigned gTreeRefreshSerial;
+
+// A slot rebind rebuilds the display list, even for stationary controls above
+// the list. Retain the exact header paint sequence, including owned text bytes
+// (the strings in a command are borrowed). If only text changed, repaint the
+// union of its old and new bounds. Unknown commands or overflow use full bands.
+struct HeaderDamage {
+	int top, bottom, left, right;
+};
+
+static HeaderDamage compareHeader(int height, int width, bool adjacent)
+{
+	struct Entry {
+		DisplayCommandType type;
+		std::uint8_t alpha;
+		int16_t x, y, w, h;
+		unsigned char payload[sizeof(DisplayCommand::text)];
+		char text[64];
+	};
+	GEA_EXT_BSS static Entry saved[32];
+	static int previousCount = -1;
+	static int previousHeight = 0;
+	const HeaderDamage full{0, height, 0, width};
+	HeaderDamage damage{height, 0, width, 0};
+	if (!height) {
+		previousCount = -1;
+		return damage;
+	}
+	bool same = adjacent && height == previousHeight && previousCount >= 0;
+	previousHeight = height;
+	int count = 0, skip = 0;
+	std::uint8_t alpha = 255;
+	auto &list = DisplayList::instance();
+	for (int i = 0; i < list.commandCount(); ++i) {
+		const auto &c = *list.commandAt(i);
+		// Record effective alpha on draws. A text run alone can emit two
+		// SetAlpha commands, neither of which paints any pixels.
+		if (c.type == DisplayCommandType::SetAlpha) { alpha = c.alpha.alpha; continue; }
+		if (skip) {
+			if (c.type == DisplayCommandType::PushClip) ++skip;
+			if (c.type == DisplayCommandType::PopClip) --skip;
+			continue;
+		}
+		if (c.type == DisplayCommandType::PushClip && c.clip.y >= height) {
+			skip = 1;
+			continue;
+		}
+		Entry next{};
+		next.type = c.type;
+		auto save = [&](const auto &data) {
+			static_assert(sizeof(data) <= sizeof(next.payload));
+			std::memcpy(next.payload, &data, sizeof(data));
+		};
+		if (c.type == DisplayCommandType::PushClip) save(c.clip);
+		else if (c.type != DisplayCommandType::PopClip) {
+			if (c.by >= height || c.by + c.bh <= 0) continue;
+			next.alpha = alpha;
+			next.x = c.bx; next.y = c.by; next.w = c.bw; next.h = c.bh;
+			if (c.textClipOwner >= 0 || c.textDecorationInk) { previousCount = -1; return full; }
+			if (c.type == DisplayCommandType::FillRect) save(c.fill);
+			else if (c.type == DisplayCommandType::FillRoundedRect) save(c.fillRoundedRect);
+			else if (c.type == DisplayCommandType::DrawText && c.text.text &&
+			         std::strlen(c.text.text) < sizeof(next.text)) {
+				// Entries are compared as bytes, and a copy of the command's struct
+				// carries its padding, which no recorder writes. Zero-initialised
+				// storage has zero padding, so the fields are assigned one by one.
+				std::remove_cv_t<decltype(c.text)> text{};
+				text.x = c.text.x; text.y = c.text.y; text.maxWidth = c.text.maxWidth;
+				text.color = c.text.color;
+				text.scale = c.text.scale;
+				text.align = c.text.align; text.textTransform = c.text.textTransform;
+				text.lineHeight = c.text.lineHeight; text.containerWidth = c.text.containerWidth;
+				text.fontId = c.text.fontId;
+				text.fontWeight = c.text.fontWeight; text.fontStretch = c.text.fontStretch;
+				text.whiteSpace = c.text.whiteSpace; text.textOverflow = c.text.textOverflow;
+				text.maxHeight = c.text.maxHeight; text.firstLineIndent = c.text.firstLineIndent;
+				save(text);
+				std::strcpy(next.text, c.text.text);
+			} else { previousCount = -1; return full; }
+		}
+		if (count >= static_cast<int>(sizeof(saved) / sizeof(saved[0]))) { previousCount = -1; return full; }
+		auto &old = saved[count++];
+		if (same && std::memcmp(&old, &next, sizeof(next)) != 0) {
+			if (old.type != DisplayCommandType::DrawText || next.type != old.type) same = false;
+			else {
+				damage.top = std::min<int>(damage.top, std::min(old.y, next.y) - 2);
+				damage.bottom = std::max({damage.bottom, old.y + old.h + 2, next.y + next.h + 2});
+				damage.left = std::min<int>(damage.left, std::min(old.x, next.x) - 2);
+				damage.right = std::max({damage.right, old.x + old.w + 2, next.x + next.w + 2});
+			}
+		}
+		old = next;
+	}
+	same = same && count == previousCount;
+	previousCount = count;
+	return same ? damage : full;
+}
+
+// Compare the final display lists, including overlays and the thumb. Text,
+// clipped fills and other nonuniform rows are always sent. A recycled slot
+// changes command ids, so compare exact colors, never ids or hashes.
+int RootScrollOnlyRefresh::changedBands(int node, int width, int height, Band (&bands)[4])
+{
+	const auto &n = treeState().nodes[node];
+	if (!VirtualListRenderer::supportsBands(n, width, height))
+		return 0;
+	GEA_EXT_BSS static std::uint16_t rows[2][GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH];
+	GEA_EXT_BSS static std::uint16_t ink[2][GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH];
+	static unsigned serial = 0;
+	static int lastNode = -1, lastWidth = 0, lastHeight = 0;
+	auto *now = rows[gTreeRefreshSerial & 1];
+	const auto *previous = rows[(gTreeRefreshSerial & 1) ^ 1];
+	if (width > 65535 || !DisplayList::instance().solidScrollRows(width, height, now, ink[gTreeRefreshSerial & 1])) return 0;
+	const bool adjacent = serial + 1 == gTreeRefreshSerial && node == lastNode &&
+	                      width == lastWidth && height == lastHeight;
+	serial = gTreeRefreshSerial;
+	lastNode = node;
+	lastWidth = width;
+	lastHeight = height;
+	const auto header = compareHeader(n.layout.y, width, adjacent);
+	if (!adjacent) return 0;
+
+	// Keep the three widest gaps. At six or more windows the driver can
+	// coalesce everything into one full upload. Each new window drains DMA.
+	int count = 0;
+	if (header.bottom > header.top && header.right > 0 && header.left < width)
+		bands[count++] = {std::max(0, header.top), std::min<int>(n.layout.y, header.bottom) - 1, 0};
+	for (int y = n.layout.y; y < height; ++y) {
+		if (now[y] == previous[y] && !ink[0][y] && !ink[1][y]) continue;
+		if (count && y - bands[count - 1].last <= 12) {
+			bands[count - 1].last = y;
+			continue;
+		}
+		if (count == 4) {
+			int gap = y - bands[3].last, merge = 4;
+			for (int i = 1; i < 4; ++i) {
+				const int candidate = bands[i].first - bands[i - 1].last;
+				if (candidate < gap) { gap = candidate; merge = i; }
+			}
+			if (merge == 4) { bands[3].last = y; continue; }
+			bands[merge - 1].last = bands[merge].last;
+			for (int i = merge; i < 3; ++i) bands[i] = bands[i + 1];
+			--count;
+		}
+		bands[count++] = {y, y, 0};
+	}
+	// The panel transfer starts at column zero. Only omit a suffix if
+	// both frames have the same opaque background there. Align to a
+	// cache line for RGB565 DMA, keeping old as well as new text bounds.
+	for (int i = 0; i < count; ++i) {
+		bands[i].left = bands[i].last < n.layout.y ? std::max(0, header.left) & ~31 : 0;
+		int end = 0;
+		for (int y = bands[i].first; y <= bands[i].last; ++y) {
+			if (y < n.layout.y) { end = std::max(end, header.right); continue; }
+			if (now[y] != previous[y]) { end = width; break; }
+			end = std::max<int>(end, std::max(ink[0][y], ink[1][y]));
+		}
+		bands[i].right = std::min(width, (end + 31) & ~31) - 1;
+	}
+	return count;
+}
+#endif
 
 int RootScrollOnlyRefresh::refresh(int root, int width, int height)
 {
@@ -875,10 +1045,19 @@ int RootScrollOnlyRefresh::refresh(int root, int width, int height)
 		if (coverageValid) {
 			const int mx = horizontal ? move : 0;
 			const int my = horizontal ? 0 : move;
-			list.translateSubtreeCommands(scroll_node, mx, my);
-			// translateSubtreeCommands includes the scroll node's own box
-			// commands (background/border), which are viewport-fixed — undo.
-			list.translateNodeCommands(scroll_node, -mx, -my);
+			// The scroll node's own box commands (background/border) and its clip
+			// are viewport-fixed: only its descendants move. Moving them too and
+			// moving them back cost two more passes over a list held in PSRAM.
+			// A vertical drag with nothing else changing moves only the commands a
+			// replay reaches (DisplayList::beginLazyScroll).
+			const bool lazy = !horizontal && extraDirtyCount == 0 &&
+			                  (list.lazyScrollBy(scroll_node, my) ||
+			                   (list.beginLazyScroll(scroll_node) && list.lazyScrollBy(scroll_node, my)));
+			GEA_REFRESH_PERF(if (lazy) perf.rootScrollLazyFrames++);
+			if (!lazy) {
+				list.finishLazyScroll();
+				list.translateSubtreeCommands(scroll_node, mx, my, false, true);
+			}
 			listReady = list.patchScrollbarThumb(scroll_node);
 			// Changed content re-records in place at its shifted layout, under the
 			// coverage window the list was recorded with (now moved by the scroll
@@ -998,6 +1177,11 @@ int RootScrollOnlyRefresh::refresh(int root, int width, int height)
 	// and a partial-width blit on a ring-scrolled RGB panel relayouts and
 	// moves the scanout buffers, which garbled the card on the CrowPanel.
 	bool blitScroll = !contentHasRightFadeMask && !scrollerHasBoxFrame(*n) && !scrollExposesCorners(state, *n);
+	// Fused replay frames never wrote the framebuffer: repaint it whole from the
+	// translated list this once (the rest of the screen too, which the flush
+	// sends and later blits read), then blit from it while it stays current.
+	const bool framebufferStale = fusedFramebufferStale();
+	if (framebufferStale) blitScroll = false;
 #if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
 	if (auto *canvas = gea::platform::display::Display::canvas(); canvas && canvas->isLandscapeRotated()) blitScroll = false;
 #endif
@@ -1032,6 +1216,29 @@ int RootScrollOnlyRefresh::refresh(int root, int width, int height)
 			for (int i = 0; i < extraDirtyCount; i++)
 				unite(extraDirtyNodes[i].x0 - abs_move, extraDirtyNodes[i].y0, extraDirtyNodes[i].x1 + abs_move, extraDirtyNodes[i].y1);
 			int uw = ux1 - ux0 + 1, uh = uy1 - uy0 + 1;
+			if (ViewportRegion::clipRect(width, height, &ux0, &uy0, &uw, &uh)) {
+				gea::platform::display::Display::resetClip();
+				gea::platform::display::Display::pushClip(ux0, uy0, uw, uh);
+				DisplayList::instance().beginRegionReplay();
+				gea::platform::display::Display::popClip();
+			}
+		} else if (slotCount == 0) {
+			// The revealed band and the scrollbar thumb's old and new places
+			// replay from one filtered walk too. Each region walked the whole list
+			// on its own: a long page holds every row's commands (recorded once so
+			// a drag only translates them), ~5 ms a walk from PSRAM.
+			int uy0 = move < 0 ? vy + vh - abs_move : vy;
+			int uy1 = uy0 + abs_move - 1;
+			int oldThumbY = 0, oldThumbH = 0, newThumbY = 0, newThumbH = 0;
+			if (nonVirtualListScrollbarThumbBounds(*n, n->layout.previous_scroll_y, &oldThumbY, &oldThumbH) &&
+			    nonVirtualListScrollbarThumbBounds(*n, n->layout.scroll_y, &newThumbY, &newThumbH)) {
+				uy0 = std::min({uy0, oldThumbY + move, newThumbY});
+				uy1 = std::max({uy1, oldThumbY + move + oldThumbH - 1, newThumbY + newThumbH - 1});
+			} else {
+				uy0 = vy;
+				uy1 = vy + vh - 1;
+			}
+			int ux0 = vx, uw = vw, uh = uy1 - uy0 + 1;
 			if (ViewportRegion::clipRect(width, height, &ux0, &uy0, &uw, &uh)) {
 				gea::platform::display::Display::resetClip();
 				gea::platform::display::Display::pushClip(ux0, uy0, uw, uh);
@@ -1123,6 +1330,21 @@ int RootScrollOnlyRefresh::refresh(int root, int width, int height)
 			gea_display_prepare_repaint(&whole, 1);
 		}
 		replayScrollNodeRegion(vx, vy, vw, vh);
+		if (framebufferStale) {
+			// The panel already shows these; only the framebuffer lacks them.
+			const int around[4][4] = {{0, 0, width, vy},
+			                          {0, vy + vh, width, height - vy - vh},
+			                          {0, vy, vx, vh},
+			                          {vx + vw, vy, width - vx - vw, vh}};
+			for (const auto &r : around) {
+				int rx = r[0], ry = r[1], rw = r[2], rh = r[3];
+				if (rw <= 0 || rh <= 0 || !ViewportRegion::clipRect(width, height, &rx, &ry, &rw, &rh)) continue;
+				gea::platform::display::Display::resetClip();
+				gea::platform::display::Display::setAlpha(255);
+				noteDamage(rx, ry, rw, rh);
+				ViewportRegion::replayDisplayRegionStaged(rx, ry, rw, rh);
+			}
+		}
 		GEA_REFRESH_PERF(perf.rootScrollFullReplayUs += refreshPerfNowUs() - fullReplayStartUs);
 	}
 
@@ -1221,6 +1443,33 @@ int RootScrollOnlyRefresh::refresh(int root, int width, int height)
 	GEA_REFRESH_PERF(perf.rootScrollExtraReplayUs += refreshPerfNowUs() - extraReplayStartUs);
 	DisplayList::instance().endRegionReplay();
 
+	auto finishScroll = [&]() {
+		const std::int64_t snapshotStartUs = refreshPerfNowUs();
+		LayoutSnapshot::captureNodes(gScrollFrameDirty.data(), static_cast<int>(gScrollFrameDirty.size()), scroll_node);
+		GEA_REFRESH_PERF(perf.rootScrollSnapshotUs += refreshPerfNowUs() - snapshotStartUs);
+#if GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH
+		// Snapshot before rebinding so a new child stays dirty for the next layout.
+		if (VirtualListRenderer::supportsBands(*n, width, height) && state.inputTickRequired)
+			VirtualListRenderer::updateWindow(scroll_node, true);
+#endif
+	};
+#if GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH
+	Band bands[4];
+	const int count = !horizontal && !kSelfFlushingScroll && !framebufferStale && blitScroll
+	                      ? changedBands(scroll_node, width, height, bands) : 0;
+	if (count) {
+		for (int i = 0; i < count; ++i)
+			damageRects[i] = {bands[i].left, bands[i].first, bands[i].right, bands[i].last};
+		// Pixels and damage are final. Use the time before scanout reaches
+		// the lower bands to prepare the next hidden row. Doing this after
+		// the blocking upload charges both creation and layout to the next tick.
+		finishScroll();
+		const std::int64_t start = refreshPerfNowUs();
+		gea::platform::display::Display::flushRects(damageRects, count);
+		GEA_REFRESH_PERF(perf.rootScrollFlushUs += refreshPerfNowUs() - start);
+		return 1;
+	}
+#endif
 	const std::int64_t flushStartUs = refreshPerfNowUs();
 	if (kSelfFlushingScroll && !damageOverflow) {
 		if (damageCount > 0)
@@ -1229,10 +1478,9 @@ int RootScrollOnlyRefresh::refresh(int root, int width, int height)
 		gea::platform::display::Display::flush();
 	}
 	GEA_REFRESH_PERF(perf.rootScrollFlushUs += refreshPerfNowUs() - flushStartUs);
+	if (framebufferStale) noteFusedFramebufferCurrent();
 
-	const std::int64_t snapshotStartUs = refreshPerfNowUs();
-	LayoutSnapshot::captureNodes(gScrollFrameDirty.data(), static_cast<int>(gScrollFrameDirty.size()), scroll_node);
-	GEA_REFRESH_PERF(perf.rootScrollSnapshotUs += refreshPerfNowUs() - snapshotStartUs);
+	finishScroll();
 
 	return 1;
 }
@@ -1248,6 +1496,9 @@ void rootScrollImageHoldTick()
 		gScrollRanThisFrame = false;
 		return;
 	}
+	// The drag is over: its lazily moved commands go where they now are
+	// before anything else (a screenshot, an idle frame's checks) reads them.
+	DisplayList::instance().finishLazyScroll();
 	if (!gScrollImageHoldPending) return;
 	gScrollImageHoldPending = false;
 	auto &state = treeState();

@@ -5,6 +5,7 @@ import { extendAudioWorkletShims } from "./audio-worklet-shims.js";
 import { fileURLToPath } from "node:url";
 import type { HostShimDefinitions, NativeMemberBinding } from "./types.js";
 import {
+  geaHostDeclarations,
   geaHostExternDeclarations,
   geaVirtualListRowHeightEmit,
 } from "./host-declarations.js";
@@ -35,6 +36,15 @@ const NODE_HANDLE_RECEIVER_TYPES = [
   "VirtualListElement",
   "ButtonElement",
   "InputElement",
+  "HTMLInputElement",
+  "HTMLTextAreaElement",
+  "HTMLCanvasElement",
+  "HTMLButtonElement",
+  "HTMLDivElement",
+  "HTMLSelectElement",
+  "HTMLOptionElement",
+  "HTMLOutputElement",
+  "HTMLDetailsElement",
 ];
 const DOM_ELEMENT_METHOD_PRESENT = "(static_cast<int>(({receiver}).nodeType) == 1)";
 
@@ -52,11 +62,13 @@ const EVENT_RECEIVER_TYPES = [
   // `EventTarget.addEventListener(type, listener)` declare.
   "Event",
   "PointerEvent",
+  "MouseEvent",
   "PressEvent",
   "PressEventArgument",
   "TouchEvent",
   "RotaryEvent",
   "WheelEvent",
+  "KeyboardEvent",
   // `InputEvent` and `KeyEvent` (index.d.ts) are the same one runtime struct:
   // the engine dispatches `PointerEvent&` for `input`/`keydown` exactly as it
   // does for the pointer types, with `target`/`currentTarget`/`keyCode` already
@@ -144,6 +156,7 @@ const DISPLAY_NO_THROW_METHODS = [
   "getSupportedPixelFormats",
   "setAA",
   "setFlushConfig",
+  "invalidate",
   "setMemoryConfig",
   "setEpaperRefreshConfig",
   "epaperFullRefresh",
@@ -305,6 +318,16 @@ const HOST_NATIVE_CALLABLE_SIDECARS: NonNullable<
 ];
 
 export function createGeaHostShims(): HostShimDefinitions {
+  const declarations = { ...geaHostExternDeclarations };
+  function domBinding(receiverTypes: string[], emit: string): NativeMemberBinding {
+    declarations[emit] = [...geaHostDeclarations, '#include "gea/dom_bindings.h"'];
+    return { receiverTypes, returnType: "void", emit };
+  }
+  const classListMutation = (method: "add" | "remove") =>
+    domBinding(["gea::embedded::ui::ClassList"], `gea_ir::domClassListMutation<${method === "add"}>({receiver})({args})`);
+  const eventPropertySetter = (type: string) =>
+    domBinding(NODE_HANDLE_RECEIVER_TYPES, `gea_ir::domSetEventProperty({receiver}, ${JSON.stringify(type)}, {value})`);
+
   return extendAudioWorkletShims(
     extendWorkerShims(
       extendLottieShims(extendRtcShims({
@@ -348,6 +371,11 @@ export function createGeaHostShims(): HostShimDefinitions {
           HTMLCollection: "gea::embedded::ui::ElementTagCollection",
           ChildNode: "gea::embedded::ui::NodeHandle",
           ParentNode: "gea::embedded::ui::NodeHandle",
+          HTMLSelectElement: "gea::embedded::ui::NodeHandle",
+          HTMLOptionElement: "gea::embedded::ui::NodeHandle",
+          HTMLOutputElement: "gea::embedded::ui::NodeHandle",
+          HTMLDetailsElement: "gea::embedded::ui::NodeHandle",
+          OptionConstructor: "gea::embedded::ui::NodeHandle",
           Element: "gea::embedded::ui::NodeHandle",
           HTMLElement: "gea::embedded::ui::NodeHandle",
           DOMTokenList: "gea::embedded::ui::ClassList",
@@ -402,15 +430,14 @@ export function createGeaHostShims(): HostShimDefinitions {
           // the app died on the first keystroke in any `<input>` / `<textarea>`.
           InputEvent: "gea::framework::events::PointerEvent",
           KeyEvent: "gea::framework::events::PointerEvent",
-          // `InputEvent.target` / `.currentTarget`. Declared as `InputEventTarget`
-          // (an `Element` with a `value: string`); at runtime it is the engine's own
-          // `EventTarget` -- a node id plus attribute accessors -- which is where
-          // `value` actually lives (the text bridge stores it as the `value`
-          // attribute). v1 emitted exactly this:
-          // `event.currentTarget.getAttribute("value")`.
+          MouseEvent: "gea::framework::events::PointerEvent",
+          KeyboardEvent: "gea::framework::events::PointerEvent",
           InputEventTarget: "gea::framework::events::EventTarget",
           GeaWindow: "gea::host::WindowFacade",
           GeaHTMLIFrameElementInterface: "gea::host::HTMLIFrameElementInterface",
+          GeaHTMLInputElementInterface: "gea::host::HTMLInputElementInterface",
+          GeaHTMLTextAreaElementInterface: "gea::host::HTMLTextAreaElementInterface",
+          GeaHTMLCanvasElementInterface: "gea::host::HTMLCanvasElementInterface",
           GeaDocumentSelection: "gea::host::SelectionFacade",
           PressEventTarget: "gea::framework::events::EventTarget",
           // gea-embedded's own element interfaces (index.d.ts) — without these a
@@ -429,11 +456,19 @@ export function createGeaHostShims(): HostShimDefinitions {
           VirtualListElement: "gea::embedded::ui::NodeHandle",
           ButtonElement: "gea::embedded::ui::NodeHandle",
           InputElement: "gea::embedded::ui::NodeHandle",
+          HTMLInputElement: "gea::embedded::ui::NodeHandle",
+          HTMLTextAreaElement: "gea::embedded::ui::NodeHandle",
+          HTMLCanvasElement: "gea::embedded::ui::NodeHandle",
+          HTMLButtonElement: "gea::embedded::ui::NodeHandle",
+          HTMLDivElement: "gea::embedded::ui::NodeHandle",
           // The result of `fetch(...)` flows as the concrete C++ struct (which carries
           // `ok`/`status`/`body` data members plus `text()`/`bytes()`/`arrayBuffer()`
           // methods), not a `gea_cpp_value` record — so `await fetch(url).arrayBuffer()`
           // hands the raw body bytes straight to `loadImage` with no boxing.
           FetchResponse: "gea::host::FetchResponse",
+          // `response.headers` is its own concrete struct, so `headers.get(name)` and
+          // `headers.has(name)` are direct native calls and nothing is boxed.
+          FetchHeaders: "gea::host::FetchHeaders",
           // Device-hosted HTTP server handle (Node-style `http.createServer`). Keeps
           // `const server = http.createServer(...)` a concrete `gea::host::HttpServer`
           // (a thin handle) so `server.listen(...)` / `server.close()` lower to direct
@@ -447,8 +482,14 @@ export function createGeaHostShims(): HostShimDefinitions {
           // `ctx.createImageData565(w, h)` yields this record (width, height, the
           // `data16` Uint16Array, and the image-store slot it is drawn through);
           // see `imageData565InteropSource` in cpp-ir.ts.
+          Path2D: "gea::embedded::ui::Path2D",
+          CanvasPattern: "gea::embedded::ui::CanvasPattern",
+          CanvasAttributes: "gea::embedded::ui::CanvasAttributes",
+          CanvasMatrix: "gea::embedded::ui::CanvasMatrix",
+          CanvasGradient: "gea::embedded::ui::CanvasGradient",
           ImageData: "gea_ir::CanvasImageData",
           ImageData565: "gea_ir::ImageData565",
+          TextMetrics: "gea::embedded::ui::CanvasTextMetrics",
           // `touch.read()` yields this concrete {touching,x,y} struct. Without the
           // native mapping the binding boxes it to a gea_cpp_value whose fields the
           // host struct can't expose, so `sample.touching` reads nullish — the device
@@ -543,7 +584,11 @@ export function createGeaHostShims(): HostShimDefinitions {
         // Keyed by the CONSTRUCTOR interface's own declared name (see
         // `nativeConstructors`'s own field comment, types.ts, for why).
         nativeConstructors: {
+          Path2D: "gea::embedded::ui::Path2D::create({args})",
           DOMRect: "gea::host::DOMRect::create({args})",
+          // `new Option(text, value)`: an <option> with that text and value attribute.
+          OptionConstructor:
+            "([&](const std::string& gea_text, const std::string& gea_value) { auto gea_option = gea::embedded::ui::Document::instance().createElement(\"option\"); gea_option.setDomTextContent(gea_text.c_str()); gea_option.setAttribute(std::string(\"value\"), gea_value); return gea_option; }({args}))",
           // Creation allocates shared element state; the default native handle
           // remains null for nullable audio-element fields.
           AudioConstructor: "gea::host::HTMLAudioElement::create({args})",
@@ -578,9 +623,15 @@ export function createGeaHostShims(): HostShimDefinitions {
           // NVS-backed facade rather than the standalone in-memory runtime store. This
           // also makes the `localStorage.length` property read lower to the facade.
           localStorage: "gea::host::Storage",
+          HTMLInputElement: "gea::host::htmlInputElementInterface",
+          HTMLTextAreaElement: "gea::host::htmlTextAreaElementInterface",
+          HTMLCanvasElement: "gea::host::htmlCanvasElementInterface",
         },
         hostInstanceTests: {
           "gea::host::HTMLIFrameElementInterface": "gea::host::isHtmlIFrame",
+          "gea::host::HTMLInputElementInterface": "gea::host::isHtmlInput",
+          "gea::host::HTMLTextAreaElementInterface": "gea::host::isHtmlTextArea",
+          "gea::host::HTMLCanvasElementInterface": "gea::host::isHtmlCanvas",
         },
         // The C++ type of each object named above, read off the host's own headers
         // (`packages/host/include/host/{navigator,window,storage}.h`). See
@@ -598,6 +649,9 @@ export function createGeaHostShims(): HostShimDefinitions {
           // two names differ here where they coincide for the other two rows,
           // which is precisely why this table cannot be derived from its sibling.
           localStorage: "gea::host::StorageFacade",
+          HTMLInputElement: "gea::host::HTMLInputElementInterface",
+          HTMLTextAreaElement: "gea::host::HTMLTextAreaElementInterface",
+          HTMLCanvasElement: "gea::host::HTMLCanvasElementInterface",
         },
         hostNamespaces: {
           CSS: "gea::host::css",
@@ -662,6 +716,9 @@ export function createGeaHostShims(): HostShimDefinitions {
           __gea_LoRaWAN: "gea::host::LoRaWAN",
           __gea_LoRa: "gea::host::LoRa",
           __gea_EspNow: "gea::host::EspNow",
+          __gea_Ieee802154: "gea::host::Ieee802154",
+          __gea_UsbDrive: "gea::host::UsbDrive",
+          __gea_BluetoothSpeaker: "gea::host::BluetoothSpeaker",
           __gea_Magnetometer: "gea::host::Magnetometer",
           __gea_I2C: "gea::host::I2C",
           __gea_DevicePower: "gea::host::DevicePower",
@@ -708,15 +765,21 @@ export function createGeaHostShims(): HostShimDefinitions {
             addEventListener: "gea::host::window.addEventListener",
             getSelection: "gea::host::window.getSelection",
             removeEventListener: "gea::host::window.removeEventListener",
+            setTimeout: "gea::host::setTimeout",
+            clearTimeout: "gea::host::clearTimeout",
+            setInterval: "gea::host::setInterval",
+            clearInterval: "gea::host::clearInterval",
+            requestAnimationFrame: "gea::host::requestAnimationFrame",
           },
           // Free functions in `gea::host::console` (geatsc's `gea_runtime.h`
           // declares them unconditionally, outside any `GEA_HOST_DECLARED` guard,
-          // so they are reachable from a gea build too). `warn`/`info`/`debug` are
-          // deliberately absent: no runtime function backs them, and a member no
+          // so they are reachable from a gea build too). `warn` writes to stderr, as
+          // Node does. `info`/`debug` are deliberately absent: no runtime function backs them, and a member no
           // row claims is refused by name rather than silently accepted.
           console: {
             log: "gea::host::console::log",
             error: "gea::host::console::error",
+            warn: "gea::host::console::warn",
           },
           "navigator.mediaDevices": {
             getUserMedia: "gea::host::media::get_user_media_audio",
@@ -1403,6 +1466,7 @@ export function createGeaHostShims(): HostShimDefinitions {
               "gea::host::Display.getSupportedPixelFormats",
             setAA: "gea::host::Display.setAA",
             setFlushConfig: "gea::host::Display.setFlushConfig",
+            invalidate: "gea::host::Display.invalidate",
             setMemoryConfig: "gea::host::Display.setMemoryConfig",
             setEpaperRefreshConfig: "gea::host::Display.setEpaperRefreshConfig",
             epaperFullRefresh: "gea::host::Display.epaperFullRefresh",
@@ -1437,6 +1501,7 @@ export function createGeaHostShims(): HostShimDefinitions {
               "gea::host::Display.getSupportedPixelFormats",
             setAA: "gea::host::Display.setAA",
             setFlushConfig: "gea::host::Display.setFlushConfig",
+            invalidate: "gea::host::Display.invalidate",
             setMemoryConfig: "gea::host::Display.setMemoryConfig",
             setEpaperRefreshConfig: "gea::host::Display.setEpaperRefreshConfig",
             epaperFullRefresh: "gea::host::Display.epaperFullRefresh",
@@ -1471,6 +1536,7 @@ export function createGeaHostShims(): HostShimDefinitions {
               "gea::host::Display.getSupportedPixelFormats",
             setAA: "gea::host::Display.setAA",
             setFlushConfig: "gea::host::Display.setFlushConfig",
+            invalidate: "gea::host::Display.invalidate",
             setMemoryConfig: "gea::host::Display.setMemoryConfig",
             setEpaperRefreshConfig: "gea::host::Display.setEpaperRefreshConfig",
             epaperFullRefresh: "gea::host::Display.epaperFullRefresh",
@@ -1666,6 +1732,48 @@ export function createGeaHostShims(): HostShimDefinitions {
             send: "gea::host::EspNow.send",
             receive: "gea::host::EspNow.receive",
           },
+          __gea_Ieee802154: {
+            available: "gea::host::Ieee802154.available",
+            open: "gea::host::Ieee802154.open",
+            isOpen: "gea::host::Ieee802154.isOpen",
+            close: "gea::host::Ieee802154.close",
+            setChannel: "gea::host::Ieee802154.setChannel",
+            extendedAddress: "gea::host::Ieee802154.extendedAddress",
+            send: "gea::host::Ieee802154.send",
+            sent: "gea::host::Ieee802154.sent",
+            receive: "gea::host::Ieee802154.receive",
+            rssi: "gea::host::Ieee802154.rssi",
+            lqi: "gea::host::Ieee802154.lqi",
+            dropped: "gea::host::Ieee802154.dropped",
+            measure: "gea::host::Ieee802154.measure",
+            energy: "gea::host::Ieee802154.energy",
+          },
+          __gea_UsbDrive: {
+            available: "gea::host::UsbDrive.available",
+            start: "gea::host::UsbDrive.start",
+            stop: "gea::host::UsbDrive.stop",
+            isRunning: "gea::host::UsbDrive.isRunning",
+            connected: "gea::host::UsbDrive.connected",
+          },
+          __gea_BluetoothSpeaker: {
+            available: "gea::host::BluetoothSpeaker.available",
+            start: "gea::host::BluetoothSpeaker.start",
+            stop: "gea::host::BluetoothSpeaker.stop",
+            isRunning: "gea::host::BluetoothSpeaker.isRunning",
+            connected: "gea::host::BluetoothSpeaker.connected",
+            playing: "gea::host::BluetoothSpeaker.playing",
+            device: "gea::host::BluetoothSpeaker.device",
+            title: "gea::host::BluetoothSpeaker.title",
+            artist: "gea::host::BluetoothSpeaker.artist",
+            album: "gea::host::BluetoothSpeaker.album",
+            play: "gea::host::BluetoothSpeaker.play",
+            pause: "gea::host::BluetoothSpeaker.pause",
+            next: "gea::host::BluetoothSpeaker.next",
+            previous: "gea::host::BluetoothSpeaker.previous",
+            volume: "gea::host::BluetoothSpeaker.volume",
+            setVolume: "gea::host::BluetoothSpeaker.setVolume",
+            seq: "gea::host::BluetoothSpeaker.seq",
+          },
           __gea_I2C: {
             open: "gea::host::I2C.open",
             close: "gea::host::I2C.close",
@@ -1791,6 +1899,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             hide: "gea::host::MenuBar.hide",
             setMenu: "gea::host::MenuBar.setMenu",
             setAppMenu: "gea::host::MenuBar.setAppMenu",
+            showHelp: "gea::host::MenuBar.showHelp",
           },
           __gea_MenuBar: {
             supported: "gea::host::MenuBar.supported",
@@ -1801,6 +1910,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             hide: "gea::host::MenuBar.hide",
             setMenu: "gea::host::MenuBar.setMenu",
             setAppMenu: "gea::host::MenuBar.setAppMenu",
+            showHelp: "gea::host::MenuBar.showHelp",
           },
           Haptics: {
             vibrate: "gea::host::Haptics.vibrate",
@@ -1940,9 +2050,19 @@ export function createGeaHostShims(): HostShimDefinitions {
           },
           Simd: {
             sumWindowsU8: "gea::host::Simd.sumWindowsU8",
+            interleave: "gea::host::Simd.interleave",
+            enlarge565: "gea::host::Simd.enlarge565",
+            enlarge: "gea::host::Simd.enlarge",
+            blend565: "gea::host::Simd.blend565",
+            lanes: "gea::host::Simd.lanes",
           },
           __gea_Simd: {
             sumWindowsU8: "gea::host::Simd.sumWindowsU8",
+            interleave: "gea::host::Simd.interleave",
+            enlarge565: "gea::host::Simd.enlarge565",
+            enlarge: "gea::host::Simd.enlarge",
+            blend565: "gea::host::Simd.blend565",
+            lanes: "gea::host::Simd.lanes",
           },
           DeviceControl: {
             exec: "gea::host::DeviceControl.exec",
@@ -1970,6 +2090,9 @@ export function createGeaHostShims(): HostShimDefinitions {
           __gea_LoRaWAN: ["joined", "downlinkPort", "close", "unsubscribe"],
           __gea_LoRa: ["sender", "available", "open", "rssi", "snr", "close", "unsubscribe"],
           __gea_EspNow: ["open", "isOpen", "canSend", "setMaxTxPower", "getMaxTxPower", "close"],
+          __gea_Ieee802154: ["available", "open", "isOpen", "close", "setChannel", "sent", "rssi", "lqi", "dropped", "measure", "energy"],
+          __gea_UsbDrive: ["available", "start", "stop", "isRunning", "connected"],
+          __gea_BluetoothSpeaker: ["available", "start", "stop", "isRunning", "connected", "playing", "device", "title", "artist", "album", "play", "pause", "next", "previous", "volume", "setVolume", "seq"],
           __gea_Magnetometer: ["open", "close", "count"],
           __gea_I2C: ["open", "close"],
           __gea_DevicePower: ["sleep", "reason", "external", "radioSleep"],
@@ -1990,8 +2113,8 @@ export function createGeaHostShims(): HostShimDefinitions {
           __gea_LocalNotifications: ["permission", "post"],
           NotificationRelay: ["supported", "listenerEnabled", "paired", "deviceName", "link", "enabled", "mutedApps", "forwardedCount", "lastForwarded", "appCount", "appIdAt", "appNameAt"],
           __gea_NotificationRelay: ["supported", "listenerEnabled", "paired", "deviceName", "link", "enabled", "mutedApps", "forwardedCount", "lastForwarded", "appCount", "appIdAt", "appNameAt"],
-          Simd: ["sumWindowsU8"],
-          __gea_Simd: ["sumWindowsU8"],
+          Simd: ["sumWindowsU8", "interleave", "enlarge565", "enlarge", "blend565", "lanes"],
+          __gea_Simd: ["sumWindowsU8", "interleave", "enlarge565", "enlarge", "blend565", "lanes"],
         },
         hostNamespaceProperties: {
           Node: {
@@ -2005,6 +2128,9 @@ export function createGeaHostShims(): HostShimDefinitions {
           window: {
             document: "gea::host::documentValue",
             HTMLIFrameElement: "gea::host::htmlIFrameElementInterface",
+            HTMLInputElement: "gea::host::htmlInputElementInterface",
+            HTMLTextAreaElement: "gea::host::htmlTextAreaElementInterface",
+            HTMLCanvasElement: "gea::host::htmlCanvasElementInterface",
             ErrorEvent: "gea::Undefined{}",
             attachEvent: "gea::Undefined{}",
             detachEvent: "gea::Undefined{}",
@@ -2014,6 +2140,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             innerHeight: "gea::host::window.innerHeight",
             scrollX: "gea::host::window.scrollX",
             scrollY: "gea::host::window.scrollY",
+            devicePixelRatio: "gea::host::window.devicePixelRatio",
           },
           navigator: {
             // The C++ fields are `const char *`; JS strings compare by value,
@@ -2116,7 +2243,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           },
         },
         hostNamespacePropertyAccessors: {
-          window: ["innerWidth", "innerHeight", "scrollX", "scrollY"],
+          window: ["innerWidth", "innerHeight", "scrollX", "scrollY", "devicePixelRatio"],
           Display: [
             "ctx",
             "width",
@@ -2282,12 +2409,82 @@ export function createGeaHostShims(): HostShimDefinitions {
         // resolve against the retained tree — matching the gea_cpp_value record
         // protocol (nodeValue) used when a node is value-bridged instead of typed.
         nativeMemberPropertyGetters: {
+          font: [{ emit: "({receiver}).font()", returnType: "std::string", receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"] }],
+          fillStyle: [{ emit: "({receiver}).fillStyle()", returnType: "std::string", receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"] }],
+          strokeStyle: [{ emit: "({receiver}).strokeStyle()", returnType: "std::string", receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"] }],
+
+          actualBoundingBoxAscent: [{ emit: "({receiver}).actualBoundingBoxAscent", returnType: "double", receiverTypes: ["gea::embedded::ui::CanvasTextMetrics", "TextMetrics"] }],
+          actualBoundingBoxDescent: [{ emit: "({receiver}).actualBoundingBoxDescent", returnType: "double", receiverTypes: ["gea::embedded::ui::CanvasTextMetrics", "TextMetrics"] }],
+          actualBoundingBoxLeft: [{ emit: "({receiver}).actualBoundingBoxLeft", returnType: "double", receiverTypes: ["gea::embedded::ui::CanvasTextMetrics", "TextMetrics"] }],
+          actualBoundingBoxRight: [{ emit: "({receiver}).actualBoundingBoxRight", returnType: "double", receiverTypes: ["gea::embedded::ui::CanvasTextMetrics", "TextMetrics"] }],
+          alphabeticBaseline: [{ emit: "({receiver}).alphabeticBaseline", returnType: "double", receiverTypes: ["gea::embedded::ui::CanvasTextMetrics", "TextMetrics"] }],
+          fontBoundingBoxAscent: [{ emit: "({receiver}).fontBoundingBoxAscent", returnType: "double", receiverTypes: ["gea::embedded::ui::CanvasTextMetrics", "TextMetrics"] }],
+          fontBoundingBoxDescent: [{ emit: "({receiver}).fontBoundingBoxDescent", returnType: "double", receiverTypes: ["gea::embedded::ui::CanvasTextMetrics", "TextMetrics"] }],
+          hangingBaseline: [{ emit: "({receiver}).hangingBaseline", returnType: "double", receiverTypes: ["gea::embedded::ui::CanvasTextMetrics", "TextMetrics"] }],
+          ideographicBaseline: [{ emit: "({receiver}).ideographicBaseline", returnType: "double", receiverTypes: ["gea::embedded::ui::CanvasTextMetrics", "TextMetrics"] }],
+
+          canvas: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).canvasElement()", returnType: "gea::embedded::ui::NodeHandle" }],
+          direction: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).direction()", returnType: "std::string" }],
+          lang: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).lang()", returnType: "std::string" }],
+          fontStretch: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).fontStretch()", returnType: "std::string" }],
+          fontKerning: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).fontKerning()", returnType: "std::string" }],
+          fontVariantCaps: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).fontVariantCaps()", returnType: "std::string" }],
+          textRendering: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).textRendering()", returnType: "std::string" }],
+          letterSpacing: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).letterSpacing()", returnType: "std::string" }],
+          wordSpacing: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).wordSpacing()", returnType: "std::string" }],
+          imageSmoothingEnabled: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).imageSmoothingEnabled()", returnType: "bool" }],
+          imageSmoothingQuality: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).imageSmoothingQuality()", returnType: "std::string" }],
+          a: [{ receiverTypes: ["gea::embedded::ui::CanvasMatrix", "CanvasMatrix"], emit: "({receiver}).a", returnType: "double" }],
+          b: [{ receiverTypes: ["gea::embedded::ui::CanvasMatrix", "CanvasMatrix"], emit: "({receiver}).b", returnType: "double" }],
+          c: [{ receiverTypes: ["gea::embedded::ui::CanvasMatrix", "CanvasMatrix"], emit: "({receiver}).c", returnType: "double" }],
+          d: [{ receiverTypes: ["gea::embedded::ui::CanvasMatrix", "CanvasMatrix"], emit: "({receiver}).d", returnType: "double" }],
+          e: [{ receiverTypes: ["gea::embedded::ui::CanvasMatrix", "CanvasMatrix"], emit: "({receiver}).e", returnType: "double" }],
+          f: [{ receiverTypes: ["gea::embedded::ui::CanvasMatrix", "CanvasMatrix"], emit: "({receiver}).f", returnType: "double" }],
+          m11: [{ receiverTypes: ["gea::embedded::ui::CanvasMatrix", "CanvasMatrix"], emit: "({receiver}).m11", returnType: "double" }],
+          m12: [{ receiverTypes: ["gea::embedded::ui::CanvasMatrix", "CanvasMatrix"], emit: "({receiver}).m12", returnType: "double" }],
+          m21: [{ receiverTypes: ["gea::embedded::ui::CanvasMatrix", "CanvasMatrix"], emit: "({receiver}).m21", returnType: "double" }],
+          m22: [{ receiverTypes: ["gea::embedded::ui::CanvasMatrix", "CanvasMatrix"], emit: "({receiver}).m22", returnType: "double" }],
+          m41: [{ receiverTypes: ["gea::embedded::ui::CanvasMatrix", "CanvasMatrix"], emit: "({receiver}).m41", returnType: "double" }],
+          m42: [{ receiverTypes: ["gea::embedded::ui::CanvasMatrix", "CanvasMatrix"], emit: "({receiver}).m42", returnType: "double" }],
+          isIdentity: [{ receiverTypes: ["gea::embedded::ui::CanvasMatrix", "CanvasMatrix"], emit: "({receiver}).isIdentity", returnType: "bool" }],
+          is2D: [{ receiverTypes: ["gea::embedded::ui::CanvasMatrix", "CanvasMatrix"], emit: "({receiver}).is2D", returnType: "bool" }],
+          alpha: [{ receiverTypes: ["gea::embedded::ui::CanvasAttributes", "CanvasAttributes"], emit: "({receiver}).alpha", returnType: "bool" }],
+          willReadFrequently: [{ receiverTypes: ["gea::embedded::ui::CanvasAttributes", "CanvasAttributes"], emit: "({receiver}).willReadFrequently", returnType: "bool" }],
+          desynchronized: [{ receiverTypes: ["gea::embedded::ui::CanvasAttributes", "CanvasAttributes"], emit: "({receiver}).desynchronized", returnType: "bool" }],
+          colorSpace: [{ receiverTypes: ["gea::embedded::ui::CanvasAttributes", "CanvasAttributes", "gea_ir::CanvasImageData", "ImageData"], emit: "({receiver}).colorSpace", returnType: "std::string" }],
+          colorType: [{ receiverTypes: ["gea::embedded::ui::CanvasAttributes", "CanvasAttributes"], emit: "({receiver}).colorType", returnType: "std::string" }],
+          pixelFormat: [{ receiverTypes: ["gea_ir::CanvasImageData", "ImageData"], emit: "({receiver}).pixelFormat", returnType: "std::string" }],
+          textAlign: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).textAlign()", returnType: "std::string" }],
+          textBaseline: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).textBaseline()", returnType: "std::string" }],
+          shadowColor: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).shadowColor()", returnType: "std::string" }],
+          globalCompositeOperation: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).globalCompositeOperation()", returnType: "std::string" }],
+          lineCap: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).lineCap()", returnType: "std::string" }],
+          lineJoin: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).lineJoin()", returnType: "std::string" }],
+          shadowOffsetX: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).shadowOffsetX()", returnType: "double" }],
+          shadowOffsetY: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).shadowOffsetY()", returnType: "double" }],
+          shadowBlur: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).shadowBlur()", returnType: "double" }],
+          lineWidth: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).lineWidth()", returnType: "double" }],
+          lineDashOffset: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).lineDashOffset()", returnType: "double" }],
+          miterLimit: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).miterLimit()", returnType: "double" }],
+          globalAlpha: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).globalAlpha()", returnType: "double" }],
+
+          title: [{ emit: 'std::string(({receiver}).getAttribute("title"))', returnType: "std::string", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          name: [{ emit: 'std::string(({receiver}).getAttribute("name"))', returnType: "std::string", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          min: [{ emit: 'std::string(({receiver}).getAttribute("min"))', returnType: "std::string", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          max: [{ emit: 'std::string(({receiver}).getAttribute("max"))', returnType: "std::string", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          step: [{ emit: 'std::string(({receiver}).getAttribute("step"))', returnType: "std::string", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          label: [{ emit: 'std::string(({receiver}).getAttribute("label"))', returnType: "std::string", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          hidden: [{ emit: '({receiver}).hasAttribute(std::string("hidden"))', returnType: "bool", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          checked: [{ emit: '({receiver}).hasAttribute(std::string("checked"))', returnType: "bool", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          open: [{ emit: '({receiver}).hasAttribute(std::string("open"))', returnType: "bool", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          valueAsNumber: [{ emit: 'gea::host::formNumber(std::string(({receiver}).getAttribute("value")))', returnType: "double", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          options: [{ emit: 'gea::embedded::ui::NodeHandle({receiver}).querySelectorAll("option")', returnType: "std::vector<gea::embedded::ui::NodeHandle>", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
           className: [{
             emit: "({receiver}).classList().value()",
             returnType: "std::string",
             receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
           }],
-          filter: [{ emit: "({receiver}).filter()", returnType: "std::string", receiverTypes: ["gea::embedded::ui::NativeComputedStyle"] }],
+          filter: [{ emit: "({receiver}).filter()", returnType: "std::string", receiverTypes: ["gea::embedded::ui::NativeComputedStyle", "gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"] }],
           display: [{ emit: "({receiver}).display()", returnType: "std::string", receiverTypes: ["gea::embedded::ui::NativeComputedStyle"] }],
           position: [{ emit: "({receiver}).position()", returnType: "std::string", receiverTypes: ["gea::embedded::ui::NativeComputedStyle"] }],
           overflow: [{ emit: "({receiver}).overflow()", returnType: "std::string", receiverTypes: ["gea::embedded::ui::NativeComputedStyle"] }],
@@ -2355,10 +2552,12 @@ export function createGeaHostShims(): HostShimDefinitions {
             optionalResultAbsence: "null",
             receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
           }],
+          // The document's handler property stays null. An element's is settable
+          // (a setter row below) and has no getter row: a read is a build error.
           oninput: [{
             emit: "((void)({receiver}), nullptr)",
             returnType: "std::nullptr_t",
-            receiverTypes: ["gea::host::DocumentFacade", ...NODE_HANDLE_RECEIVER_TYPES],
+            receiverTypes: ["gea::host::DocumentFacade"],
           }],
           clipboardData: [{
             emit: "((void)({receiver}), gea::Undefined{})",
@@ -2405,6 +2604,21 @@ export function createGeaHostShims(): HostShimDefinitions {
           HTMLIFrameElement: [{
             emit: "gea::host::htmlIFrameElementInterface",
             returnType: "gea::host::HTMLIFrameElementInterface",
+            receiverTypes: ["gea::host::WindowFacade", "GeaWindow"],
+          }],
+          HTMLInputElement: [{
+            emit: "gea::host::htmlInputElementInterface",
+            returnType: "gea::host::HTMLInputElementInterface",
+            receiverTypes: ["gea::host::WindowFacade", "GeaWindow"],
+          }],
+          HTMLTextAreaElement: [{
+            emit: "gea::host::htmlTextAreaElementInterface",
+            returnType: "gea::host::HTMLTextAreaElementInterface",
+            receiverTypes: ["gea::host::WindowFacade", "GeaWindow"],
+          }],
+          HTMLCanvasElement: [{
+            emit: "gea::host::htmlCanvasElementInterface",
+            returnType: "gea::host::HTMLCanvasElementInterface",
             receiverTypes: ["gea::host::WindowFacade", "GeaWindow"],
           }],
           defaultView: [{
@@ -2459,6 +2673,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           }],
           scrollX: [{ emit: "({receiver}).scrollX()", returnType: "double", receiverTypes: ["gea::host::WindowFacade", "GeaWindow"] }],
           scrollY: [{ emit: "({receiver}).scrollY()", returnType: "double", receiverTypes: ["gea::host::WindowFacade", "GeaWindow"] }],
+          devicePixelRatio: [{ emit: "({receiver}).devicePixelRatio()", returnType: "double", receiverTypes: ["gea::host::WindowFacade", "GeaWindow"] }],
           documentElement: [{
             emit: "gea::embedded::ui::Document::instance().documentElement()",
             returnType: "gea::embedded::ui::NodeHandle",
@@ -2837,7 +3052,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           ],
           classList: [
             {
-              emit: "gea::runtime::host::domClassList({receiver})",
+              emit: "({receiver}).classList()",
               returnType: "gea::embedded::ui::ClassList",
               receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
             },
@@ -2871,6 +3086,13 @@ export function createGeaHostShims(): HostShimDefinitions {
               receiverTypes: ["gea::host::FetchResponse"],
             },
           ],
+          headers: [
+            {
+              emit: "gea::host::FetchHeaders(({receiver}).headers)",
+              returnType: "gea::host::FetchHeaders",
+              receiverTypes: ["gea::host::FetchResponse"],
+            },
+          ],
           // `loadImage(...)` / cached tiles flow as a concrete `gea::host::GeaEmbeddedImage`
           // (see packages/host/include/host/image.h): `width`/`height`/`frameCount` are
           // plain C++ `int` DATA MEMBERS and `isAnimated` a `bool` member, while
@@ -2884,6 +3106,12 @@ export function createGeaHostShims(): HostShimDefinitions {
           width: [
             { emit: "({receiver}).width()", returnType: "std::string", receiverTypes: ["gea::embedded::ui::NativeComputedStyle"] },
             { emit: "({receiver}).width()", returnType: "double", receiverTypes: DOM_RECT_RECEIVER_TYPES },
+            { emit: "({receiver}).canvasWidth()", returnType: "double", receiverTypes: ["gea::embedded::ui::NodeHandle", "GeaCanvasElement", "HTMLCanvasElement"] },
+            {
+              emit: "({receiver}).width",
+              returnType: "double",
+              receiverTypes: ["gea::embedded::ui::CanvasTextMetrics", "TextMetrics"],
+            },
             {
               emit: "({receiver}).width",
               returnType: "double",
@@ -2898,6 +3126,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           height: [
             { emit: "({receiver}).height()", returnType: "std::string", receiverTypes: ["gea::embedded::ui::NativeComputedStyle"] },
             { emit: "({receiver}).height()", returnType: "double", receiverTypes: DOM_RECT_RECEIVER_TYPES },
+            { emit: "({receiver}).canvasHeight()", returnType: "double", receiverTypes: ["gea::embedded::ui::NodeHandle", "GeaCanvasElement", "HTMLCanvasElement"] },
             {
               emit: "({receiver}).height",
               returnType: "double",
@@ -3069,6 +3298,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             },
           ],
           id: [
+            { emit: 'std::string(({receiver}).getAttribute("id"))', returnType: "std::string", receiverTypes: NODE_HANDLE_RECEIVER_TYPES },
             {
               emit: "({receiver}).id()",
               returnType: "std::string",
@@ -3227,6 +3457,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             },
           ],
           value: [
+            { emit: "gea::host::formValue(gea::embedded::ui::NodeHandle({receiver}))", returnType: "std::string", receiverTypes: ["HTMLOutputElement", "HTMLSelectElement"] },
             {
               emit: "static_cast<double>(({receiver}).value)",
               returnType: "double",
@@ -3291,6 +3522,44 @@ export function createGeaHostShims(): HostShimDefinitions {
           ],
         },
         nativeMemberPropertySetters: {
+          direction: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setDirection(gea_ir::canvasString({value}))", returnType: "void" }],
+          lang: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setLang(gea_ir::canvasString({value}))", returnType: "void" }],
+          fontStretch: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setFontStretch(gea_ir::canvasString({value}))", returnType: "void" }],
+          fontKerning: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setFontKerning(gea_ir::canvasString({value}))", returnType: "void" }],
+          fontVariantCaps: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setFontVariantCaps(gea_ir::canvasString({value}))", returnType: "void" }],
+          textRendering: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setTextRendering(gea_ir::canvasString({value}))", returnType: "void" }],
+          letterSpacing: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setLetterSpacing(gea_ir::canvasString({value}))", returnType: "void" }],
+          wordSpacing: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setWordSpacing(gea_ir::canvasString({value}))", returnType: "void" }],
+          imageSmoothingEnabled: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setImageSmoothingEnabled({value})", returnType: "void" }],
+          imageSmoothingQuality: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setImageSmoothingQuality(gea_ir::canvasString({value}))", returnType: "void" }],
+          filter: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setFilter(gea_ir::canvasString({value}))", returnType: "void" }],
+          textAlign: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "gea_ir::canvasSetTextAlign({receiver}, {value})", returnType: "void" }],
+          textBaseline: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "gea_ir::canvasSetTextBaseline({receiver}, {value})", returnType: "void" }],
+          lineWidth: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "gea_ir::canvasSetLineWidth({receiver}, {value})", returnType: "void" }],
+          globalAlpha: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "gea_ir::canvasSetGlobalAlpha({receiver}, {value})", returnType: "void" }],
+          lineDashOffset: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setLineDashOffset({value})", returnType: "void" }],
+          miterLimit: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setMiterLimit({value})", returnType: "void" }],
+          lineJoin: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setLineJoin({value})", returnType: "void" }],
+          lineCap: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setLineCap({value})", returnType: "void" }],
+          shadowOffsetY: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setShadowOffsetY({value})", returnType: "void" }],
+          shadowOffsetX: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setShadowOffsetX({value})", returnType: "void" }],
+          shadowBlur: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setShadowBlur({value})", returnType: "void" }],
+          shadowColor: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setShadowColor({value})", returnType: "void" }],
+          globalCompositeOperation: [{ receiverTypes: ["gea::embedded::ui::CanvasRenderingContext2D", "CanvasRenderingContext2D"], emit: "({receiver}).setGlobalCompositeOperation({value})", returnType: "void" }],
+          title: [{ emit: '({receiver}).setAttribute(std::string("title"), std::string({value}))', returnType: "void", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          name: [{ emit: '({receiver}).setAttribute(std::string("name"), std::string({value}))', returnType: "void", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          min: [{ emit: '({receiver}).setAttribute(std::string("min"), std::string({value}))', returnType: "void", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          max: [{ emit: '({receiver}).setAttribute(std::string("max"), std::string({value}))', returnType: "void", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          step: [{ emit: '({receiver}).setAttribute(std::string("step"), std::string({value}))', returnType: "void", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          label: [{ emit: '({receiver}).setAttribute(std::string("label"), std::string({value}))', returnType: "void", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          id: [{ emit: '({receiver}).setAttribute(std::string("id"), std::string({value}))', returnType: "void", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          hidden: [{ emit: 'gea::runtime::host::domToggleAttribute({receiver}, std::string("hidden"), {value})', returnType: "void", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          checked: [{ emit: 'gea::runtime::host::domToggleAttribute({receiver}, std::string("checked"), {value})', returnType: "void", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          open: [{ emit: 'gea::runtime::host::domToggleAttribute({receiver}, std::string("open"), {value})', returnType: "void", receiverTypes: NODE_HANDLE_RECEIVER_TYPES }],
+          onclick: [eventPropertySetter("click")],
+          onchange: [eventPropertySetter("change")],
+          ontoggle: [eventPropertySetter("toggle")],
+          oninput: [eventPropertySetter("input")],
           className: [{
             emit: "({receiver}).classList().set({value})",
             receiverTypes: NODE_HANDLE_RECEIVER_TYPES,
@@ -3298,8 +3567,14 @@ export function createGeaHostShims(): HostShimDefinitions {
           }],
           x: [{ emit: "(({receiver}).x() = ({value}))", returnType: "double", receiverTypes: DOM_RECT_RECEIVER_TYPES }],
           y: [{ emit: "(({receiver}).y() = ({value}))", returnType: "double", receiverTypes: DOM_RECT_RECEIVER_TYPES }],
-          width: [{ emit: "(({receiver}).width() = ({value}))", returnType: "double", receiverTypes: DOM_RECT_RECEIVER_TYPES }],
-          height: [{ emit: "(({receiver}).height() = ({value}))", returnType: "double", receiverTypes: DOM_RECT_RECEIVER_TYPES }],
+          width: [
+            { emit: "(({receiver}).width() = ({value}))", returnType: "double", receiverTypes: DOM_RECT_RECEIVER_TYPES },
+            { emit: "(({receiver}).setCanvasWidth({value}), static_cast<double>({value}))", returnType: "double", receiverTypes: ["gea::embedded::ui::NodeHandle", "GeaCanvasElement", "HTMLCanvasElement"] },
+          ],
+          height: [
+            { emit: "(({receiver}).height() = ({value}))", returnType: "double", receiverTypes: DOM_RECT_RECEIVER_TYPES },
+            { emit: "(({receiver}).setCanvasHeight({value}), static_cast<double>({value}))", returnType: "double", receiverTypes: ["gea::embedded::ui::NodeHandle", "GeaCanvasElement", "HTMLCanvasElement"] },
+          ],
           // Installing an event handler on a WebSocket / RTCPeerConnection.
           //
           // `packages/host/include/host/websocket.h` and `.../rtc.h` already ship
@@ -3444,6 +3719,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             },
           ],
           value: [
+            { emit: "gea::host::setFormValue(gea::embedded::ui::NodeHandle({receiver}), std::string({value}))", returnType: "void", receiverTypes: ["HTMLOutputElement", "HTMLSelectElement"] },
             {
               emit: "({receiver}).value = {value}",
               receiverTypes: ["gea::host::AudioParam", "AudioParam"],
@@ -3481,6 +3757,16 @@ export function createGeaHostShims(): HostShimDefinitions {
           ],
         },
         canvasContextMethods: {
+          drawElementImage: "($receiver).drawElementImage($args)",
+          drawFocusIfNeeded: "($receiver).drawFocusIfNeeded($args)",
+          getContextAttributes: "($receiver).getContextAttributes()",
+          isContextLost: "($receiver).isContextLost()",
+          reset: "($receiver).reset()",
+          getTransform: "($receiver).getTransform()",
+          isPointInPath: "($receiver).isPointInPath($args)",
+          isPointInStroke: "($receiver).isPointInStroke($args)",
+          strokeText: "gea_ir::canvasStrokeText($receiver, $args)",
+          createPattern: "gea_ir::canvasCreatePattern($receiver, $args)",
           clear: "gea_ir::canvasClear($receiver /*$args*/)",
           clearRect: "gea_ir::canvasClearRect($receiver, $args)",
           fillRect: "gea_ir::canvasFillRect($receiver, $args)",
@@ -3497,12 +3783,33 @@ export function createGeaHostShims(): HostShimDefinitions {
           fillTrianglesRgb565Sorted:
             "gea_ir::canvasFillTrianglesRgb565Sorted($receiver, $args)",
           beginPath: "gea_ir::canvasBeginPath($receiver /*$args*/)",
-          arc: "gea_ir::canvasArc($receiver, $args)",
-          moveTo: "gea_ir::canvasMoveTo($receiver, $args)",
-          lineTo: "gea_ir::canvasLineTo($receiver, $args)",
-          closePath: "gea_ir::canvasClosePath($receiver /*$args*/)",
-          fill: "gea_ir::canvasFill($receiver /*$args*/)",
-          stroke: "gea_ir::canvasStroke($receiver /*$args*/)",
+          moveTo: "($receiver).moveTo($args)",
+          lineTo: "($receiver).lineTo($args)",
+          closePath: "($receiver).closePath($args)",
+          rect: "($receiver).rect($args)",
+          arc: "($receiver).arc($args)",
+          arcTo: "($receiver).arcTo($args)",
+          ellipse: "($receiver).ellipse($args)",
+          roundRect: "($receiver).roundRect($args)",
+          quadraticCurveTo: "($receiver).quadraticCurveTo($args)",
+          bezierCurveTo: "($receiver).bezierCurveTo($args)",
+          fill: "($receiver).fill($args)",
+          stroke: "($receiver).stroke($args)",
+          clip: "($receiver).clip($args)",
+          createLinearGradient: "($receiver).createLinearGradient($args)",
+          createRadialGradient: "($receiver).createRadialGradient($args)",
+          createConicGradient: "($receiver).createConicGradient($args)",
+          getImageData: "gea_ir::canvasGetImageData($receiver, $args)",
+          save: "($receiver).save()",
+          restore: "($receiver).restore()",
+          setTransform: "($receiver).setTransform($args)",
+          resetTransform: "($receiver).resetTransform()",
+          transform: "($receiver).transform($args)",
+          scale: "($receiver).scale($args)",
+          translate: "($receiver).translate($args)",
+          rotate: "($receiver).rotate($args)",
+          setLineDash: "($receiver).setLineDash($args)",
+          getLineDash: "($receiver).getLineDash()",
           fillText: "gea_ir::canvasFillText($receiver, $args)",
           drawImage: "gea_ir::canvasDrawImage($receiver, $args)",
           measureText: "gea_ir::canvasMeasureText($receiver, $args)",
@@ -3524,6 +3831,7 @@ export function createGeaHostShims(): HostShimDefinitions {
           acquirePanelBuffer: "gea_ir::canvasAcquirePanelBuffer($receiver /*$args*/)",
           putImageData: "gea_ir::canvasPutImageData($receiver, $args)",
           drawImageData: "gea_ir::canvasDrawImageData($receiver, $args)",
+          drawRows: "gea_ir::canvasDrawRows($receiver, $args)",
           pushClip: "gea_ir::canvasPushClip($receiver, $args)",
           popClip: "gea_ir::canvasPopClip($receiver /*$args*/)",
           storeBackground: "gea_ir::canvasStoreBackground($receiver, $args)",
@@ -3549,7 +3857,18 @@ export function createGeaHostShims(): HostShimDefinitions {
           "arc",
           "moveTo",
           "lineTo",
+          "rect",
           "closePath",
+          "clip",
+          "save",
+          "restore",
+          "setTransform",
+          "resetTransform",
+          "transform",
+          "scale",
+          "translate",
+          "rotate",
+          "setLineDash",
           "fill",
           "stroke",
           "pushClip",
@@ -3561,13 +3880,10 @@ export function createGeaHostShims(): HostShimDefinitions {
           "endBatch",
         ],
         canvasContextPropertySetters: {
+
           fillStyle: "gea_ir::canvasSetFillStyle($receiver, $value)",
           strokeStyle: "gea_ir::canvasSetStrokeStyle($receiver, $value)",
-          globalAlpha: "gea_ir::canvasSetGlobalAlpha($receiver, $value)",
-          lineWidth: "gea_ir::canvasSetLineWidth($receiver, $value)",
           font: "gea_ir::canvasSetFont($receiver, $value)",
-          textBaseline: "gea_ir::canvasSetTextBaseline($receiver, $value)",
-          textAlign: "gea_ir::canvasSetTextAlign($receiver, $value)",
         },
         frameworkProtocols: [
           {
@@ -3643,7 +3959,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             defaultValueStatements: ["bleServers.push_back({out});"],
           },
         ],
-        hostExternDeclarations: geaHostExternDeclarations,
+        hostExternDeclarations: declarations,
         nativeFunctionSignatureSources: {
           requestAnimationFrame: { packageName: "@geastack/host", header: "include/host/timers.h" },
         },
@@ -4059,6 +4375,10 @@ export function createGeaHostShims(): HostShimDefinitions {
               emit: "gea::host::MenuBar.setAppMenu({args})",
               returnType: "void",
             },
+            showHelp: {
+              emit: "gea::host::MenuBar.showHelp({args})",
+              returnType: "void",
+            },
           },
           __gea_MenuBar: {
             supported: {
@@ -4091,6 +4411,10 @@ export function createGeaHostShims(): HostShimDefinitions {
             },
             setAppMenu: {
               emit: "gea::host::MenuBar.setAppMenu({args})",
+              returnType: "void",
+            },
+            showHelp: {
+              emit: "gea::host::MenuBar.showHelp({args})",
               returnType: "void",
             },
           },
@@ -4744,8 +5068,30 @@ export function createGeaHostShims(): HostShimDefinitions {
         // returnType-only bindings (no `emit`) keep the normal direct method-call
         // emit; receiverTypes bound the match to FetchResponse.
         nativeMemberMethods: {
+          setTransform: [{ receiverTypes: ["gea::embedded::ui::CanvasPattern", "CanvasPattern"], emit: "({receiver}).setTransform({arg0})", returnType: "void" }],
+          addColorStop: [{ receiverTypes: ["gea::embedded::ui::CanvasGradient", "CanvasGradient"], emit: "({receiver}).addColorStop({arg0}, {arg1})", returnType: "void" }],
+          moveTo: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).moveTo({args})", returnType: "void" }],
+          lineTo: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).lineTo({args})", returnType: "void" }],
+          closePath: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).closePath({args})", returnType: "void" }],
+          rect: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).rect({args})", returnType: "void" }],
+          arc: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).arc({args})", returnType: "void" }],
+          arcTo: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).arcTo({args})", returnType: "void" }],
+          ellipse: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).ellipse({args})", returnType: "void" }],
+          roundRect: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).roundRect({args})", returnType: "void" }],
+          quadraticCurveTo: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).quadraticCurveTo({args})", returnType: "void" }],
+          bezierCurveTo: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).bezierCurveTo({args})", returnType: "void" }],
+          addPath: [{ receiverTypes: ["gea::embedded::ui::Path2D", "Path2D"], emit: "({receiver}).addPath({args})", returnType: "void" }],
+
           scrollTo: [{ receiverTypes: ["gea::host::WindowFacade", "GeaWindow"], emit: "({receiver}).scrollTo({arg0}, {arg1})", returnType: "void" }],
+          setTimeout: [{ receiverTypes: ["gea::host::WindowFacade", "GeaWindow"], emit: "gea::host::setTimeout({args})", returnType: "double" }],
+          clearTimeout: [{ receiverTypes: ["gea::host::WindowFacade", "GeaWindow"], emit: "gea::host::clearTimeout({args})", returnType: "void" }],
+          setInterval: [{ receiverTypes: ["gea::host::WindowFacade", "GeaWindow"], emit: "gea::host::setInterval({args})", returnType: "double" }],
+          clearInterval: [{ receiverTypes: ["gea::host::WindowFacade", "GeaWindow"], emit: "gea::host::clearInterval({args})", returnType: "void" }],
+          requestAnimationFrame: [{ receiverTypes: ["gea::host::WindowFacade", "GeaWindow"], emit: "gea::host::requestAnimationFrame({args})", returnType: "double" }],
           getSelection: [{ receiverTypes: ["gea::host::WindowFacade", "GeaWindow"], emit: "gea::host::window.getSelection()", returnType: "gea::host::SelectionFacade" }],
+          setPointerCapture: [{ receiverTypes: NODE_HANDLE_RECEIVER_TYPES, emit: "({receiver}).setPointerCapture(static_cast<int>({arg0}))", returnType: "void" }],
+          releasePointerCapture: [{ receiverTypes: NODE_HANDLE_RECEIVER_TYPES, emit: "({receiver}).releasePointerCapture(static_cast<int>({arg0}))", returnType: "void" }],
+          select: [{ receiverTypes: NODE_HANDLE_RECEIVER_TYPES, emit: "({receiver}).select()", returnType: "void" }],
           selectAllChildren: [{ receiverTypes: ["gea::host::SelectionFacade"], emit: "({receiver}).selectAllChildren({arg0})", returnType: "void" }],
           removeAllRanges: [{ receiverTypes: ["gea::host::SelectionFacade"], emit: "({receiver}).removeAllRanges()", returnType: "void" }],
           now: [{
@@ -4807,28 +5153,20 @@ export function createGeaHostShims(): HostShimDefinitions {
             },
           ],
           add: [
-            {
-              receiverTypes: ["gea::embedded::ui::ClassList"],
-              emit: "gea::runtime::host::domClassListAdd({receiver}, {arg0})",
-              returnType: "void",
-            },
+            { receiverTypes: NODE_HANDLE_RECEIVER_TYPES, emit: "gea_ir::domAppendChild({receiver}, {arg0})", returnType: "void" },
+            classListMutation("add"),
           ],
           contains: [
             {
               receiverTypes: ["gea::embedded::ui::ClassList"],
-              emit: "gea::runtime::host::domClassListContains({receiver}, {arg0})",
+              emit: "({receiver}).contains({arg0})",
               returnType: "bool",
             },
           ],
           toggle: [
             {
               receiverTypes: ["gea::embedded::ui::ClassList"],
-              emit: "gea::runtime::host::domClassListToggle({receiver}, {arg0})",
-              returnType: "bool",
-            },
-            {
-              receiverTypes: ["gea::embedded::ui::ClassList"],
-              emit: "gea::runtime::host::domClassListToggleForce({receiver}, {arg0}, {arg1})",
+              emit: "({receiver}).toggle({args})",
               returnType: "bool",
             },
           ],
@@ -4918,11 +5256,7 @@ export function createGeaHostShims(): HostShimDefinitions {
             },
           ],
           remove: [
-            {
-              receiverTypes: ["gea::embedded::ui::ClassList"],
-              emit: "gea::runtime::host::domClassListRemove({receiver}, {arg0})",
-              returnType: "void",
-            },
+            classListMutation("remove"),
           ],
           setAttribute: [
             {
@@ -5376,6 +5710,24 @@ export function createGeaHostShims(): HostShimDefinitions {
               returnType: "std::string",
             },
           ],
+          get: [
+            {
+              receiverTypes: ["gea::host::FetchHeaders"],
+              // A header that was not sent is null, so the answer is the
+              // compiler's own optional string and never a boxed value.
+              emit: "([&]() { const std::string *found = ({receiver}).find({arg0}); return found ? gea::Optional<std::string>(*found) : gea::Optional<std::string>(); }())",
+              returnType: "gea::Optional<std::string>",
+              stringArguments: [0],
+            },
+          ],
+          has: [
+            {
+              receiverTypes: ["gea::host::FetchHeaders"],
+              emit: "({receiver}).has({arg0})",
+              returnType: "bool",
+              stringArguments: [0],
+            },
+          ],
           json: [
             {
               receiverTypes: ["gea::host::FetchResponse"],
@@ -5400,6 +5752,11 @@ export function createGeaHostShims(): HostShimDefinitions {
           },
         },
         embeddedHostClasses: {
+          Path2D: {
+            wrapper: "gea::embedded::ui::Path2D",
+            construct: "gea::embedded::ui::Path2D::create({args})",
+            allowConcrete: true,
+          },
           DOMRect: {
             wrapper: "gea::host::DOMRect",
             construct: "gea::host::DOMRect::create({args})",

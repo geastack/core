@@ -4,6 +4,8 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <functional>
+#include <memory>
 
 namespace gea::framework::graphics {
 struct CircleEntry;    // canvas.h; only referenced by pointer here
@@ -81,10 +83,28 @@ enum class DisplayPresentCommandType : uint8_t {
 	DrawImageRotated90CW,
 	DrawImageTiledX,
 	FillText,
-	FillTrianglesRgb565
+	FillTrianglesRgb565,
+	PaintRows
 };
 
 struct DisplayVerticalRun { int x, y, height; };
+
+// Fills `rows` whole rows of an opaque background from row `y` down, `width`
+// standard RGB565 words to a row. It belongs to the task that presents.
+using DisplayRowPainter = std::function<void(std::uint16_t *pixels, int width, int y, int rows)>;
+
+// A painter, and which rows it will paint differently from the drawRows before
+// it, if the app said so: `changedCount` pairs of a first row and the row after
+// the last. It must be able to paint the others all the same.
+struct DisplayRowPaint {
+	static constexpr int kMaxChanged = 4;
+	DisplayRowPainter paint;
+	int changed[kMaxChanged * 2] = {};
+	int changedCount = -1;
+
+	explicit operator bool() const { return static_cast<bool>(paint); }
+	void operator()(std::uint16_t *pixels, int width, int y, int rows) const { paint(pixels, width, y, rows); }
+};
 
 struct DisplayPresentCommand {
 	DisplayPresentCommandType type = DisplayPresentCommandType::Clear;
@@ -203,6 +223,12 @@ struct DisplayPresentCommand {
 			int w;
 			uint8_t alpha;
 		} drawImageTiledX;
+		struct {
+			// The recorded command keeps the painter alive for this call only.
+			const std::shared_ptr<const DisplayRowPaint> *painter;
+			int w;
+			int h;
+		} paintRows;
 		struct {
 			const char *text;
 			int x;

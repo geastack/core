@@ -43,6 +43,8 @@ test('dependency code, CSS, and unresolved graphs prevent unsafe UI removal', ()
 
 test('real canvas and JSX examples expose opposite runtime proofs', { skip: !process.env.GEA_TEST_EXAMPLES_ROOT }, () => {
   const root = process.env.GEA_TEST_EXAMPLES_ROOT
-  assert.ok(analyzeSourceHostBindings(root + '/apps/canvas-3d/index.tsx').features.includes('runtime-canvas-only'))
+  // direct-psram-balls draws through the display alone. canvas-3d listens on document.body, so it keeps the UI runtime.
+  assert.ok(analyzeSourceHostBindings(root + '/apps/direct-psram-balls/index.ts').features.includes('runtime-canvas-only'))
+  assert.ok(!analyzeSourceHostBindings(root + '/apps/canvas-3d/index.tsx').features.includes('runtime-canvas-only'))
   assert.ok(!analyzeSourceHostBindings(root + '/apps/bouncing-balls-jsx/index.tsx').features.includes('runtime-canvas-only'))
 })

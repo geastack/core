@@ -75,8 +75,16 @@ if mutation == 'minima':
     new = 'node.computedStyle().min_width != 0 || node.computedStyle().min_height != 0'
 elif mutation == 'memo':
     # A fresh pass's zeroed scratch trusted on the persistent available box alone.
-    old = '\t\tfor (int k = 0; k < memo.slots; ++k) {\n\t\t\tif (memo.avail_w[k] != avail_w || memo.avail_h[k] != avail_h) continue;'
-    new = '\t\tfor (int k = 0; k < (memo.slots ? memo.slots : persistent.memo_pass && persistent.memo_avail_w == avail_w && persistent.memo_avail_h == avail_h); ++k) {\n\t\t\tif (memo.slots && (memo.avail_w[k] != avail_w || memo.avail_h[k] != avail_h)) continue;'
+    # Inject a stale slot before lookup so the real available-box predicate
+    # (including the fixed-size fast path) still runs unchanged.
+    old = '\t\tfor (int k = 0; k < memo.slots; ++k) {'
+    new = (
+        '\t\tif (!memo.slots && persistent.memo_pass && persistent.memo_avail_w == avail_w && persistent.memo_avail_h == avail_h) {\n'
+        '\t\t\tmemo.slots = 1;\n'
+        '\t\t\tmemo.avail_w[0] = persistent.memo_avail_w;\n'
+        '\t\t\tmemo.avail_h[0] = persistent.memo_avail_h;\n'
+        '\t\t}\n' + old
+    )
 elif mutation == 'epochs':
     old = '\t\tif (serial == 0) {\n\t\t\tfor (std::uint8_t &mark : marks) mark = 0;\n'
     new = '\t\tif (serial == 0) {\n'

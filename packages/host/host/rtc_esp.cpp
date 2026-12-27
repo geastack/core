@@ -24,6 +24,7 @@
 #define GEA_RTC_HAS_VP8 0
 #endif
 #define GEA_RTC_HAS_VIDEO (GEA_RTC_HAS_H264 || GEA_RTC_HAS_VP8)
+#include "ethernet.h"
 #include "wifi.h"
 
 #include "esp_log.h"
@@ -732,8 +733,8 @@ EspPeerState *ensurePeer(EspPeerState* state, bool answer = false) {
   if (state->handle) return state;
   // Gea initializes lwIP only when Wi-Fi is enabled. Opening sockets sooner
   // asserts in tcpip_send_msg_wait_sem; propagate a normal JS connection error.
-  if (!gea::framework::network::wifi().connected())
-    throw std::runtime_error("Wi-Fi is not connected. Check the device network settings and try Start again.");
+  if (!gea::framework::network::online())
+    throw std::runtime_error("The network is not connected. Check the device network settings and try Start again.");
   try {
   ESP_LOGI(kTag, "opening transport");
   const auto opusDirection = state->direction == "sendonly" ? OpusAudio::Direction::Encode :

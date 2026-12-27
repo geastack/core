@@ -105,6 +105,7 @@ public:
 	// independent of the current clip; writes obey the clip and mark the logical
 	// pixel dirty. Writes replace exactly (they do not apply global alpha).
 	pixel::native_t readPixelNative(int x, int y) const;
+	void replacePixelUnclipped(int x, int y, pixel::native_t value);
 	void writePixelNativeExact(int x, int y, pixel::native_t value);
 
 	// Software-scroll register: rotates the logical → physical row mapping

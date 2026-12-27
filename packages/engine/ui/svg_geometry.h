@@ -196,11 +196,28 @@ struct Matrix {
 using Contour = std::vector<Point>;
 
 // A flattened path: contours of device-space points, each open or closed.
+// Exact endpoint directions for flattened segments whose stroke offsets can
+// fold back over the center of curvature. Zero vectors denote straight edges.
+struct Tangents {
+	Point start, end;
+	void transform(Matrix m) {
+		m.e = m.f = 0;
+		start = m.apply(start);
+		end = m.apply(end);
+	}
+};
 struct Path {
 	std::vector<Contour> contours;
 	std::vector<std::uint8_t> closed;
+	std::vector<std::vector<Tangents>> directions;
+	void setTangents(std::size_t edge, Tangents t) {
+		directions.resize(contours.size());
+		auto &v = directions.back();
+		v.resize(edge + 1);
+		v[edge] = t;
+	}
 	bool empty() const { return contours.empty(); }
-	void clear() { contours.clear(); closed.clear(); }
+	void clear() { contours.clear(); closed.clear(); directions.clear(); }
 };
 
 // ---------------------------------------------------------------------------
@@ -824,7 +841,7 @@ private:
 
 // Path data. Returns false at the first error; everything before it stays
 // drawn, as the SVG error-handling rules require.
-inline bool parsePathData(const char *d, PathBuilder &b)
+inline bool parsePathData(const char *d, PathBuilder &b, bool retainCurrentPoint = false)
 {
 	Scanner sc(d);
 	char cmd = 0;
@@ -904,7 +921,8 @@ inline bool parsePathData(const char *d, PathBuilder &b)
 		if (!ok) break;
 		prev = cmd;
 	}
-	b.finish();
+	// Canvas Path2D can append more commands after parsing an SVG string.
+	if (!retainCurrentPoint) b.finish();
 	return ok;
 }
 
@@ -1096,7 +1114,7 @@ struct StrokeScratch {
 
 template <typename Scratch, typename Sink>
 inline void strokeContour(const Point *in, std::size_t count, bool closed, const StrokeStyle &style, Scratch &scratch,
-                          Sink &&sink)
+                          Sink &&sink, const std::vector<Tangents> *directions = nullptr)
 {
 	const float hw = style.width * 0.5f;
 	if (hw <= 0 || count == 0) return;
@@ -1139,6 +1157,21 @@ inline void strokeContour(const Point *in, std::size_t count, bool closed, const
 		normals[i] = Point{-dy * k, dx * k};
 		lengths[i] = len;
 	}
+	// Use independent incoming and outgoing normals. At a smooth point they
+	// agree even when the pen is wider than the diameter of the curve.
+	std::vector<Point> ends;
+	if (directions && pts.size() == count && !directions->empty()) {
+		ends.assign(normals.begin(), normals.end());
+		auto normal = [hw](Point t, Point fallback) {
+			const float len = std::hypot(t.x, t.y);
+			return len > 0 ? Point{-t.y / len * hw, t.x / len * hw} : fallback;
+		};
+		for (std::size_t i = 0; i < std::min(segments, directions->size()); ++i) {
+			normals[i] = normal((*directions)[i].start, normals[i]);
+			ends[i] = normal((*directions)[i].end, ends[i]);
+		}
+	}
+	auto incoming = [&](std::size_t i) { return ends.empty() ? normals[i] : ends[i]; };
 	const bool roundArcs = style.cap == LineCap::Round || style.join == LineJoin::Round;
 	const float arcStep = roundArcs ? detail::ArcStep(hw).step : 1.5707963f;
 	auto &out = scratch.out;
@@ -1208,7 +1241,7 @@ inline void strokeContour(const Point *in, std::size_t count, bool closed, const
 		}
 	};
 	auto turnAt = [&](std::size_t prevSeg, std::size_t nextSeg, float &cross, float &dot) {
-		const Point n0 = normals[prevSeg], n1 = normals[nextSeg];
+		const Point n0 = incoming(prevSeg), n1 = normals[nextSeg];
 		cross = n0.x * n1.y - n0.y * n1.x;
 		dot = n0.x * n1.x + n0.y * n1.y;
 	};
@@ -1218,14 +1251,14 @@ inline void strokeContour(const Point *in, std::size_t count, bool closed, const
 		for (std::size_t v = 1; v < n - 1; ++v) {
 			float cross, dot;
 			turnAt(v - 1, v, cross, dot);
-			joint(pts[v], normals[v - 1], normals[v], cross, dot, lengths[v - 1], lengths[v]);
+			joint(pts[v], incoming(v - 1), normals[v], cross, dot, lengths[v - 1], lengths[v]);
 		}
 		// End cap, right side back, start cap.
-		cap(pts[n - 1], normals[segments - 1]);
+		cap(pts[n - 1], incoming(segments - 1));
 		for (std::size_t v = n - 2; v >= 1; --v) {
 			float cross, dot;
 			turnAt(v - 1, v, cross, dot);
-			const Point a{-normals[v].x, -normals[v].y}, b{-normals[v - 1].x, -normals[v - 1].y};
+			const Point a{-normals[v].x, -normals[v].y}, b{-incoming(v - 1).x, -incoming(v - 1).y};
 			joint(pts[v], a, b, -cross, dot, lengths[v], lengths[v - 1]);
 		}
 		cap(pts[0], Point{-normals[0].x, -normals[0].y});
@@ -1240,7 +1273,7 @@ inline void strokeContour(const Point *in, std::size_t count, bool closed, const
 		float cross, dot;
 		const std::size_t prev = (v + segments - 1) % segments;
 		turnAt(prev, v, cross, dot);
-		joint(pts[v], normals[prev], normals[v], cross, dot, lengths[prev], lengths[v]);
+		joint(pts[v], incoming(prev), normals[v], cross, dot, lengths[prev], lengths[v]);
 	}
 	const std::size_t leftCount = out.size();
 	for (std::size_t k = 0; k < n; ++k) {
@@ -1248,7 +1281,7 @@ inline void strokeContour(const Point *in, std::size_t count, bool closed, const
 		float cross, dot;
 		const std::size_t prev = (v + segments - 1) % segments;
 		turnAt(prev, v, cross, dot);
-		const Point a{-normals[v].x, -normals[v].y}, b{-normals[prev].x, -normals[prev].y};
+		const Point a{-normals[v].x, -normals[v].y}, b{-incoming(prev).x, -incoming(prev).y};
 		joint(pts[v], a, b, -cross, dot, lengths[v], lengths[prev]);
 	}
 	const float area = detail::polygonArea2(out.data(), leftCount) +
@@ -1266,18 +1299,22 @@ inline void strokeContour(const Contour &in, bool closed, const StrokeStyle &sty
 }
 
 // The stroke outline as polygons (each wound the same way).
-inline void strokeContour(const Contour &in, bool closed, const StrokeStyle &style, std::vector<Contour> &out)
+inline void strokeContour(const Contour &in, bool closed, const StrokeStyle &style, std::vector<Contour> &out,
+                          const std::vector<Tangents> *directions = nullptr)
 {
-	strokeContour(in, closed, style, [&out](const Point *p, int n, bool reversed) {
+	StrokeScratch<> scratch;
+	strokeContour(in.data(), in.size(), closed, style, scratch, [&out](const Point *p, int n, bool reversed) {
 		Contour piece(p, p + n);
 		if (reversed) std::reverse(piece.begin(), piece.end());
 		out.push_back(std::move(piece));
-	});
+	}, directions);
 }
 
 inline void strokePath(const Path &path, const StrokeStyle &style, std::vector<Contour> &out)
 {
-	for (std::size_t i = 0; i < path.contours.size(); ++i) strokeContour(path.contours[i], path.closed[i] != 0, style, out);
+	for (std::size_t i = 0; i < path.contours.size(); ++i)
+		strokeContour(path.contours[i], path.closed[i] != 0, style, out,
+		              i < path.directions.size() ? &path.directions[i] : nullptr);
 }
 
 // ---------------------------------------------------------------------------

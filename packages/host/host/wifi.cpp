@@ -10,6 +10,7 @@
 #endif
 
 #include "gea/embedded-host.h"
+#include "ethernet.h"
 #include "wifi.h"
 
 namespace gea::framework::network {
@@ -59,19 +60,34 @@ bool WifiBackend::startCaptivePortal() { return wifi().startCaptivePortal(); }
 void WifiBackend::stopCaptivePortal() { wifi().stopCaptivePortal(); }
 
 bool WifiBackend::waitForConnection(double timeoutMs) {
-  if (wifi().connected())
+  if (online())
     return true;
-  wifi().setEnabled(true);
 
   const int timeout = timeoutMs > 0 ? static_cast<int>(timeoutMs) : 0;
   int elapsed = 0;
+  // A board with a wired port: a plugged cable takes up to about six seconds
+  // from PHY reset to negotiate with a switch and then takes an address, so
+  // the radio stays off for it. Without a link by then the wait falls
+  // through to WiFi as on any board.
+  if (ethernet().present()) {
+    constexpr int kLinkWaitMs = 8000;
+    while (elapsed < timeout && !ethernet().connected() &&
+           (ethernet().linkUp() || elapsed < kLinkWaitMs)) {
+      sleepForMs(100);
+      elapsed += 100;
+    }
+    if (ethernet().connected())
+      return true;
+  }
+  wifi().setEnabled(true);
+
   while (elapsed < timeout) {
-    if (wifi().connected())
+    if (online())
       return true;
     sleepForMs(100);
     elapsed += 100;
   }
-  return wifi().connected();
+  return online();
 }
 
 void WifiBackend::startScan() { wifi().scan(); }

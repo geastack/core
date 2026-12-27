@@ -148,10 +148,18 @@ async function testStaticAssetGraph() {
   const embeddedFont = path.join(appDir, 'lookup.ttf')
   fs.writeFileSync(embeddedFont, fontContents)
   const embeddedCpp = path.join(scratchRoot, 'embedded-assets.cpp')
-  const generate = spawnSync(process.execPath, [path.join(packageDir, 'scripts/generate-gea-embedded-assets.mjs'), '--app-dir', appDir, '--out-cpp', embeddedCpp], { encoding: 'utf8' })
+  // A file outside the app with the same bytes: found by its own name, emitted once.
+  const outside = path.join(scratchRoot, 'lookup.ttf')
+  fs.copyFileSync(embeddedFont, outside)
+  const graphPath = path.join(scratchRoot, 'outside-graph.json')
+  writeJson(graphPath, { assets: [{ source: outside }] })
+  const generate = spawnSync(process.execPath, [path.join(packageDir, 'scripts/generate-gea-embedded-assets.mjs'), '--app-dir', appDir, '--out-cpp', embeddedCpp, '--module-graph', graphPath], { encoding: 'utf8' })
   assert.equal(generate.status, 0, generate.stderr)
   const embeddedUrl = 'gea-asset://sha256/' + crypto.createHash('sha256').update(fontContents).digest('hex') + '/lookup.ttf'
   assert.ok(fs.readFileSync(embeddedCpp, 'utf8').includes(JSON.stringify(embeddedUrl)), 'firmware lookup must include the module graph asset identity')
+  const generated = fs.readFileSync(embeddedCpp, 'utf8')
+  assert.ok(generated.includes(JSON.stringify(embeddedUrl.slice('gea-asset://'.length))), 'the outside file keeps its own lookup name')
+  assert.doesNotMatch(generated, /gea_asset_sha256_\w+_lookup_ttf/, 'its bytes are not emitted a second time')
 
   const compilerCli = path.join(packageDir, 'node_modules', '@geastack', 'compiler', 'dist', 'cli.js')
   const compile = spawnSync(

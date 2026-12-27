@@ -778,6 +778,12 @@ void DisplayBackend::setEpaperGrayscale(bool enabled) { (void)enabled; }
 // than at an assertion (`reactive-counter-fonts`, `voice-notes`). Inert, like
 // `setEpaperGrayscale` above: there is no e-paper panel behind a native test.
 void DisplayBackend::setEpaperFullOnCover(bool enabled) { (void)enabled; }
+void DisplayBackend::setEpaperPixelDrive(bool enabled) { (void)enabled; }
+void DisplayBackend::setEpaperPixelDriveCleaning(double cleanScans, double hardCapScans)
+{
+	(void)cleanScans;
+	(void)hardCapScans;
+}
 double DisplayBackend::nativeWidth() { return static_cast<double>(detail::DisplayOrientationState::nativeWidth()); }
 double DisplayBackend::nativeHeight() { return static_cast<double>(detail::DisplayOrientationState::nativeHeight()); }
 std::string DisplayBackend::orientation() { return detail::DisplayOrientationState::orientationString(); }
@@ -1180,6 +1186,10 @@ void gea::platform::display::Display::drawTextFont(const char *text, int x, int 
 void gea::platform::display::Display::drawTextFontFamily(const char *text, int x, int y, gea::framework::graphics::pixel::native_t color, int familyId, int sizePx)
 {
 	gDisplayCanvas.drawTextFontFamily(text, x, y, color, familyId, sizePx);
+}
+void gea::platform::display::Display::drawTextFontFamily(const char *text, int x, int y, gea::framework::graphics::pixel::native_t color, int familyId, int sizePx, int weight, int stretch)
+{
+	gDisplayCanvas.drawTextFontFamily(text, x, y, color, familyId, sizePx, weight, stretch);
 }
 void gea::platform::display::Display::setPixel(int x, int y, gea::framework::graphics::pixel::native_t color) { gDisplayCanvas.fillRect(x, y, 1, 1, color); }
 void gea::platform::display::Display::fillRoundedRect(int x, int y, int w, int h, int tl, int tr, int br, int bl, gea::framework::graphics::pixel::native_t color)

@@ -141,6 +141,8 @@ struct RefreshPerfStats {
 	int treeAbsModeRejectReason = 0;
 	int rootScrollCalls = 0;
 	int rootScrollAccepted = 0;
+	// Accepted frames that moved a long page lazily (DisplayList::beginLazyScroll).
+	int rootScrollLazyFrames = 0;
 	int rootScrollRejected = 0;
 	int rootScrollMovePx = 0;
 	int rootScrollViewportPx = 0;

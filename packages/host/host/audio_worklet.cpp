@@ -360,8 +360,13 @@ struct ContextState : std::enable_shared_from_this<ContextState> {
 #ifdef ESP_PLATFORM
     // ESP32-S3 pins an unpinned task to its current core on first FPU use.
     // Choose explicitly so startup timing cannot pin the worklet beside the
-    // AEC/capture task on core 0. Single-core targets retain their only core.
-    constexpr int core = portNUM_PROCESSORS > 1 ? 1 : 0;
+    // AEC/capture task on core 0. An app whose core 1 is the busy one can ask
+    // for the other. Single-core targets retain their only core.
+#ifndef GEA_AUDIO_WORKLET_CORE
+#define GEA_AUDIO_WORKLET_CORE 1
+#endif
+    static_assert(GEA_AUDIO_WORKLET_CORE == 0 || GEA_AUDIO_WORKLET_CORE == 1);
+    constexpr int core = portNUM_PROCESSORS > 1 ? GEA_AUDIO_WORKLET_CORE : 0;
     realm = workers::Context::create("gea_worklet", configMAX_PRIORITIES - 1, core);
 #else
     realm = workers::Context::create("gea_worklet", 24);

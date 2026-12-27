@@ -3,20 +3,15 @@
 #include "input_retirement.h"
 
 #include "tree_state.h"
+#include "node.h"
 
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
 
-// A <virtual-list> is a generic overflow:scroll container that windows a small
-// pool of real child "slot" nodes (the row template, supplied by the app) over
-// a virtual content height of itemCount * rowHeight. It owns NO row content:
-// labels, fonts, colours, padding and the row height itself all come from the
-// child slots' own CSS, exactly like any other node. The C++ side only tracks
-// the total item count and reports the virtual content height so the generic
-// scroll/scrollbar/render machinery can drive it; the app positions and rebinds
-// the recycled slots reactively from the element's scrollTop.
+// A mapped child supplies a lazy factory. Explicit item-count/content-height
+// lists without a factory retain their application-managed children.
 
 namespace gea::embedded::ui {
 
@@ -159,6 +154,151 @@ void VirtualListRenderer::init(int node)
 #endif
 }
 
+// Each correction is the cumulative difference from the estimate through
+// that index. Uniform lists allocate no per-item metadata. A seek needs a
+// binary search, never a scan through every previously visited row.
+int VirtualRowPool::top(int index) const
+{
+	auto it = std::lower_bound(corrections.begin(), corrections.end(), index,
+	    [](const Correction &entry, int key) { return entry.index < key; });
+	const int64_t delta = it == corrections.begin() ? 0 : (it - 1)->delta;
+	return static_cast<int>(std::min<int64_t>(0x3fffffff, static_cast<int64_t>(index) * estimate + delta));
+}
+
+void VirtualRowPool::measure(int index, int height)
+{
+	auto it = std::lower_bound(corrections.begin(), corrections.end(), index,
+	    [](const Correction &entry, int key) { return entry.index < key; });
+	const int64_t previous = it == corrections.begin() ? 0 : (it - 1)->delta;
+	const bool known = it != corrections.end() && it->index == index;
+	const int64_t change = previous + height - estimate - (known ? it->delta : previous);
+	if (change == 0) return;
+	if (!known) it = corrections.insert(it, {index, previous});
+	else if (height == estimate) it = corrections.erase(it);
+	for (; it != corrections.end(); ++it) it->delta += change;
+}
+
+void NodeHandle::setVirtualRows(std::function<int(int)> factory, std::function<void(int)> release) const
+{
+#if GEA_CSS_SCROLLING
+	if (!valid()) return;
+	auto &list = ensureRareData(id()).ensureVirtualList();
+	list.pool = std::make_unique<VirtualRowPool>();
+	list.pool->factory = std::move(factory);
+	list.pool->release = std::move(release);
+	list.pool->estimate = list.itemHeight;
+	VirtualListRenderer::updateWindow(id());
+#else
+	(void)factory; (void)release;
+#endif
+}
+
+void VirtualListRenderer::updateWindow(int node, bool overscanOnly)
+{
+#if GEA_CSS_SCROLLING
+	auto &state = treeState();
+	auto &list = ensureRareData(node).ensureVirtualList();
+	if (!list.pool) return;
+	auto &pool = *list.pool;
+	const int count = list.itemCount;
+	const auto &viewport = state.nodes[node].layout;
+	// Changing the modulus reassigns every slot. Keep extra measured
+	// rows while scrolling instead of shrinking and regrowing the ring
+	// each time a short row enters or leaves the viewport.
+	int capacity = pool.first < 0 ? list.slotCount : std::max(list.slotCount, static_cast<int>(pool.slots.size()));
+	if (pool.estimate > 0 && viewport.height > 0) {
+		capacity = std::max(capacity, viewport.height / pool.estimate + 2);
+	}
+	capacity = std::min(capacity, count);
+	int low = 0, high = count;
+	if (pool.estimate > 0) {
+		while (low < high) {
+			int mid = low + (high - low) / 2;
+			if (pool.top(mid + 1) <= viewport.scroll_y) low = mid + 1;
+			else high = mid;
+		}
+	}
+	if (pool.estimate > 0 && viewport.height > 0) {
+		const int first = std::max(0, low - 1);
+		while (first + capacity < count && pool.top(first + capacity) < viewport.scroll_y + viewport.height) ++capacity;
+	}
+	const int start = std::max(0, std::min(low - 1, count - capacity));
+	if (pool.first == start && static_cast<int>(pool.slots.size()) == capacity) return;
+	// Resizing changes the slot modulus, and may replace visible children.
+	// Only recycle one fully hidden slot between paint and the next tick.
+	[[maybe_unused]] int hiddenSlot = -1;
+	[[maybe_unused]] int incoming = -1;
+	if (overscanOnly) {
+		if (capacity != static_cast<int>(pool.slots.size()) || capacity == 0 ||
+		    pool.first < 0 || std::abs(start - pool.first) != 1) return;
+		const int outgoing = start > pool.first ? pool.first : pool.first + capacity - 1;
+		incoming = start > pool.first ? start + capacity - 1 : start;
+		hiddenSlot = pool.slots[outgoing % capacity].node;
+		const auto &box = state.nodes[hiddenSlot].layout;
+		if (box.y < viewport.y + viewport.height && box.y + box.height > viewport.y) return;
+	}
+	while (static_cast<int>(pool.slots.size()) > capacity) {
+		const int id = pool.slots.back().node;
+		pool.release(id);
+		NodeHandle(id).remove();
+		pool.slots.pop_back();
+	}
+	while (static_cast<int>(pool.slots.size()) < capacity) {
+		NodeHandle slot(Tree::instance().createView());
+		if (!slot.valid()) return;
+		slot.style().setProperty("position", "absolute");
+		slot.style().setProperty("width", "100%");
+		slot.setStyleNumberProperty("left", 0);
+		NodeHandle(node).appendChild(slot);
+		pool.slots.push_back({slot.id(), -1});
+	}
+	for (int index = start; index < start + capacity; ++index) {
+		auto &slot = pool.slots[index % capacity];
+		if (slot.index == index) continue;
+		NodeHandle box(slot.node);
+		const auto previous = box.firstChildHandle();
+		if (previous.valid()) {
+			pool.release(previous.id());
+			previous.remove();
+		}
+		box.setStyleNumberProperty("top", pool.top(index));
+		if (list.itemHeight > 0) box.setStyleNumberProperty("height", list.itemHeight);
+		box.appendChild(NodeHandle(pool.factory(index)));
+		slot.index = index;
+	}
+	pool.first = start;
+#if GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH
+	// Only the new subtree needs measurement. Keep the slot dirty: the
+	// next scroll places it and records the new child before strip replay.
+	if (hiddenSlot >= 0 && pool.estimate > 0 &&
+	    LayoutEngine::instance().layoutNodeScoped(hiddenSlot, state.mountedRoot, true)) {
+		auto &box = state.nodes[node].layout;
+		auto &row = state.nodes[hiddenSlot].layout;
+		const int top = pool.top(incoming);
+		const int span = pool.top(incoming + 1) - top;
+		// A correction below the viewport cannot shift any live slot. Above
+		// it, only reuse a known span; a changed prefix needs full reflow.
+		const bool below = incoming == start + capacity - 1 && top >= box.scroll_y + box.height;
+		const bool above = incoming == start && span == row.height && top + span <= box.scroll_y;
+		if ((below || above) && row.height > 0 && (!list.itemHeight || list.itemHeight == row.height)) {
+			if (!list.itemHeight) pool.measure(incoming, row.height);
+			box.scroll_content_height = std::max<int>(box.height, pool.top(count));
+			// Both placements are clipped. No visible old pixels need erasing
+			// for the height change; keep the previous position for translation.
+			row.previous_height = row.height;
+			return;
+		}
+	}
+#endif
+	// Newly mounted subtrees need layout before the next strip blit.
+	state.nodes[node].render.non_scroll_dirty = 1;
+	state.nodes[node].render.layout_dirty = 1;
+	state.nodes[node].render.dirty = 1;
+#else
+	(void)node;
+#endif
+}
+
 void VirtualListRenderer::configureAttribute(int node, const char *name, const char *value)
 {
 #if GEA_CSS_SCROLLING
@@ -166,10 +306,36 @@ void VirtualListRenderer::configureAttribute(int node, const char *name, const c
 	if (node < 0 || node >= state.nodeCount || state.nodes[node].type != NodeType::VirtualList) return;
 	auto &list = ensureRareData(node).ensureVirtualList();
 
-	if (sameName(name, "item-count") || sameName(name, "itemCount")) {
+	if (sameName(name, "slot-count") || sameName(name, "slotCount")) {
+		list.slotCount = std::max(1, parseIntAttribute(value, 16));
+		if (list.pool) list.pool->first = -1;
+		updateWindow(node);
+	} else if (sameName(name, "item-height") || sameName(name, "itemHeight")) {
+		const int height = parseIntAttribute(value, 0);
+		if (height == list.itemHeight) return;
+		list.itemHeight = height;
+		if (list.pool) {
+			list.pool->estimate = height;
+			list.pool->corrections.clear();
+			list.pool->first = -1;
+			for (auto &slot : list.pool->slots) {
+				NodeHandle box(slot.node);
+				if (height > 0) box.setStyleNumberProperty("height", height);
+				else box.style().removeProperty("height");
+				box.setStyleNumberProperty("top", list.pool->top(slot.index));
+			}
+		}
+		updateWindow(node);
+	} else if (sameName(name, "item-count") || sameName(name, "itemCount")) {
 		const int next = parseIntAttribute(value, list.itemCount);
 		if (next == list.itemCount) return;
 		list.itemCount = next;
+		if (list.pool) {
+			list.pool->corrections.clear();
+			list.pool->first = -1;
+			for (auto &slot : list.pool->slots) slot.index = -1;
+		}
+		updateWindow(node);
 		Node &n = state.nodes[node];
 		n.render.dirty = 1;
 		n.render.layout_dirty = 1;
@@ -209,6 +375,30 @@ int VirtualListRenderer::virtualContentHeight(int node, int rowHeight)
 #if GEA_CSS_SCROLLING
 	auto &state = treeState();
 	if (node < 0 || node >= state.nodeCount || state.nodes[node].type != NodeType::VirtualList) return 0;
+	auto &list = ensureRareData(node).ensureVirtualList();
+	if (list.pool) {
+		auto &pool = *list.pool;
+		if (pool.slots.empty()) return 0;
+		if (pool.estimate == 0) {
+			int64_t sum = 0;
+			for (const auto &slot : pool.slots) sum += state.nodes[slot.node].layout.height;
+			pool.estimate = std::max(1, static_cast<int>(sum / pool.slots.size()));
+		}
+		list.rowHeight = pool.estimate;
+		if (list.itemHeight == 0) {
+			for (const auto &slot : pool.slots) {
+				const int height = state.nodes[slot.node].layout.height;
+				if (height > 0) pool.measure(slot.index, height);
+			}
+			for (const auto &slot : pool.slots) {
+				const int y = pool.top(slot.index);
+				auto &row = state.nodes[slot.node];
+				if (positionPxOffset<0>(row) != y) NodeHandle(slot.node).setStyleNumberProperty("top", y);
+				row.layout.y = y;
+			}
+		}
+		return pool.top(list.itemCount);
+	}
 	// Cache the measured row height (the first slot child's rendered CSS layout
 	// height) so the app can read it back via the element's `rowHeight` property
 	// and position/window its recycled slots from the SAME value the native
@@ -257,7 +447,7 @@ int VirtualListRenderer::scrollMaxY(int node)
 	return maxY > 0 ? maxY : 0;
 }
 
-bool VirtualListRenderer::setScrollTop(int node, int scrollTop)
+bool VirtualListRenderer::setScrollTop(int node, int scrollTop, bool momentum)
 {
 #if GEA_CSS_SCROLLING
 	auto &state = treeState();
@@ -266,6 +456,20 @@ bool VirtualListRenderer::setScrollTop(int node, int scrollTop)
 	const int clamped = clampScrollTop(n, scrollTop);
 	if (clamped == n.layout.scroll_y) return false;
 	n.layout.scroll_y = static_cast<int32_t>(clamped);
+	// A covered fling can present the current slots before constructing
+	// the next offscreen child. A jump beyond either measured edge still
+	// has to materialize the missing rows before this frame is painted.
+	bool covered = false;
+#if GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH
+	if (momentum && !n.render.non_scroll_dirty && supportsBands(n, state.mountedWidth, state.mountedHeight)) {
+		const auto *rd = rareDataFor(node);
+		const auto *pool = rd && rd->virtualList ? rd->virtualList->pool.get() : nullptr;
+		covered = pool && pool->first >= 0 && pool->estimate > 0 &&
+		          pool->top(pool->first) <= clamped &&
+		          pool->top(pool->first + static_cast<int>(pool->slots.size())) >= clamped + n.layout.height;
+	}
+#endif
+	if (!covered) updateWindow(node);
 	n.render.dirty = 1;
 	n.render.layout_dirty = 1;
 	Tree::instance().markScrollDirty(node);

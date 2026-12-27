@@ -147,6 +147,44 @@ for (const codepoint of [0x00b5, 0x00b7, 0x2212]) {
 assert.equal(atlasGlyphCounts.get(100), 13, 'a charset narrows its own atlas, honouring CSS escapes')
 assert.equal(atlasGlyphCounts.get(120), baselineGlyphCount, 'one rule without a charset widens the shared atlas back')
 
+// A face's `unicode-range` adds the characters the font has to every atlas that
+// names no charset of its own. This font has both letters s with a cedilla and no
+// Cyrillic.
+const rangeApp = path.join(tempRoot, 'range-app')
+const rangeCss = path.join(tempRoot, 'range-css')
+fs.mkdirSync(rangeApp, { recursive: true })
+fs.mkdirSync(rangeCss, { recursive: true })
+const generateRange = (unicodeRange, ...options) => {
+  fs.writeFileSync(
+    path.join(rangeApp, 'fonts.css'),
+    `@font-face { font-family: 'Bebas Neue'; src: url('../app/fonts/bebas-neue-400.ttf'); unicode-range: ${unicodeRange} }`,
+  )
+  const cpp = path.join(tempRoot, 'range.cpp')
+  execFileSync(process.execPath, [
+    path.join(repoRoot, 'packages/core/scripts/generate-gea-embedded-fonts.mjs'),
+    '--app-dir', rangeApp, '--css-dir', rangeCss, '--out-cpp', cpp, '--out-h', path.join(tempRoot, 'range.h'),
+    '--viewport-width', '200', '--viewport-height', '200', '--device-pixel-ratio', '1', ...options,
+  ], { cwd: rangeApp, stdio: 'pipe' })
+  return fs.readFileSync(cpp, 'utf8')
+}
+fs.writeFileSync(path.join(rangeCss, 'styles.css'), `
+.title { font-family: 'Bebas Neue'; font-size: 30px }
+.clock { font-family: 'Bebas Neue'; font-size: 60px; --gea-font-charset: '0123456789:' }
+`)
+const rangeGlyphCounts = (source) =>
+  [...source.matchAll(/font_glyphs_\d+\[(\d+)\]/g)].map((match) => Number(match[1])).sort((a, b) => a - b)
+assert.deepEqual(
+  rangeGlyphCounts(generateRange('U+0020-007E, U+015E-015F, U+04??')),
+  [13, baselineGlyphCount + 2],
+  'unicode-range adds the letters the font has, and leaves a closed charset alone',
+)
+assert.match(
+  generateRange('U+15F', '--runtime-ttf-fonts').match(/kRuntimeTtfDeclaredCodepoints\[\] = \{([^}]*)\}/)[1],
+  /\b0x15f\b/,
+  'a runtime font is told about its unicode-range',
+)
+assert.throws(() => generateRange('U+0200-0100'), /invalid unicode-range/)
+
 // Media queries are evaluated against the board. On a 135x240 panel at DPR 1.5
 // (a 90x160 CSS viewport) the desktop 40px of `.key` is overridden by the
 // narrow branch's 20px, so only 30 device px is baked for it. The wide branch

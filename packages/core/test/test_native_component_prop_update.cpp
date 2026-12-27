@@ -45,9 +45,9 @@ int main() {
 	auto &t = Tree::instance();
 	auto &d = Document::instance();
 	t.clear();
-	// JSX pointer handlers delegate to the document body, which is node 0 until
-	// something is mounted, so the body exists before the program builds.
-	auto body = d.createView();
+	// JSX pointer handlers delegate to the document body, so the program is
+	// mounted under that same body.
+	auto body = d.body();
 	__gea_top_level();
 	const int rootId = byId("prop-root");
 	assert(rootId >= 0);

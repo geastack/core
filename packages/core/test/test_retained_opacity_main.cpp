@@ -258,9 +258,73 @@ static void testClassLeafGeometry() {
   sheet.registerRule("snap-flow", "position", "relative");
   dot.classList().set("snap-dot snap-flow");
   document.refresh(root, 80, 80);
-  dot.classList().set("snap-dot snap-flow snap-selected");
-  assert(treeState().displayListRebuildStructural);
-  std::puts("PASS: class-driven absolute dot size/position changes retain local replay; in-flow changes preserve reflow");
+  // In flow, the same resize reflows (layout runs) and still keeps the list:
+  // the refresh moves and re-records what the reflow changed, matching what a
+  // full record paints.
+  for (const char *classes : {"snap-dot snap-flow snap-selected", "snap-dot snap-flow", "snap-dot snap-flow snap-selected"}) {
+    dot.classList().set(classes);
+    assert(!treeState().displayListRebuildStructural);
+    assert(treeState().nodes[dot.id()].render.layout_dirty);
+    document.refresh(root, 80, 80);
+    const auto local = pixels();
+    Tree::instance().markDisplayListDirty();
+    document.refresh(root, 80, 80);
+    assert(pixels() == local);
+  }
+  std::puts("PASS: class-driven dot size/position changes retain local replay, absolute and in flow");
+  sheet.clear();
+}
+
+// A clipping container resized by a class keeps the display list: its clip
+// follows the box. Growing over a child the old clip culled (no commands)
+// records everything; growing over nothing new only widens the clip.
+static void testClipGrowth() {
+  resetNativeHost();
+  setNativeDisplaySize(80, 80);
+  auto &sheet = StyleSheet::instance();
+  sheet.clear();
+  sheet.registerRule("clip-box", "position", "relative");
+  sheet.registerRule("clip-box", "overflow", "hidden");
+  sheet.registerRule("clip-box", "width", "40px");
+  sheet.registerRule("clip-box", "height", "40px");
+  sheet.registerRule("clip-box", "background", "#808080");
+  sheet.registerRule("clip-wide", "width", "44px");
+  sheet.registerRule("clip-wider", "width", "60px");
+  auto &document = Document::instance();
+  auto root = document.createView();
+  root.style().width(80);
+  root.style().height(80);
+  root.style().backgroundColor(0x001f);
+  auto box = document.createView();
+  box.classList().set("clip-box");
+  auto inside = document.createView();
+  inside.style().width(42);
+  inside.style().height(10);
+  inside.style().backgroundColor(0x07e0);
+  box.appendChild(inside);
+  auto outside = document.createView();
+  outside.style().setProperty("position", "absolute");
+  outside.style().left(50);
+  outside.style().top(20);
+  outside.style().width(8);
+  outside.style().height(8);
+  outside.style().backgroundColor(0xf800);
+  box.appendChild(outside);
+  root.appendChild(box);
+  document.mount(root, 80, 80);
+  document.refresh(root, 80, 80);
+  for (const char *classes : {"clip-box clip-wide", "clip-box", "clip-box clip-wider", "clip-box", "clip-box clip-wide"}) {
+    box.classList().set(classes);
+    assert(!treeState().displayListRebuildStructural);
+    document.refresh(root, 80, 80);
+    const auto local = pixels();
+    Tree::instance().markDisplayListDirty();
+    document.refresh(root, 80, 80);
+    assert(pixels() == local);
+  }
+  assert(displayPixelAt(41, 5) == treeState().nodes[inside.id()].computedStyle().bg_color);
+  assert(displayPixelAt(53, 23) != treeState().nodes[outside.id()].computedStyle().bg_color);
+  std::puts("PASS: a class-resized clip follows its box, revealing culled children only through a full record");
   sheet.clear();
 }
 
@@ -617,6 +681,7 @@ static void testScaledGroup() {
 }
 
 int main() {
+  testClipGrowth();
   testScaledGroup();
   resetNativeHost();
   setNativeDisplaySize(80, 80);

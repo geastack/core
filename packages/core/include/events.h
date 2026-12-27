@@ -33,7 +33,9 @@ enum class PointerEventType {
 	FocusOut,
 	Wheel,
 	// A `<window>` the user asked to close (title bar close button, Cmd-W).
-	Close
+	Close,
+	// A second click on the same element within the double-click interval.
+	DblClick
 };
 
 enum class EventPhase {

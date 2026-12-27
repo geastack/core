@@ -66,8 +66,9 @@ ViewElement Document::body() const
 {
 	Tree &tree = Tree::instance();
 	if (tree.mountedRoot() >= 0) return ViewElement(tree.mountedRoot());
-	if (tree.nodeCount() > 0) return ViewElement(0);
-	return ViewElement();
+	// Detached nodes may already exist when a page first appends to body.
+	// Use the same mounted root that document queries traverse.
+	return ensureAppRoot();
 }
 
 NodeHandle Document::documentElement() const
@@ -223,6 +224,15 @@ NodeHandle Document::createElement(const char *tag) const
 	else if (lowered == "virtual-list") node = createVirtualList();
 	else node = createView();
 	if (!lowered.empty()) node.setTagName(lowered.c_str());
+	// Tables are laid out as grids: the table is the grid, its rows and row
+	// groups make no box, and the grid layout places the cells
+	// (placeTableCells in layout.cpp). Defaults, so an app's CSS still wins.
+	if (node.valid()) {
+		if (lowered == "table")
+			Tree::instance().setDefaultStyle(node.id(), Property::Display, kDisplayGrid);
+		else if (lowered == "tr" || lowered == "thead" || lowered == "tbody" || lowered == "tfoot")
+			Tree::instance().setDefaultStyle(node.id(), Property::Display, kDisplayContents);
+	}
 	return node;
 }
 
@@ -315,7 +325,12 @@ NodeHandle Document::getElementById(const char *id) const
 }
 NodeHandle Document::querySelector(const char *s) const
 {
- auto all=querySelectorAll(s);return all.empty()?NodeHandle():all.front();
+ auto q=selector::parse(s);q.requireValid();auto &tree=Tree::instance();
+ const auto normalized=normalizeSelector(s);
+ if(tree.mountedRoot()<0&&(normalized=="body"||normalized=="#app"))ensureAppRoot("app");
+ const int root=tree.mountedRoot();
+ const int n=root>=0&&NodeHandle(root).valid()?q.firstMatch(tree,root,true):-1;
+ return n>=0?NodeHandle(n):NodeHandle();
 }
 std::vector<NodeHandle> Document::querySelectorAll(const char *s) const
 {

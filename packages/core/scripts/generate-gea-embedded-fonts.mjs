@@ -137,6 +137,27 @@ function baselineCodepoints() {
   return codepoints;
 }
 
+// Text that arrives at run time -- a song title, a contact, a phone's name -- can
+// hold any letter, and nothing in the build can tell which. Its font says so with
+// CSS's own descriptor, and every atlas of the family then adds those characters
+// to the baseline, as far as the font has them:
+//
+//   @font-face { font-family: 'Inter'; src: url('inter.ttf'); unicode-range: U+00A1-017F, U+0400-045F }
+function parseUnicodeRange(value) {
+  const codepoints = new Set();
+  for (const part of value.split(",")) {
+    const range = part.trim().match(/^U\+([0-9a-f]{0,6}\?{0,6})(?:-([0-9a-f]{1,6}))?$/i);
+    if (!range || range[1] === "" || (range[2] && range[1].includes("?")))
+      fail(`invalid unicode-range: ${part.trim()}`);
+    const first = Number.parseInt(range[1].replaceAll("?", "0"), 16);
+    const last = Number.parseInt(range[2] ?? range[1].replaceAll("?", "f"), 16);
+    if (last < first || last > 0x10ffff) fail(`invalid unicode-range: ${part.trim()}`);
+    for (let codepoint = first; codepoint <= last; codepoint += 1)
+      if (codepoint >= 0x20 && (codepoint < 0x7f || codepoint > 0x9f)) codepoints.add(codepoint);
+  }
+  return codepoints;
+}
+
 // Every atlas carries that whole baseline, at every size the app asks for. A
 // glyph's area grows with the square of the size, so one display size can cost
 // more than all the body sizes together -- and its text is usually a closed set:
@@ -438,7 +459,13 @@ function parseFontFaces(css, cssFile) {
         : null;
       if (embedded && !fs.existsSync(embedded))
         fail(`missing bitmap font source: ${embedded}`);
-      faces.push({ family, src: resolved, embedded });
+      const unicodeRange = block.match(/unicode-range\s*:\s*([^;]+)/i);
+      faces.push({
+        family,
+        src: resolved,
+        embedded,
+        codepoints: unicodeRange ? parseUnicodeRange(unicodeRange[1]) : null,
+      });
     }
   }
   return faces;
@@ -450,6 +477,7 @@ function collectSourceFontFaces() {
   const sourceDirs = [appDir, path.join(process.cwd(), "components")];
   const fontFaces = new Map();
   fontFaces.embeddedSources = new Map();
+  fontFaces.codepoints = new Map();
   for (const dir of sourceDirs) {
     for (const file of findCssFiles(dir)) {
       const css = stripCssComments(fs.readFileSync(file, "utf8"));
@@ -458,6 +486,8 @@ function collectSourceFontFaces() {
           fontFaces.set(face.family, face.src);
           if (face.embedded)
             fontFaces.embeddedSources.set(face.family, face.embedded);
+          if (face.codepoints)
+            fontFaces.codepoints.set(face.family, face.codepoints);
         }
       }
     }
@@ -966,6 +996,7 @@ function rasterizeFont(
   sizePx,
   fontId,
   charset,
+  declared,
 ) {
   const fontBuffer = fs.readFileSync(fontPath);
   const arrayBuffer = fontBuffer.buffer.slice(
@@ -984,6 +1015,12 @@ function rasterizeFont(
   const codepoints = charset
     ? [...charset].sort((a, b) => a - b)
     : baselineCodepoints();
+  if (!charset && declared) {
+    const baseline = new Set(codepoints);
+    for (const cp of [...declared].sort((a, b) => a - b))
+      if (!baseline.has(cp) && font.charToGlyphIndex(String.fromCodePoint(cp)) !== 0)
+        codepoints.push(cp);
+  }
 
   const sourceGlyphs = [];
   for (const cp of codepoints) {
@@ -1555,12 +1592,14 @@ function fontFunctionNames() {
 // A runtime TTF slot rasterizes from the face at layout time, so it is not
 // limited to the characters a baked atlas holds -- but it can only cover the
 // codepoints it is told about. Hand it the same set a baked atlas would get: the
-// baseline plus every codepoint any `--gea-font-charset` names (printable ASCII
-// is always covered, so it is left out).
+// baseline plus every codepoint any `--gea-font-charset` or `unicode-range` names
+// (printable ASCII is always covered, so it is left out).
 let runtimeDeclaredCodepoints = [];
 
-function collectRuntimeDeclaredCodepoints(tuples) {
+function collectRuntimeDeclaredCodepoints(tuples, fontFaces) {
   const codepoints = new Set(embeddedFontExtraCodepoints);
+  for (const declared of fontFaces.codepoints.values())
+    for (const codepoint of declared) codepoints.add(codepoint);
   for (const tuple of tuples)
     for (const codepoint of tuple.charset ?? []) codepoints.add(codepoint);
   return [...codepoints]
@@ -2208,7 +2247,7 @@ function writeGeneratedFonts() {
       path.resolve(defaultFontFace.slice(defaultFamily.length + 1)),
     );
   const tuples = collectUsedFontTuples(fontFaces);
-  runtimeDeclaredCodepoints = collectRuntimeDeclaredCodepoints(tuples);
+  runtimeDeclaredCodepoints = collectRuntimeDeclaredCodepoints(tuples, fontFaces);
   // Runtime fonts are selected at actual layout time, including CSS variables
   // and programmatic styles with no statically discoverable family/size tuple.
   // Keep every declared local face whose family the built CSS (outside
@@ -2263,6 +2302,7 @@ function writeGeneratedFonts() {
         tuple.sizePx,
         fontId++,
         tuple.charset,
+        fontFaces.codepoints.get(tuple.family),
       );
     });
   }

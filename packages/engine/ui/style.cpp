@@ -397,6 +397,13 @@ bool nodeParticipatesInMountedTree(const TreeState &state, int node)
 	return false;
 }
 
+bool extraBoxShadowsDiffer(const RareStyle &a, const RareStyle &b)
+{
+	for (int i = 0; i < kExtraBoxShadowLayers; ++i)
+		if (a.extra_box_shadows[i] != b.extra_box_shadows[i]) return true;
+	return false;
+}
+
 bool styleEqualExceptTextPaint(const ComputedStyle &a, const ComputedStyle &b)
 {
 	const RareStyle &ar = rstyle(a);
@@ -604,6 +611,15 @@ bool styleEqualExceptTextPaint(const ComputedStyle &a, const ComputedStyle &b)
 	    ar.box_shadow_spread != br.box_shadow_spread ||
 	    ar.box_shadow_color != br.box_shadow_color ||
 	    ar.box_shadow_alpha != br.box_shadow_alpha ||
+	    ar.outset_shadow_offset_x != br.outset_shadow_offset_x ||
+	    ar.outset_shadow_offset_y != br.outset_shadow_offset_y ||
+	    ar.outset_shadow_blur_radius != br.outset_shadow_blur_radius ||
+	    ar.outset_shadow_spread != br.outset_shadow_spread ||
+	    ar.outset_shadow_color != br.outset_shadow_color ||
+	    ar.outset_shadow_alpha != br.outset_shadow_alpha ||
+	    extraBoxShadowsDiffer(ar, br) ||
+	    ar.mix_blend_mode != br.mix_blend_mode ||
+	    ar.bg_url != br.bg_url || ar.bg_url_layer != br.bg_url_layer ||
 	    a.font_id != b.font_id ||
 	    a.font_size != b.font_size ||
 	    a.font_weight != b.font_weight ||
@@ -614,7 +630,7 @@ bool styleEqualExceptTextPaint(const ComputedStyle &a, const ComputedStyle &b)
 	    a.overflow_x != b.overflow_x ||
 	    a.overflow_y != b.overflow_y ||
 	    a.mask_right_fade_width != b.mask_right_fade_width ||
-	    a.image_fit != b.image_fit ||
+	    a.image_fit != b.image_fit || a.object_position != b.object_position ||
 	    a.backface_hidden != b.backface_hidden ||
 	    a.text_decoration != b.text_decoration ||
 	    a.text_transform != b.text_transform ||
@@ -725,6 +741,15 @@ bool styleEqualExceptLocalDisplayCommands(const ComputedStyle &a, const Computed
 	    ar.box_shadow_spread != br.box_shadow_spread ||
 	    ar.box_shadow_color != br.box_shadow_color ||
 	    ar.box_shadow_alpha != br.box_shadow_alpha ||
+	    ar.outset_shadow_offset_x != br.outset_shadow_offset_x ||
+	    ar.outset_shadow_offset_y != br.outset_shadow_offset_y ||
+	    ar.outset_shadow_blur_radius != br.outset_shadow_blur_radius ||
+	    ar.outset_shadow_spread != br.outset_shadow_spread ||
+	    ar.outset_shadow_color != br.outset_shadow_color ||
+	    ar.outset_shadow_alpha != br.outset_shadow_alpha ||
+	    extraBoxShadowsDiffer(ar, br) ||
+	    ar.mix_blend_mode != br.mix_blend_mode ||
+	    ar.bg_url != br.bg_url || ar.bg_url_layer != br.bg_url_layer ||
 	    a.font_id != b.font_id ||
 	    a.font_size != b.font_size ||
 	    a.font_weight != b.font_weight ||
@@ -735,7 +760,7 @@ bool styleEqualExceptLocalDisplayCommands(const ComputedStyle &a, const Computed
 	    a.overflow_x != b.overflow_x ||
 	    a.overflow_y != b.overflow_y ||
 	    a.mask_right_fade_width != b.mask_right_fade_width ||
-	    a.image_fit != b.image_fit ||
+	    a.image_fit != b.image_fit || a.object_position != b.object_position ||
 	    a.text_decoration != b.text_decoration ||
 	    a.text_transform != b.text_transform ||
 	    a.letter_spacing != b.letter_spacing ||
@@ -956,11 +981,13 @@ void markClassRecomputeStyleDiff(int node, const ComputedStyle &beforeStyle, int
 			Tree::instance().markDisplayListDirty();
 		return;
 	}
-	// Class-driven size/position changes owe the same out-of-flow leaf
-	// locality as individual Width/Height/Top/Left setters. A selected
-	// pagination dot cannot move siblings or change draw order.
-	if (beforeImageId == target.image_id && target.first_child < 0 && target.type != NodeType::Text &&
-	    beforeStyle.position == 1 && target.computedStyle().position == 1 && !firstLineChanged &&
+	// A class change that only resizes or re-insets a box keeps the display
+	// list: draw order is unchanged, the relayout marks every box it moved or
+	// resized, and the refresh translates the moved ones' commands, re-records
+	// the resized ones and patches a resized clip (or records everything when a
+	// clip grew). A container toggling its width used to re-record all 96 rows
+	// inside it each frame (16 ms of an 85 ms ESP32-S3 frame).
+	if (beforeImageId == target.image_id && target.type != NodeType::Text && !firstLineChanged &&
 	    target.computedStyle().mask_right_fade_width == 0 && rstyle(target.computedStyle()).filter_blur_radius == 0 &&
 	    rstyle(target.computedStyle()).box_shadow_alpha == 0 &&
 	    !rstyle(beforeStyle).transform_present && !rstyle(target.computedStyle()).transform_present &&
@@ -994,7 +1021,9 @@ void markClassRecomputeStyleDiff(int node, const ComputedStyle &beforeStyle, int
 
 struct CssText {
 	const char *data = "";
-	std::uint16_t length = 0;
+	// 32-bit: an inlined data: URL (a background image tile) runs to hundreds
+	// of KB, and a 16-bit length cut it short.
+	std::uint32_t length = 0;
 	bool owned = false;
 	bool hasVar = false;
 	bool trimClean = true;
@@ -1123,9 +1152,9 @@ struct CssText {
 	}
 
 private:
-	static std::uint16_t clampLength(std::size_t size)
+	static std::uint32_t clampLength(std::size_t size)
 	{
-		return size > 0xFFFFu ? static_cast<std::uint16_t>(0xFFFFu) : static_cast<std::uint16_t>(size);
+		return size > 0xFFFFFFFFu ? static_cast<std::uint32_t>(0xFFFFFFFFu) : static_cast<std::uint32_t>(size);
 	}
 
 	void reset()
@@ -1138,7 +1167,7 @@ private:
 		trimClean = true;
 	}
 
-	void assign(const char *text, std::uint16_t size, bool copyText)
+	void assign(const char *text, std::uint32_t size, bool copyText)
 	{
 		if (copyText)
 			assignCopy(text, size);
@@ -1165,7 +1194,7 @@ private:
 	{
 		const char *text = c_str();
 		hasVar = false;
-		for (std::uint16_t i = 0; i + 4 <= length; ++i) {
+		for (std::uint32_t i = 0; i + 4 <= length; ++i) {
 			if (std::memcmp(text + i, "var(", 4) == 0) {
 				hasVar = true;
 				break;
@@ -1284,6 +1313,7 @@ CssDeclarationId classifyDeclaration(const char *property)
 	if (std::strcmp(property, "background-repeat") == 0) return CssDeclarationId::BackgroundRepeat;
 	if (std::strcmp(property, "background-attachment") == 0) return CssDeclarationId::BackgroundAttachment;
 	if (std::strcmp(property, "background-origin") == 0) return CssDeclarationId::BackgroundOrigin;
+	if (std::strcmp(property, "object-position") == 0) return CssDeclarationId::ObjectPosition;
 	if (std::strcmp(property, "object-fit") == 0) return CssDeclarationId::ObjectFit;
 	if (std::strcmp(property, "color") == 0) return CssDeclarationId::Color;
 	if (std::strcmp(property, "opacity") == 0) return CssDeclarationId::Opacity;
@@ -1337,6 +1367,7 @@ CssDeclarationId classifyDeclaration(const char *property)
 	if (std::strcmp(property, "visibility") == 0) return CssDeclarationId::Visibility;
 	if (std::strcmp(property, "backface-visibility") == 0) return CssDeclarationId::BackfaceVisibility;
 	if (std::strcmp(property, "pointer-events") == 0) return CssDeclarationId::PointerEvents;
+	if (std::strcmp(property, "mix-blend-mode") == 0) return CssDeclarationId::MixBlendMode;
 	if (std::strcmp(property, "overflow") == 0) return CssDeclarationId::Overflow;
 	if (std::strcmp(property, "overflow-x") == 0) return CssDeclarationId::OverflowX;
 	if (std::strcmp(property, "overflow-y") == 0) return CssDeclarationId::OverflowY;
@@ -1604,6 +1635,9 @@ struct CssCompiledBackground {
 	std::uint8_t hasGradient = 0;
 	std::uint8_t hasOverlayGradient = 0;
 	std::uint8_t hasRadialGradient = 0;
+	// The first `url(...)` layer: its interned URL (0 = none) and index.
+	CssAtomId url = kInvalidCssAtom;
+	std::uint16_t urlLayer = 0;
 	// Placement lists a `background` shorthand sets per layer
 	// (`<image> <position> / <size> <repeat>`); -1 when no layer sets them.
 	std::int32_t sizeList = -1, positionList = -1, repeatList = -1;
@@ -3022,10 +3056,23 @@ CssRule makeDirectPropertyCssRule(StaticStyleSelectorKind selectorKind,
                                   int value,
                                   const char *media)
 {
+	// A font-metric property must carry its declaration: the cascade resolves
+	// the font first (only rules whose declaration sets font metrics) and then
+	// holds it fixed, so a static `font-weight` registered as Ignored was
+	// skipped by both passes and text drew at weight 400.
+	CssDeclarationId declaration = CssDeclarationId::Ignored;
+	switch (property) {
+	case Property::FontWeight: declaration = CssDeclarationId::FontWeight; break;
+	case Property::FontId: declaration = CssDeclarationId::FontFamily; break;
+#if GEA_CSS_FONT_STRETCH
+	case Property::FontStretch: declaration = CssDeclarationId::FontStretch; break;
+#endif
+	default: break;
+	}
 	return makeStaticCompiledCssRule(selectorKind,
 	                                 selector,
-	                                 CssRuleProperty::Other,
-	                                 CssDeclarationId::Ignored,
+	                                 declaration == CssDeclarationId::Ignored ? CssRuleProperty::Other : rulePropertyKind(declaration),
+	                                 declaration,
 	                                 storeDirectPropertyCompiledValue(property, value),
 	                                 media);
 }
@@ -3542,6 +3589,7 @@ bool isCustomRuleProperty(const CssRule &rule)
 // remain physical pixels for compatibility with older embedded examples.
 int g_viewport_width = 0;
 int g_viewport_height = 0;
+bool g_prefers_dark_color_scheme = false;
 double g_device_pixel_ratio = 1.0;
 // Physical-pixel height reserved at the bottom of the panel for a
 // platform overlay drawn outside the document tree (e.g. the geaos
@@ -3880,8 +3928,23 @@ int containmentValue(const std::string &value)
 std::vector<std::string> splitFunctionAwareWords(const std::string &value);
 int parseOriginPart(const std::string &part, int fallback);
 
+// A calc() term wrapped whole in parentheses, `(100vw - 368px)`, is a nested
+// expression. Returns its inside, or false when the text is not one group.
+bool calcGroupInner(const std::string &text, std::string &inner)
+{
+	if (text.size() < 2 || text.front() != '(' || text.back() != ')') return false;
+	int depth = 0;
+	for (std::size_t i = 0; i < text.size(); ++i) {
+		if (text[i] == '(') depth++;
+		else if (text[i] == ')' && --depth == 0 && i + 1 != text.size()) return false;
+	}
+	inner = text.substr(1, text.size() - 2);
+	return true;
+}
+
 int parseCalcExpression(const std::string &expr, int nodeId, LengthAxis axis)
 {
+	if (std::string group; calcGroupInner(trimCssValue(expr), group)) return parseCalcExpression(group, nodeId, axis);
 	const std::string text = trimCssValue(expr);
 	for (char op : {'/', '*', '+', '-'}) {
 		int depth = 0;
@@ -3890,11 +3953,11 @@ int parseCalcExpression(const std::string &expr, int nodeId, LengthAxis axis)
 			if (c == '(') depth++;
 			else if (c == ')' && depth > 0) depth--;
 			else if (c == op && depth == 0 && i > 0) {
-				const int left = parseLengthForNode(text.substr(0, i), nodeId, axis);
+				const int left = parseCalcExpression(text.substr(0, i), nodeId, axis);
 				const double right = std::strtod(text.substr(i + 1).c_str(), nullptr);
 				if (op == '/') return right == 0.0 ? 0 : roundToInt(static_cast<double>(left) / right);
 				if (op == '*') return roundToInt(static_cast<double>(left) * right);
-				const int rightLength = parseLengthForNode(text.substr(i + 1), nodeId, axis);
+				const int rightLength = parseCalcExpression(text.substr(i + 1), nodeId, axis);
 				return op == '+' ? left + rightLength : left - rightLength;
 			}
 		}
@@ -5047,7 +5110,41 @@ int displayValue(const std::string &value)
 	if (value == "none") return kDisplayNone;
 	if (value == "grid" || value == "inline-grid") return kDisplayGrid;
 	if (value == "flex" || value == "inline-flex") return kDisplayFlex;
+	if (value == "contents") return kDisplayContents;
+	// Tables are laid out as grids (placeTableCells in layout.cpp): the table is the grid,
+	// its rows and row groups make no box, and its cells are the grid's items.
+	if (value == "table" || value == "inline-table") return kDisplayGrid;
+	if (value == "table-row" || value == "table-row-group" || value == "table-header-group" ||
+	    value == "table-footer-group")
+		return kDisplayContents;
 	return kDisplayBlock;
+}
+
+bool objectPositionValue(const std::string &value, std::int32_t &result)
+{
+	auto words = splitFunctionAwareWords(toLowerAscii(trimCssValue(value)));
+	if (words.empty() || words.size() > 2) return false;
+	if (words.size() == 1) words.push_back("center");
+	if (words[0] == "top" || words[0] == "bottom" || words[1] == "left" || words[1] == "right")
+		std::swap(words[0], words[1]);
+	uint32_t packed = 0;
+	for (int axis = 0; axis < 2; ++axis) {
+		const auto &word = words[axis];
+		int code = 0;
+		if (word == (axis ? "top" : "left")) code = -10000;
+		else if (word == (axis ? "bottom" : "right")) code = 10000;
+		else if (word != "center") {
+			char *end = nullptr;
+			double n = std::strtod(word.c_str(), &end);
+			if (end == word.c_str() || !std::isfinite(n)) return false;
+			if (!std::strcmp(end, "%") && n >= -113 && n <= 213) code = 2 * int(std::round((n - 50) * 100));
+			else if ((!std::strcmp(end, "px") || (!*end && !n)) && std::abs(n) < 16384) code = 2 * int(std::round(n)) + 1;
+			else return false;
+		}
+		packed |= uint32_t(uint16_t(code)) << (16 * axis);
+	}
+	result = static_cast<int32_t>(packed);
+	return true;
 }
 
 int imageFitValue(const std::string &value)
@@ -5251,6 +5348,60 @@ int pointerEventsValue(const std::string &value)
 	return toLowerAscii(trimCssValue(value)) == "none" ? 1 : 0;
 }
 
+// CSS mix-blend-mode keyword -> BlendMode; anything unknown is normal.
+int blendModeValue(const std::string &value)
+{
+	static constexpr const char *kNames[] = {"normal", "multiply", "screen", "overlay", "darken", "lighten",
+	    "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation",
+	    "color", "luminosity", "plus-lighter"};
+	const std::string keyword = toLowerAscii(trimCssValue(value));
+	for (std::size_t i = 0; i < sizeof(kNames) / sizeof(kNames[0]); ++i)
+		if (keyword == kNames[i]) return static_cast<int>(i);
+	return 0;
+}
+
+// The URL of a background layer's `url(...)` image, quotes removed. False
+// when the layer has none. A quoted URL may hold parentheses (an SVG data URL
+// with `filter='url(#n)'`), so the closing quote, not the first `)`, ends it.
+bool backgroundLayerUrl(const std::string &layer, std::string &url, std::size_t *begin = nullptr, std::size_t *end = nullptr)
+{
+	const std::string lower = toLowerAscii(layer);
+	std::size_t at = 0;
+	while ((at = lower.find("url(", at)) != std::string::npos) {
+		if (at == 0 || !(std::isalnum(static_cast<unsigned char>(lower[at - 1])) || lower[at - 1] == '-')) break;
+		at += 4;
+	}
+	if (at == std::string::npos) return false;
+	std::size_t i = at + 4;
+	while (i < layer.size() && std::isspace(static_cast<unsigned char>(layer[i]))) ++i;
+	std::size_t close;
+	if (i < layer.size() && (layer[i] == '"' || layer[i] == '\'')) {
+		const char quote = layer[i];
+		const std::size_t last = layer.find(quote, i + 1);
+		if (last == std::string::npos) return false;
+		url = layer.substr(i + 1, last - i - 1);
+		close = layer.find(')', last + 1);
+	} else {
+		close = layer.find(')', i);
+		if (close == std::string::npos) return false;
+		url = trimCssValue(layer.substr(i, close - i));
+	}
+	if (close == std::string::npos || url.empty()) return false;
+	if (begin) *begin = at;
+	if (end) *end = close + 1;
+	return true;
+}
+
+// A layer with its `url(...)` removed, so word-based parsers (colours,
+// placement) never read the URL's text.
+std::string withoutBackgroundUrl(const std::string &layer)
+{
+	std::string url;
+	std::size_t begin = 0, end = 0;
+	if (!backgroundLayerUrl(layer, url, &begin, &end)) return layer;
+	return trimCssValue(layer.substr(0, begin) + " " + layer.substr(end));
+}
+
 // Drag bindings repeatedly produce short, plain decimal CSS numbers.
 // Up to nine digits both integers are exact in double. One division
 // rounds once, just as strtod does. Leave all other syntax to libc.
@@ -5364,6 +5515,7 @@ ParsedBoxShadow parseInsetBoxShadow(const std::string &value, int nodeId)
 		return out;
 	}
 
+	ParsedBoxShadow firstInset;
 	for (const auto &rawLayer : splitTopLevel(text, ',')) {
 		const auto tokens = splitFunctionAwareWords(rawLayer);
 		bool inset = false;
@@ -5383,18 +5535,21 @@ ParsedBoxShadow parseInsetBoxShadow(const std::string &value, int nodeId)
 			if (lower == "outset") continue;
 			lengths.push_back(token);
 		}
-		if (!inset) continue;
-		out.valid = true;
-		out.inset = true;
-		out.color = color;
-		if (!lengths.empty()) out.offsetX = parseLengthForNode(lengths[0], nodeId, LengthAxis::Horizontal);
-		if (lengths.size() > 1) out.offsetY = parseLengthForNode(lengths[1], nodeId, LengthAxis::Vertical);
-		if (lengths.size() > 2) out.blur = parseLengthForNode(lengths[2], nodeId, LengthAxis::None);
-		if (lengths.size() > 3) out.spread = parseLengthForNode(lengths[3], nodeId, LengthAxis::None);
-		if (out.blur < 0) out.blur = 0;
-		if (out.blur > 96) out.blur = 96;
-		return out;
+		if (lengths.size() < 2 || color.a == 0) continue;
+		ParsedBoxShadow parsedShadow;
+		parsedShadow.valid = true;
+		parsedShadow.inset = inset;
+		parsedShadow.color = color;
+		parsedShadow.offsetX = parseLengthForNode(lengths[0], nodeId, LengthAxis::Horizontal);
+		parsedShadow.offsetY = parseLengthForNode(lengths[1], nodeId, LengthAxis::Vertical);
+		if (lengths.size() > 2) parsedShadow.blur = parseLengthForNode(lengths[2], nodeId, LengthAxis::None);
+		if (lengths.size() > 3) parsedShadow.spread = parseLengthForNode(lengths[3], nodeId, LengthAxis::None);
+		if (parsedShadow.blur < 0) parsedShadow.blur = 0;
+		if (parsedShadow.blur > 96) parsedShadow.blur = 96;
+		if (!inset) return parsedShadow;
+		if (!firstInset.valid) firstInset = parsedShadow;
 	}
+	if (firstInset.valid) return firstInset;
 
 	out.valid = true;
 	out.inset = false;
@@ -5402,10 +5557,76 @@ ParsedBoxShadow parseInsetBoxShadow(const std::string &value, int nodeId)
 	return out;
 }
 
+// Writes the layers after the first outset and first inset into the
+// ExtraShadow* slots in authored order and zeroes the rest (count 0 clears).
+void applyExtraBoxShadowLayers(NodeHandle node, const ParsedBoxShadow *layers, int count, StyleApplicationSource source)
+{
+	for (int i = 0; i < kExtraBoxShadowLayers; ++i) {
+		const Property base = static_cast<Property>(static_cast<int>(Property::ExtraShadow0Offsets) + i * 4);
+		const auto prop = [base](int field) { return static_cast<Property>(static_cast<int>(base) + field); };
+		if (i >= count) {
+			setStyleValue(node, prop(3), 0, source);
+			setStyleValue(node, prop(0), 0, source);
+			setStyleValue(node, prop(1), 0, source);
+			setStyleValue(node, prop(2), 0, source);
+			continue;
+		}
+		const ParsedBoxShadow &layer = layers[i];
+		const auto half = [](int v) { return static_cast<int>(static_cast<std::uint32_t>(static_cast<std::uint16_t>(static_cast<std::int16_t>(std::clamp(v, -32768, 32767))))); };
+		const int blur = std::clamp(layer.blur, 0, 0x7FFF);
+		setStyleValue(node, prop(0), static_cast<int>(static_cast<std::uint32_t>(half(layer.offsetX)) | (static_cast<std::uint32_t>(half(layer.offsetY)) << 16)), source);
+		setStyleValue(node, prop(1), static_cast<int>(static_cast<std::uint32_t>(blur) | (layer.inset ? 0x8000u : 0u) | (static_cast<std::uint32_t>(half(layer.spread)) << 16)), source);
+		setStyleValue(node, prop(2), static_cast<int>(cssColorStyleValue(layer.color)), source);
+		setStyleValue(node, prop(3), layer.color.a, source);
+	}
+}
+
 void applyBoxShadowValue(NodeHandle node, const std::string &value, StyleApplicationSource source)
 {
-	const ParsedBoxShadow shadow = parseInsetBoxShadow(value, node.id());
-	if (!shadow.valid || !shadow.inset || shadow.color.a == 0) {
+	const std::string text = trimCssValue(value);
+	const std::string lowerText = toLowerAscii(text);
+	ParsedBoxShadow firstOutset;
+	ParsedBoxShadow firstInset;
+	ParsedBoxShadow extras[kExtraBoxShadowLayers];
+	int extraCount = 0;
+	if (!text.empty() && lowerText != "none") {
+		const int nodeId = node.id();
+		for (const auto &rawLayer : splitTopLevel(text, ',')) {
+			const auto tokens = splitFunctionAwareWords(rawLayer);
+			bool inset = false;
+			std::vector<std::string> lengths;
+			ParsedCssColor color;
+			color.r = 0; color.g = 0; color.b = 0; color.a = 255; color.valid = true;
+			for (const auto &token : tokens) {
+				const std::string lower = toLowerAscii(trimCssValue(token));
+				if (lower == "inset") { inset = true; continue; }
+				if (isBoxShadowColorToken(token)) {
+					const ParsedCssColor parsed = parseCssColor(firstColorToken(token));
+					if (parsed.valid) color = parsed;
+					continue;
+				}
+				if (lower == "outset") continue;
+				lengths.push_back(token);
+			}
+			if (lengths.size() < 2 || color.a == 0) continue;
+			ParsedBoxShadow parsed;
+			parsed.valid = true;
+			parsed.inset = inset;
+			parsed.color = color;
+			parsed.offsetX = parseLengthForNode(lengths[0], nodeId, LengthAxis::Horizontal);
+			parsed.offsetY = parseLengthForNode(lengths[1], nodeId, LengthAxis::Vertical);
+			if (lengths.size() > 2) parsed.blur = parseLengthForNode(lengths[2], nodeId, LengthAxis::None);
+			if (lengths.size() > 3) parsed.spread = parseLengthForNode(lengths[3], nodeId, LengthAxis::None);
+			if (parsed.blur < 0) parsed.blur = 0;
+			if (parsed.blur > 96) parsed.blur = 96;
+			ParsedBoxShadow &primary = inset ? firstInset : firstOutset;
+			if (!primary.valid) primary = parsed;
+			else if (extraCount < kExtraBoxShadowLayers) extras[extraCount++] = parsed;
+		}
+	}
+	applyExtraBoxShadowLayers(node, extras, extraCount, source);
+
+	if (!firstInset.valid || firstInset.color.a == 0) {
 		setStyleValue(node, Property::BoxShadowInset, 0, source);
 		setStyleValue(node, Property::BoxShadowOffsetX, 0, source);
 		setStyleValue(node, Property::BoxShadowOffsetY, 0, source);
@@ -5413,15 +5634,31 @@ void applyBoxShadowValue(NodeHandle node, const std::string &value, StyleApplica
 		setStyleValue(node, Property::BoxShadowSpread, 0, source);
 		setStyleValue(node, Property::BoxShadowColor, 0, source);
 		setStyleValue(node, Property::BoxShadowAlpha, 0, source);
-		return;
+	} else {
+		setStyleValue(node, Property::BoxShadowOffsetX, firstInset.offsetX, source);
+		setStyleValue(node, Property::BoxShadowOffsetY, firstInset.offsetY, source);
+		setStyleValue(node, Property::BoxShadowBlur, firstInset.blur, source);
+		setStyleValue(node, Property::BoxShadowSpread, firstInset.spread, source);
+		setStyleValue(node, Property::BoxShadowColor, cssColorStyleValue(firstInset.color), source);
+		setStyleValue(node, Property::BoxShadowAlpha, firstInset.color.a, source);
+		setStyleValue(node, Property::BoxShadowInset, 1, source);
 	}
-	setStyleValue(node, Property::BoxShadowOffsetX, shadow.offsetX, source);
-	setStyleValue(node, Property::BoxShadowOffsetY, shadow.offsetY, source);
-	setStyleValue(node, Property::BoxShadowBlur, shadow.blur, source);
-	setStyleValue(node, Property::BoxShadowSpread, shadow.spread, source);
-	setStyleValue(node, Property::BoxShadowColor, cssColorStyleValue(shadow.color), source);
-	setStyleValue(node, Property::BoxShadowAlpha, shadow.color.a, source);
-	setStyleValue(node, Property::BoxShadowInset, 1, source);
+
+	if (!firstOutset.valid || firstOutset.color.a == 0) {
+		setStyleValue(node, Property::OutsetShadowOffsetX, 0, source);
+		setStyleValue(node, Property::OutsetShadowOffsetY, 0, source);
+		setStyleValue(node, Property::OutsetShadowBlur, 0, source);
+		setStyleValue(node, Property::OutsetShadowSpread, 0, source);
+		setStyleValue(node, Property::OutsetShadowColor, 0, source);
+		setStyleValue(node, Property::OutsetShadowAlpha, 0, source);
+	} else {
+		setStyleValue(node, Property::OutsetShadowOffsetX, firstOutset.offsetX, source);
+		setStyleValue(node, Property::OutsetShadowOffsetY, firstOutset.offsetY, source);
+		setStyleValue(node, Property::OutsetShadowBlur, firstOutset.blur, source);
+		setStyleValue(node, Property::OutsetShadowSpread, firstOutset.spread, source);
+		setStyleValue(node, Property::OutsetShadowColor, cssColorStyleValue(firstOutset.color), source);
+		setStyleValue(node, Property::OutsetShadowAlpha, firstOutset.color.a, source);
+	}
 }
 
 int numericLength(double value)
@@ -5993,9 +6230,18 @@ bool parseCompiledLengthSpec(const std::string &raw, CssLengthSpec &out, bool al
 	return true;
 }
 
+// One side of a calc() operator: a length, or a parenthesised sub-expression.
+bool parseCompiledCalcExpression(const std::string &expr, CssLengthSpec &out);
+bool parseCompiledCalcOperand(const std::string &raw, CssLengthSpec &out)
+{
+	if (std::string group; calcGroupInner(trimCssValue(raw), group)) return parseCompiledCalcExpression(group, out);
+	return parseCompiledLengthSpec(raw, out);
+}
+
 bool parseCompiledCalcExpression(const std::string &expr, CssLengthSpec &out)
 {
 	const std::string text = trimCssValue(expr);
+	if (std::string group; calcGroupInner(text, group)) return parseCompiledCalcExpression(group, out);
 	for (char op : {'/', '*', '+', '-'}) {
 		int depth = 0;
 		for (std::size_t i = 0; i < text.size(); ++i) {
@@ -6004,7 +6250,7 @@ bool parseCompiledCalcExpression(const std::string &expr, CssLengthSpec &out)
 			else if (c == ')' && depth > 0) depth--;
 			else if (c == op && depth == 0 && i > 0) {
 				CssLengthExpression expression;
-				if (!parseCompiledLengthSpec(text.substr(0, i), expression.a)) return false;
+				if (!parseCompiledCalcOperand(text.substr(0, i), expression.a)) return false;
 				if (op == '/' || op == '*') {
 					const std::string right = trimCssValue(text.substr(i + 1));
 					char *end = nullptr;
@@ -6017,7 +6263,7 @@ bool parseCompiledCalcExpression(const std::string &expr, CssLengthSpec &out)
 					    ? CssLengthExpressionKind::Divide
 					    : CssLengthExpressionKind::Multiply;
 				} else {
-					if (!parseCompiledLengthSpec(text.substr(i + 1), expression.b)) return false;
+					if (!parseCompiledCalcOperand(text.substr(i + 1), expression.b)) return false;
 					expression.kind = op == '+'
 					    ? CssLengthExpressionKind::Add
 					    : CssLengthExpressionKind::Subtract;
@@ -6758,12 +7004,14 @@ bool compileBoxShadowValue(const std::string &value, CssCompiledValue &compiled)
 			if (!parseCompiledLengthSpec(token, length)) return false;
 			if (lengths.size() < 4) lengths.push_back(length);
 		}
-		if (!inset) continue;
+		if (lengths.size() < 2 || color.a == 0) continue;
+		// The compiled form holds one inset layer. An outset layer or a second
+		// visible layer takes the runtime path, which keeps every layer.
+		if (!inset || compiled.aux != 0) return false;
 		compiled.aux = 1;
 		for (std::size_t i = 0; i < lengths.size(); ++i) compiled.lengths[i] = lengths[i];
 		compiled.values[0] = static_cast<std::int32_t>(cssColorStyleValue(color));
 		compiled.values[1] = color.a;
-		return true;
 	}
 	return true;
 }
@@ -6889,7 +7137,10 @@ bool compileGridTrackSpec(const std::string &rawToken, CssCompiledGridTrack &tra
 		while (*end == ' ') ++end;
 		if (end[0] != 'f' || end[1] != 'r') return false;
 		track.type = 2;
-		track.value = static_cast<std::int16_t>(std::max(1, rawNumber(fr)));
+		// Hundredths of an fr, so 1.5fr and 0.5fr keep their share. The values
+		// stay absolute: factors summing to less than one take only that part
+		// of the free space, which a reduced ratio could not express.
+		track.value = static_cast<std::int16_t>(std::clamp<long>(std::lround(fr * 100.0), 1, 32000));
 		track.length = {};
 		return true;
 	}
@@ -7180,7 +7431,7 @@ ParsedCssColor backgroundBaseColor(const std::string &value)
 {
 	ParsedCssColor color;
 	for (const auto &layer : splitTopLevel(value, ','))
-		for (const auto &word : splitWords(layer)) {
+		for (const auto &word : splitWords(withoutBackgroundUrl(layer))) {
 			const ParsedCssColor candidate = parseCssColor(word);
 			if (candidate.valid) color = candidate;
 		}
@@ -7387,10 +7638,17 @@ bool compileBackgroundValue(const std::string &value, CssCompiledValue &compiled
 		const int clip = compileBackgroundClip(value, true);
 		if (clip < 0) return false;
 		background.clip = clip;
-		compileShorthandBackgroundPlacement(layers, background);
+		std::vector<std::string> placementLayers;
+		for (const auto &layer : layers) placementLayers.push_back(withoutBackgroundUrl(layer));
+		compileShorthandBackgroundPlacement(placementLayers, background);
 	}
 	for (std::size_t layerIndex = 0; layerIndex < layers.size(); ++layerIndex) {
 		const auto &layerValue = layers[layerIndex];
+		std::string layerUrl;
+		if (backgroundLayerUrl(layerValue, layerUrl)) {
+			if (background.url == kInvalidCssAtom) { background.url = internCssAtom(layerUrl); background.urlLayer = layerIndex; }
+			continue;
+		}
 		bool matchedLineLayer = false;
 		if (compileGradientLineLayer(layerValue, background, matchedLineLayer)) continue;
 		if (matchedLineLayer) return false;
@@ -7416,7 +7674,7 @@ bool compileBackgroundValue(const std::string &value, CssCompiledValue &compiled
 		}
 		if (toLowerAscii(layerValue).find("var(") != std::string::npos) return false;
 	}
-	if (!background.hasGradient && !background.hasRadialGradient && !background.gridAxes &&
+	if (!background.hasGradient && !background.hasRadialGradient && !background.gridAxes && background.url == kInvalidCssAtom &&
 	    !color.valid && !(compiled.declaration == CssDeclarationId::Background &&
 	        std::all_of(layers.begin(), layers.end(), [](const auto &layer) {
 		        const auto words = splitWords(layer);
@@ -7455,6 +7713,7 @@ bool compileKeywordValue(CssDeclarationId declaration, const std::string &value,
 	case CssDeclarationId::Display:
 		compiled.values[0] = displayValue(value);
 		return true;
+	case CssDeclarationId::ObjectPosition: return objectPositionValue(value, compiled.values[0]);
 	case CssDeclarationId::ObjectFit:
 		compiled.values[0] = imageFitValue(value);
 		return true;
@@ -7524,6 +7783,9 @@ bool compileKeywordValue(CssDeclarationId declaration, const std::string &value,
 		return true;
 	case CssDeclarationId::PointerEvents:
 		compiled.values[0] = pointerEventsValue(value);
+		return true;
+	case CssDeclarationId::MixBlendMode:
+		compiled.values[0] = blendModeValue(value);
 		return true;
 	case CssDeclarationId::Overflow:
 	case CssDeclarationId::OverflowX:
@@ -8764,6 +9026,7 @@ bool setClassRuleValueFastUnchecked(Node &target, Property property, int value)
 		return true;
 #endif
 #if GEA_CSS_IMAGE_FIT
+	case Property::ObjectPosition: style.object_position = value; return true;
 	case Property::ImageFit: style.image_fit = value; return true;
 #endif
 #if GEA_CSS_TRANSFORMS
@@ -9449,10 +9712,17 @@ void applyBackgroundValue(NodeHandle node, const std::string &value, StyleApplic
 		const int clip = compileBackgroundClip(value, true);
 		if (clip < 0) return;
 		background.clip = clip;
-		compileShorthandBackgroundPlacement(layers, background);
+		std::vector<std::string> placementLayers;
+		for (const auto &layer : layers) placementLayers.push_back(withoutBackgroundUrl(layer));
+		compileShorthandBackgroundPlacement(placementLayers, background);
 	}
 	for (std::size_t layerIndex = 0; layerIndex < layers.size(); ++layerIndex) {
 		const auto &layer = layers[layerIndex];
+		std::string layerUrl;
+		if (backgroundLayerUrl(layer, layerUrl)) {
+			if (background.url == kInvalidCssAtom) { background.url = internCssAtom(layerUrl); background.urlLayer = layerIndex; }
+			continue;
+		}
 		const auto line = parseGradientLineLayer(layer, node.id());
 		if (line.valid) {
 			background.gridAxes |= line.vertical ? 1 : 2;
@@ -9475,7 +9745,7 @@ void applyBackgroundValue(NodeHandle node, const std::string &value, StyleApplic
 		const auto radial = parseRadialGradient(layer);
 		if (radial.valid) { background.radialLayer = layerIndex; background.radialGradient = compileRadialGradientLayer(radial); background.hasRadialGradient = 1; }
 	}
-	if (!color.valid && !background.hasGradient && !background.hasRadialGradient && !background.gridAxes) return;
+	if (!color.valid && !background.hasGradient && !background.hasRadialGradient && !background.gridAxes && background.url == kInvalidCssAtom) return;
 	const auto handle = storeCompiledCssBackground(background);
 	if (handle != kNoCompiledCssBackground) applyBackgroundHandle(node, handle, shorthand, source);
 }
@@ -10466,6 +10736,12 @@ bool applyKnownResolvedPropertyWithSource(NodeHandle node, CssDeclarationId decl
 	case CssDeclarationId::BackgroundAttachment:
 	case CssDeclarationId::BackgroundOrigin:
 		return false; // Placement declarations are handled before this switch.
+	case CssDeclarationId::ObjectPosition: {
+		std::int32_t packed;
+		if (!objectPositionValue(value, packed)) return false;
+		setStyleValue(node, Property::ObjectPosition, packed, source);
+		return true;
+	}
 	case CssDeclarationId::ObjectFit:
 		setStyleValue(node, Property::ImageFit, imageFitValue(value), source);
 		return true;
@@ -10629,6 +10905,9 @@ bool applyKnownResolvedPropertyWithSource(NodeHandle node, CssDeclarationId decl
 		return true;
 	case CssDeclarationId::PointerEvents:
 		setStyleValue(node, Property::PointerEvents, pointerEventsValue(value), source);
+		return true;
+	case CssDeclarationId::MixBlendMode:
+		setStyleValue(node, Property::MixBlendMode, blendModeValue(value), source);
 		return true;
 	case CssDeclarationId::Overflow: {
 		const auto raw = trimCssValue(value);
@@ -11150,6 +11429,8 @@ bool applyBackgroundImageToStyle(ComputedStyle &style, int handle, int nodeId)
 	    current.bg_overlay_gradient_layer == (background ? background->overlayLayer : 0) &&
 	    current.bg_radial_gradient_layer == (background ? background->radialLayer : 0) &&
 	    current.bg_image_layer_count == (background ? background->layerCount : 1) &&
+	    current.bg_url == (background ? background->url : kInvalidCssAtom) &&
+	    current.bg_url_layer == (background ? background->urlLayer : 0) &&
 	    style.bg_fill == (hasGradient ? 1 : 0) &&
 	    (!hasGradient || compiledLinearGradientMatches(current, gradient)) &&
 	    compiledOverlayGradientMatches(current, overlay, background && background->hasOverlayGradient) &&
@@ -11160,6 +11441,8 @@ bool applyBackgroundImageToStyle(ComputedStyle &style, int handle, int nodeId)
 	RareStyle &rs = rstyleMut(style);
 #if GEA_CSS_BACKGROUND_LAYERS
 	rs.bg_image_layer_count = background ? background->layerCount : 1;
+	rs.bg_url = background ? background->url : kInvalidCssAtom;
+	rs.bg_url_layer = background ? background->urlLayer : 0;
 #endif
 #if GEA_EMBEDDED_RENDERER_LINEAR_GRADIENTS || GEA_EMBEDDED_RENDERER_RADIAL_GRADIENTS
 	rs.bg_gradient_layer = background ? background->gradientLayer : 0;
@@ -11618,6 +11901,9 @@ bool applyCompiledBoxShadowValue(NodeHandle node, const CssCompiledValue &compil
 {
 	if (!node || compiled.kind != CssCompiledKind::BoxShadow) return false;
 	const int nodeId = node.id();
+	// A compiled value has no outset or extra layer; clear what an earlier rule set.
+	setStyleValue(node, Property::OutsetShadowAlpha, 0, source);
+	applyExtraBoxShadowLayers(node, nullptr, 0, source);
 	if (compiled.aux == 0 || compiled.values[1] == 0) {
 		setStyleValue(node, Property::BoxShadowInset, 0, source);
 		setStyleValue(node, Property::BoxShadowOffsetX, 0, source);
@@ -11725,6 +12011,7 @@ bool applyCompiledCssValueWithSource(NodeHandle node, const CssCompiledValue &co
 		case CssCompiledKind::Keyword:
 		switch (compiled.declaration) {
 		case CssDeclarationId::Display: setStyleValue(node, Property::Display, compiled.values[0], source); return true;
+		case CssDeclarationId::ObjectPosition: setStyleValue(node, Property::ObjectPosition, compiled.values[0], source); return true;
 		case CssDeclarationId::ObjectFit: setStyleValue(node, Property::ImageFit, compiled.values[0], source); return true;
 		case CssDeclarationId::FlexDirection: setStyleValue(node, Property::FlexDirection, compiled.values[0], source); return true;
 		case CssDeclarationId::FlexWrap: setStyleValue(node, Property::FlexWrap, compiled.values[0], source); return true;
@@ -11752,6 +12039,7 @@ bool applyCompiledCssValueWithSource(NodeHandle node, const CssCompiledValue &co
 		case CssDeclarationId::Visibility: setStyleValue(node, Property::Visibility, compiled.values[0], source); return true;
 		case CssDeclarationId::BackfaceVisibility: setStyleValue(node, Property::Backface, compiled.values[0], source); return true;
 		case CssDeclarationId::PointerEvents: setStyleValue(node, Property::PointerEvents, compiled.values[0], source); return true;
+		case CssDeclarationId::MixBlendMode: setStyleValue(node, Property::MixBlendMode, compiled.values[0], source); return true;
 		case CssDeclarationId::Overflow: setStyleValue(node, Property::Overflow, compiled.values[0], source); return true;
 		case CssDeclarationId::OverflowX: setStyleValue(node, Property::OverflowX, compiled.values[0], source); return true;
 		case CssDeclarationId::OverflowY: setStyleValue(node, Property::OverflowY, compiled.values[0], source); return true;
@@ -12353,6 +12641,7 @@ bool removeInlineStyleProperty(NodeHandle node, const std::string &property)
 	if (property == "visibility") return removeInlineStyleProperties(id, {Property::Visibility});
 	if (property == "backface-visibility") return removeInlineStyleProperties(id, {Property::Backface});
 	if (property == "pointer-events") return removeInlineStyleProperties(id, {Property::PointerEvents});
+	if (property == "mix-blend-mode") return removeInlineStyleProperties(id, {Property::MixBlendMode});
 	if (property == "overflow") return removeInlineStyleProperties(id, {Property::Overflow, Property::OverflowX, Property::OverflowY});
 	if (property == "overflow-x") return removeInlineStyleProperties(id, {Property::OverflowX});
 	if (property == "overflow-y") return removeInlineStyleProperties(id, {Property::OverflowY});
@@ -12642,6 +12931,15 @@ bool equalsLiteral(const char *text, std::size_t length, const char *literal)
 // marker). The match against a specific node stays per-call; only the parse is
 // cached, since parsing the compound string each call dominated selector matching
 // during recompute.
+// An attribute condition of a compound selector: [name], [name=value] and the
+// ~= ^= $= *= |= forms. `op` is 0 for presence, else the character before `=`
+// ('=' itself for an exact match).
+struct SelectorAttributeTest {
+	std::string name;
+	std::string value;
+	char op = 0;
+};
+
 struct ParsedSimpleSelector {
 	int16_t tagId = -1;
 	CssAtomId idAtom = kInvalidCssAtom;
@@ -12654,11 +12952,37 @@ struct ParsedSimpleSelector {
 	bool rootTag = false;
 	bool hasMatcher = false;
 	bool valid = true;
+	// 0, or one more than the index of this compound's SelectorConditions.
+	// Few selectors have any, so the conditions are kept apart and a selector
+	// without them carries nothing: these two bytes are the struct's own
+	// trailing padding.
+	std::uint16_t conditions = 0;
 };
+
+// What only the node itself can answer, so no class/tag signature can:
+// attribute conditions, and the compounds of :not(), none of which may match.
+struct SelectorConditions {
+	std::vector<SelectorAttributeTest> attributes;
+	std::vector<ParsedSimpleSelector> negations;
+};
+
+std::vector<SelectorConditions> &selectorConditionsTable()
+{
+	static std::vector<SelectorConditions> table;
+	return table;
+}
+
+inline const SelectorConditions *selectorConditionsOf(const ParsedSimpleSelector &simple)
+{
+	return simple.conditions ? &selectorConditionsTable()[simple.conditions - 1] : nullptr;
+}
 
 ParsedSimpleSelector parseSimpleSelector(const char *rawSimple, std::size_t rawLength)
 {
 	ParsedSimpleSelector p;
+	// Gathered here and stored once the compound is whole: parsing a :not()
+	// compound adds to the table, so no reference into it is held meanwhile.
+	SelectorConditions conditions;
 	const char *simple = rawSimple ? rawSimple : "";
 	std::size_t startOffset = 0;
 	std::size_t endOffset = rawLength;
@@ -12669,15 +12993,19 @@ ParsedSimpleSelector parseSimpleSelector(const char *rawSimple, std::size_t rawL
 		return p;
 	}
 	for (std::size_t j = startOffset; j + 1 < endOffset; ++j) {
+		if (simple[j] == '[') {
+			while (j < endOffset && simple[j] != ']') ++j;
+			continue;
+		}
 		if (simple[j] == ':' && simple[j + 1] == ':') {
 			p.valid = false;
 			return p;
 		}
 	}
 	std::size_t i = startOffset;
-	if (simple[i] != '.' && simple[i] != '#' && simple[i] != ':') {
+	if (simple[i] != '.' && simple[i] != '#' && simple[i] != ':' && simple[i] != '[') {
 		const std::size_t start = i;
-		while (i < endOffset && simple[i] != '.' && simple[i] != '#' && simple[i] != ':') ++i;
+		while (i < endOffset && simple[i] != '.' && simple[i] != '#' && simple[i] != ':' && simple[i] != '[') ++i;
 		const std::string tag = toLowerAscii(std::string(simple + start, i - start));
 		p.hasTag = tag != "*";
 		p.hasMatcher = tag == "*";
@@ -12690,14 +13018,58 @@ ParsedSimpleSelector parseSimpleSelector(const char *rawSimple, std::size_t rawL
 		const char marker = simple[i++];
 		const std::size_t start = i;
 		if (marker == '.') {
-			while (i < endOffset && simple[i] != '.' && simple[i] != '#' && simple[i] != ':') ++i;
+			while (i < endOffset && simple[i] != '.' && simple[i] != '#' && simple[i] != ':' && simple[i] != '[') ++i;
 			p.classIds.push_back(internCssAtom(simple + start, i - start));
 		} else if (marker == '#') {
-			while (i < endOffset && simple[i] != '.' && simple[i] != '#' && simple[i] != ':') ++i;
+			while (i < endOffset && simple[i] != '.' && simple[i] != '#' && simple[i] != ':' && simple[i] != '[') ++i;
 			p.idAtom = internCssAtom(simple + start, i - start);
+		} else if (marker == '[') {
+			std::size_t close = i;
+			char quote = 0;
+			for (; close < endOffset; ++close) {
+				const char ch = simple[close];
+				if (quote) { if (ch == quote) quote = 0; }
+				else if (ch == '"' || ch == '\'') quote = ch;
+				else if (ch == ']') break;
+			}
+			if (close >= endOffset) { p.valid = false; return p; }
+			SelectorAttributeTest test;
+			std::size_t equals = start;
+			while (equals < close && simple[equals] != '=') ++equals;
+			std::size_t nameEnd = equals;
+			if (equals < close && nameEnd > start && std::strchr("~^$*|", simple[nameEnd - 1])) test.op = simple[--nameEnd];
+			else if (equals < close) test.op = '=';
+			test.name = trimCssValue(std::string(simple + start, nameEnd - start));
+			if (equals < close) {
+				std::string value = trimCssValue(std::string(simple + equals + 1, close - equals - 1));
+				// A trailing ` i` or ` s` flag is not part of the value.
+				if (value.size() >= 2 && (value.back() == 'i' || value.back() == 's') && value[value.size() - 2] == ' ')
+					value = trimCssValue(value.substr(0, value.size() - 2));
+				if (value.size() >= 2 && (value.front() == '"' || value.front() == '\'') && value.back() == value.front())
+					value = value.substr(1, value.size() - 2);
+				test.value = value;
+			}
+			if (test.name.empty()) { p.valid = false; return p; }
+			conditions.attributes.push_back(std::move(test));
+			i = close + 1;
 		} else if (marker == ':') {
-			while (i < endOffset && simple[i] != '.' && simple[i] != '#' && simple[i] != ':') ++i;
+			while (i < endOffset && simple[i] != '.' && simple[i] != '#' && simple[i] != ':' && simple[i] != '[' && simple[i] != '(') ++i;
 			const std::size_t pseudoLength = i - start;
+			if (i < endOffset && simple[i] == '(') {
+				// :not(compound), the one functional pseudo-class matched here.
+				int depth = 0;
+				std::size_t close = i;
+				for (; close < endOffset; ++close) {
+					if (simple[close] == '(') ++depth;
+					else if (simple[close] == ')' && --depth == 0) break;
+				}
+				if (close >= endOffset || !equalsLiteral(simple + start, pseudoLength, "not")) { p.valid = false; return p; }
+				ParsedSimpleSelector inner = parseSimpleSelector(simple + i + 1, close - i - 1);
+				if (!inner.valid || !inner.hasMatcher) { p.valid = false; return p; }
+				conditions.negations.push_back(std::move(inner));
+				i = close + 1;
+				continue;
+			}
 			if (equalsLiteral(simple + start, pseudoLength, "root")) p.wantsRoot = true;
 			else if (equalsLiteral(simple + start, pseudoLength, "first-child")) p.wantsFirstChild = true;
 			else if (equalsLiteral(simple + start, pseudoLength, "last-child")) p.wantsLastChild = true;
@@ -12709,8 +13081,45 @@ ParsedSimpleSelector parseSimpleSelector(const char *rawSimple, std::size_t rawL
 		}
 	}
 	p.hasMatcher = p.hasMatcher || p.wantsRoot || p.wantsFirstChild || p.wantsLastChild || p.wantsHover ||
-	               p.hasTag || p.idAtom != kInvalidCssAtom || !p.classIds.empty();
+	               p.hasTag || p.idAtom != kInvalidCssAtom || !p.classIds.empty() || !conditions.attributes.empty() ||
+	               !conditions.negations.empty();
+	if (!conditions.attributes.empty() || !conditions.negations.empty()) {
+		auto &table = selectorConditionsTable();
+		if (table.size() >= 0xffff) { p.valid = false; return p; }
+		table.push_back(std::move(conditions));
+		p.conditions = static_cast<std::uint16_t>(table.size());
+	}
 	return p;
+}
+
+bool selectorAttributeMatches(int node, const SelectorAttributeTest &test)
+{
+	auto &tree = Tree::instance();
+	if (!tree.hasAttribute(node, test.name.c_str())) return false;
+	if (test.op == 0) return true;
+	const char *raw = tree.getAttribute(node, test.name.c_str());
+	const std::string actual = raw ? raw : "";
+	const std::string &want = test.value;
+	switch (test.op) {
+	case '=': return actual == want;
+	case '^': return !want.empty() && actual.compare(0, want.size(), want) == 0;
+	case '$': return !want.empty() && actual.size() >= want.size() && actual.compare(actual.size() - want.size(), want.size(), want) == 0;
+	case '*': return !want.empty() && actual.find(want) != std::string::npos;
+	case '|': return actual == want || actual.compare(0, want.size() + 1, want + "-") == 0;
+	case '~': {
+		if (want.empty()) return false;
+		std::size_t at = 0;
+		while (at < actual.size()) {
+			while (at < actual.size() && static_cast<unsigned char>(actual[at]) <= ' ') ++at;
+			std::size_t end = at;
+			while (end < actual.size() && static_cast<unsigned char>(actual[end]) > ' ') ++end;
+			if (end > at && actual.compare(at, end - at, want) == 0) return true;
+			at = end;
+		}
+		return false;
+	}
+	}
+	return false;
 }
 
 struct SelectorPart {
@@ -12724,6 +13133,12 @@ struct SelectorPlan {
 	[[no_unique_address]] SmallSelectorList<SelectorPart, 4> parts;
 	bool rightmostRoot = false;
 	bool valid = true;
+	// An ancestor compound with attribute tests or :not() can match or stop
+	// matching on a class change that names none of ancestorClasses.
+	bool ancestorConditional = false;
+	// One bit per class the ancestor parts require (atom id mod 64). A node
+	// whose ancestors lack any of these bits cannot match, whatever the walk.
+	std::uint64_t ancestorClassBits = 0;
 	[[no_unique_address]] SmallSelectorList<CssAtomId, 4> ancestorClasses;
 	CssAtomId rightmostId = kInvalidCssAtom;
 	[[no_unique_address]] SmallSelectorList<int16_t, 4> ancestorTags;
@@ -12748,8 +13163,13 @@ int simpleSelectorSpecificity(const ParsedSimpleSelector &simple)
 	if (simple.wantsFirstChild) classes += 1;
 	if (simple.wantsLastChild) classes += 1;
 	if (simple.wantsHover) classes += 1;
+	int negated = 0;
+	if (const SelectorConditions *conditions = selectorConditionsOf(simple)) {
+		classes += static_cast<int>(conditions->attributes.size());
+		for (const ParsedSimpleSelector &inner : conditions->negations) negated += simpleSelectorSpecificity(inner);
+	}
 	const int elements = simple.hasTag ? 1 : 0;
-	return ids * 10000 + classes * 100 + elements;
+	return ids * 10000 + classes * 100 + elements + negated;
 }
 
 void finishSelectorPlan(SelectorPlan &plan)
@@ -12778,7 +13198,10 @@ void finishSelectorPlan(SelectorPlan &plan)
 		}
 		if (ancestor.hasTag && !ancestor.rootTag && ancestor.tagId >= 0)
 			appendUnique(plan.ancestorTags, ancestor.tagId);
+		if (ancestor.conditions) plan.ancestorConditional = true;
 	}
+	for (std::size_t c = 0, n = plan.ancestorClasses.size(); c < n; ++c)
+		plan.ancestorClassBits |= std::uint64_t{1} << (plan.ancestorClasses.at(c) & 63u);
 }
 
 SelectorPlan parseNormalizedSelectorPlan(const char *selectorText, std::size_t selectorLength)
@@ -12796,7 +13219,13 @@ SelectorPlan parseNormalizedSelectorPlan(const char *selectorText, std::size_t s
 			continue;
 		}
 		const std::size_t start = i;
-		while (i < selectorLength && static_cast<unsigned char>(selector[i]) > ' ' && selector[i] != '>') ++i;
+		// A space or `>` inside [...] or (...) belongs to the compound.
+		for (int depth = 0; i < selectorLength; ++i) {
+			const char ch = selector[i];
+			if (ch == '[' || ch == '(') ++depth;
+			else if (ch == ']' || ch == ')') depth = depth > 0 ? depth - 1 : 0;
+			else if (depth == 0 && (static_cast<unsigned char>(ch) <= ' ' || ch == '>')) break;
+		}
 		if (i <= start) continue;
 		SelectorPart part;
 		part.simple = parseSimpleSelector(selector + start, i - start);
@@ -12935,6 +13364,12 @@ bool matchSimpleSelector(int node, const ParsedSimpleSelector &parsed)
 		const CssAtomId classId = parsed.classIds.at(i);
 		if (classId == kInvalidCssAtom || !state.classLists[node].containsAtom(classId)) return false;
 	}
+	if (const SelectorConditions *conditions = selectorConditionsOf(parsed)) {
+		for (const SelectorAttributeTest &test : conditions->attributes)
+			if (!selectorAttributeMatches(node, test)) return false;
+		for (const ParsedSimpleSelector &inner : conditions->negations)
+			if (matchSimpleSelector(node, inner)) return false;
+	}
 	return parsed.hasMatcher;
 }
 
@@ -12944,6 +13379,44 @@ void clearSelectorPartsCache()
 	selectorPlanCache().clear();
 }
 
+// The class bits of every ancestor of a node, for the ancestor filter in
+// selectorPlanMatchesNode. Inside recomputeNodeClassStyles, where one node is
+// tested against many rules and no class or parent changes, it is computed
+// once per node; anywhere else it is computed per call.
+bool g_ancestorBitsScope = false;
+int g_ancestorBitsNode = -1;
+std::uint64_t g_ancestorBits = 0;
+
+std::uint64_t ancestorClassBitsOf(int node)
+{
+	if (g_ancestorBitsScope && g_ancestorBitsNode == node) return g_ancestorBits;
+	const auto &state = treeState();
+	std::uint64_t bits = 0;
+	for (int ancestor = state.nodes[node].parent; ancestor >= 0 && ancestor < state.nodeCount; ancestor = state.nodes[ancestor].parent) {
+		const NodeClassList &classes = state.classLists[ancestor];
+		for (std::size_t i = 0, n = classes.size(); i < n; ++i) bits |= std::uint64_t{1} << (classes.at(i) & 63u);
+	}
+	if (g_ancestorBitsScope) {
+		g_ancestorBitsNode = node;
+		g_ancestorBits = bits;
+	}
+	return bits;
+}
+
+struct AncestorBitsScope {
+	bool outer;
+	AncestorBitsScope() : outer(g_ancestorBitsScope)
+	{
+		g_ancestorBitsScope = true;
+		g_ancestorBitsNode = -1;
+	}
+	~AncestorBitsScope()
+	{
+		g_ancestorBitsScope = outer;
+		g_ancestorBitsNode = -1;
+	}
+};
+
 bool selectorPlanMatchesNode(const SelectorPlan &plan, int node)
 {
 	const auto &parts = plan.parts;
@@ -12952,6 +13425,9 @@ bool selectorPlanMatchesNode(const SelectorPlan &plan, int node)
 	const auto &state = treeState();
 	if (node < 0 || node >= state.nodeCount) return false;
 
+	// The ancestor filter is a mask test, cheaper than matching the rightmost
+	// compound, and rejects most descendant rules on its own.
+	if (plan.ancestorClassBits && (plan.ancestorClassBits & ~ancestorClassBitsOf(node)) != 0) return false;
 	int current = node;
 	const int last = static_cast<int>(parts.size()) - 1;
 	if (!matchSimpleSelector(current, parts.at(static_cast<std::size_t>(last)).simple)) return false;
@@ -13057,7 +13533,8 @@ enum class CssMediaFeatureKind : std::uint8_t {
 	Width,
 	Height,
 	AspectRatio,
-	Resolution
+	Resolution,
+	PrefersColorScheme
 };
 
 enum class CssMediaCompare : std::uint8_t {
@@ -13071,7 +13548,7 @@ struct CssMediaTerm {
 	CssMediaFeatureKind kind = CssMediaFeatureKind::AlwaysFalse;
 	CssMediaCompare compare = CssMediaCompare::Equal;
 	double value = 0.0;
-	std::uint8_t orientation = 0;  // 1 = portrait, 2 = landscape
+	std::uint8_t orientation = 0;  // 1 = portrait, 2 = landscape; for prefers-color-scheme 1 = light, 2 = dark
 };
 
 struct CssMediaQueryPlan {
@@ -13104,6 +13581,7 @@ CssMediaFeatureKind mediaFeatureKindForStatic(StaticStyleMediaFeatureKind kind)
 	case StaticStyleMediaFeatureKind::Height: return CssMediaFeatureKind::Height;
 	case StaticStyleMediaFeatureKind::AspectRatio: return CssMediaFeatureKind::AspectRatio;
 	case StaticStyleMediaFeatureKind::Resolution: return CssMediaFeatureKind::Resolution;
+	case StaticStyleMediaFeatureKind::PrefersColorScheme: return CssMediaFeatureKind::PrefersColorScheme;
 	case StaticStyleMediaFeatureKind::AlwaysFalse: return CssMediaFeatureKind::AlwaysFalse;
 	}
 	return CssMediaFeatureKind::AlwaysFalse;
@@ -13168,6 +13646,10 @@ bool mediaFeatureKindForName(const std::string &name, CssMediaFeatureKind &kind,
 	compare = CssMediaCompare::Equal;
 	if (name == "orientation") {
 		kind = CssMediaFeatureKind::Orientation;
+		return true;
+	}
+	if (name == "prefers-color-scheme") {
+		kind = CssMediaFeatureKind::PrefersColorScheme;
 		return true;
 	}
 	if (name == "monochrome") {
@@ -13259,6 +13741,13 @@ CssMediaTerm compileMediaFeatureTerm(const std::string &name, const std::string 
 		else return alwaysFalseMediaTerm();
 		return term;
 	}
+	if (kind == CssMediaFeatureKind::PrefersColorScheme) {
+		const std::string scheme = trimCssValue(value);
+		if (scheme == "light") term.orientation = 1;
+		else if (scheme == "dark") term.orientation = 2;
+		else return alwaysFalseMediaTerm();
+		return term;
+	}
 	double parsed = 0.0;
 	if (!parseMediaNumber(value, parsed)) return alwaysFalseMediaTerm();
 	term.value = parsed;
@@ -13338,6 +13827,12 @@ bool mediaFeatureMatches(const std::string &name, const std::string &value)
 		const std::string v = trimCssValue(value);
 		if (v == "portrait") return h >= w;
 		if (v == "landscape") return w > h;
+		return false;
+	}
+	if (name == "prefers-color-scheme") {
+		const std::string v = trimCssValue(value);
+		if (v == "dark") return g_prefers_dark_color_scheme;
+		if (v == "light") return !g_prefers_dark_color_scheme;
 		return false;
 	}
 	double n = 0.0;
@@ -13473,6 +13968,8 @@ bool compiledMediaTermMatches(const CssMediaTerm &term)
 		return compareMediaNumber(h != 0.0 ? w / h : 0.0, term.compare, term.value);
 	case CssMediaFeatureKind::Resolution:
 		return compareMediaNumber(dpr, term.compare, term.value);
+	case CssMediaFeatureKind::PrefersColorScheme:
+		return term.orientation == (g_prefers_dark_color_scheme ? 2 : 1);
 	}
 	return false;
 }
@@ -13750,6 +14247,13 @@ struct RuleIndex {
 	// recomputed in full — a custom-prop/inheritance diff alone wouldn't catch it.
 	DenseIdSet ancestorClasses;
 	DenseIdSet ancestorTags;
+	// Some ancestor compound has attribute tests or :not(): any class change may
+	// alter descendant matches (see SelectorPlan::ancestorConditional).
+	bool ancestorConditional = false;
+	// SelectorPlan::ancestorClassBits per rule index, for the candidate loop.
+	// Empty while no rule names an ancestor class; otherwise one word per rule,
+	// shared by every candidate cache entry.
+	std::vector<std::uint64_t> ancestorBits;
 	// CSS specificity per rule (indexed by rule index), packed as
 	// ids*10000 + (classes+pseudo-classes)*100 + (elements+pseudo-elements). Used to
 	// order the cascade: a more-specific rule wins over a less-specific one
@@ -13842,6 +14346,9 @@ void rebuildRuleIndexIfNeeded()
 	clearCachedStyleApplyOps();
 	g_ruleIndex.ancestorClasses.clear();
 	g_ruleIndex.ancestorTags.clear();
+	g_ruleIndex.ancestorConditional = false;
+	g_ruleIndex.ancestorBits.clear();
+	g_ruleIndex.ancestorBits.shrink_to_fit();
 	const auto &list = rules();
 	g_ruleIndex.specificity.assign(list.size(), 0);
 	g_ruleIndex.writeMasks.assign(list.size(), {});
@@ -13896,6 +14403,11 @@ void rebuildRuleIndexIfNeeded()
 				for (std::size_t ancestor = 0, count = plan->ancestorTags.size(); ancestor < count; ++ancestor) {
 					const int16_t tag = plan->ancestorTags.at(ancestor);
 					if (tag >= 0) g_ruleIndex.ancestorTags.insert(tag);
+				}
+				if (plan->ancestorConditional) g_ruleIndex.ancestorConditional = true;
+				if (plan->ancestorClassBits) {
+					if (g_ruleIndex.ancestorBits.empty()) g_ruleIndex.ancestorBits.assign(list.size(), 0);
+					g_ruleIndex.ancestorBits[i] = plan->ancestorClassBits;
 				}
 			}
 			break;
@@ -14684,6 +15196,7 @@ bool addCachedKeywordDeclaration(CachedStyleApplyOp &op, CssDeclarationId declar
 {
 	switch (declaration) {
 	case CssDeclarationId::Display: return addCachedStyleApplyProperty(op, Property::Display, value);
+	case CssDeclarationId::ObjectPosition: return addCachedStyleApplyProperty(op, Property::ObjectPosition, value);
 	case CssDeclarationId::ObjectFit: return addCachedStyleApplyProperty(op, Property::ImageFit, value);
 	case CssDeclarationId::FlexDirection: return addCachedStyleApplyProperty(op, Property::FlexDirection, value);
 	case CssDeclarationId::FlexWrap: return addCachedStyleApplyProperty(op, Property::FlexWrap, value);
@@ -14711,6 +15224,7 @@ bool addCachedKeywordDeclaration(CachedStyleApplyOp &op, CssDeclarationId declar
 	case CssDeclarationId::Visibility: return addCachedStyleApplyProperty(op, Property::Visibility, value);
 	case CssDeclarationId::BackfaceVisibility: return addCachedStyleApplyProperty(op, Property::Backface, value);
 	case CssDeclarationId::PointerEvents: return addCachedStyleApplyProperty(op, Property::PointerEvents, value);
+	case CssDeclarationId::MixBlendMode: return addCachedStyleApplyProperty(op, Property::MixBlendMode, value);
 	case CssDeclarationId::Overflow: return addCachedStyleApplyProperty(op, Property::Overflow, value);
 	case CssDeclarationId::OverflowX: return addCachedStyleApplyProperty(op, Property::OverflowX, value);
 	case CssDeclarationId::OverflowY: return addCachedStyleApplyProperty(op, Property::OverflowY, value);
@@ -15279,7 +15793,7 @@ bool selectorRuleIsSignatureLocal(const CssRule &rule)
 	const SelectorPlan *plan = selectorPlanForHandle(rule.selectorPlan);
 	if (!plan || !plan->valid || plan->parts.size() != 1) return false;
 	const ParsedSimpleSelector &simple = plan->parts.at(0).simple;
-	return !simple.wantsFirstChild && !simple.wantsLastChild && !simple.wantsHover;
+	return !simple.wantsFirstChild && !simple.wantsLastChild && !simple.wantsHover && simple.conditions == 0;
 }
 
 bool signatureContainsClass(const RuleCandidateSignature &signature, CssAtomId classId)
@@ -15293,7 +15807,9 @@ bool signatureContainsClass(const RuleCandidateSignature &signature, CssAtomId c
 bool simpleSelectorMatchesSignature(const ParsedSimpleSelector &simple,
                                     const RuleCandidateSignature &signature)
 {
-	if (!simple.valid || simple.wantsFirstChild || simple.wantsLastChild || simple.wantsHover) return false;
+	if (!simple.valid || simple.wantsFirstChild || simple.wantsLastChild || simple.wantsHover ||
+	    simple.conditions != 0)
+		return false;
 	if (simple.wantsRoot && !signature.root) return false;
 	if (simple.hasTag) {
 		if (simple.rootTag) {
@@ -15594,6 +16110,7 @@ bool addCompiledValueWrites(const CssCompiledValue &compiled, PropertyWriteMask 
 	case CssCompiledKind::Keyword:
 		switch (compiled.declaration) {
 		case CssDeclarationId::Display: addPropertyWrite(mask, Property::Display); return true;
+		case CssDeclarationId::ObjectPosition: addPropertyWrite(mask, Property::ObjectPosition); return true;
 		case CssDeclarationId::ObjectFit: addPropertyWrite(mask, Property::ImageFit); return true;
 		case CssDeclarationId::FlexDirection: addPropertyWrite(mask, Property::FlexDirection); return true;
 		case CssDeclarationId::FlexWrap: addPropertyWrite(mask, Property::FlexWrap); return true;
@@ -15621,6 +16138,7 @@ bool addCompiledValueWrites(const CssCompiledValue &compiled, PropertyWriteMask 
 		case CssDeclarationId::Visibility: addPropertyWrite(mask, Property::Visibility); return true;
 		case CssDeclarationId::BackfaceVisibility: addPropertyWrite(mask, Property::Backface); return true;
 		case CssDeclarationId::PointerEvents: addPropertyWrite(mask, Property::PointerEvents); return true;
+		case CssDeclarationId::MixBlendMode: addPropertyWrite(mask, Property::MixBlendMode); return true;
 		case CssDeclarationId::Overflow: addPropertyWrite(mask, Property::Overflow); return true;
 		case CssDeclarationId::OverflowX: addPropertyWrite(mask, Property::OverflowX); return true;
 		case CssDeclarationId::OverflowY: addPropertyWrite(mask, Property::OverflowY); return true;
@@ -16154,9 +16672,22 @@ void buildActiveRulePlanForNode(int selectorNode, ActiveRulePlan &plan)
 			return;
 		}
 		if (const RuleCandidateCacheEntry *candidateEntry = cachedRuleCandidateEntryForSignature(signature)) {
-			for (std::size_t i = 0, n = candidateEntry->rules.size(); i < n; ++i) {
-				const int ri = candidateEntry->rules[i];
-				addCachedActiveCandidateRule(plan, selectorNode, ri, ruleList, mediaMatches, &signature);
+			const auto &ancestorBits = g_ruleIndex.ancestorBits;
+			if (!ancestorBits.empty()) {
+				// A rule needing an ancestor class this node's ancestors lack is
+				// skipped on one mask test, before any lookup or match.
+				const std::uint64_t nodeBits = ancestorClassBitsOf(selectorNode);
+				for (std::size_t i = 0, n = candidateEntry->rules.size(); i < n; ++i) {
+					const int ri = candidateEntry->rules[i];
+					if (static_cast<std::size_t>(ri) < ancestorBits.size() && (ancestorBits[static_cast<std::size_t>(ri)] & ~nodeBits))
+						continue;
+					addCachedActiveCandidateRule(plan, selectorNode, ri, ruleList, mediaMatches, &signature);
+				}
+			} else {
+				for (std::size_t i = 0, n = candidateEntry->rules.size(); i < n; ++i) {
+					const int ri = candidateEntry->rules[i];
+					addCachedActiveCandidateRule(plan, selectorNode, ri, ruleList, mediaMatches, &signature);
+				}
 			}
 			collapseShadowedActiveRules(plan);
 			if (candidateEntry->signatureLocal)
@@ -16587,6 +17118,33 @@ void applyFirstLineBackground(int node, const ActiveRulePlan &plan)
 }
 
 #if GEA_CSS_PSEUDO_ELEMENTS
+// The index of the first rule of the document on show (StyleSheet::
+// beginDocumentRules), or the largest index while there is none.
+std::size_t g_documentRuleStart = static_cast<std::size_t>(-1);
+
+// Whether the rules of one pseudo-element bucket give the element a box. A
+// document's rules follow CSS: ::before and ::after exist only where a rule
+// sets `content`, so `*::before { box-sizing: border-box }` makes no box (and
+// no extra flex or grid item). The program's own rules keep making one.
+bool pseudoBucketGeneratesBox(const ActiveRulePlan &plan, int ruleBucket)
+{
+	const auto generates = [](int ri) {
+		if (ri < 0 || static_cast<std::size_t>(ri) >= rules().size()) return false;
+		if (static_cast<std::size_t>(ri) < g_documentRuleStart) return true;
+		return rules()[static_cast<std::size_t>(ri)].declaration == CssDeclarationId::Content;
+	};
+	if (plan.cachedEntry) {
+		const CachedRuleApplyBucketSpan cached = activeRulePlanCachedRuleSpan(plan, ruleBucket);
+		for (std::size_t i = 0; i < cached.count; ++i)
+			if (generates(cached.data[i].ruleIndex)) return true;
+		return false;
+	}
+	const DenseRuleBucketSpan bucket = activeRulePlanBucketSpan(plan, ruleBucket);
+	for (std::size_t i = 0; i < bucket.count; ++i)
+		if (generates(bucket.data[i])) return true;
+	return false;
+}
+
 void syncPseudoElementsForNode(int node, const ActiveRulePlan &plan)
 {
 	const struct {
@@ -16598,7 +17156,8 @@ void syncPseudoElementsForNode(int node, const ActiveRulePlan &plan)
 	    {CssRule::PseudoElement::After, kActiveAfterCustom, kActiveAfterRule},
 	};
 	for (const auto &entry : pseudoBuckets) {
-		const bool hasMatchingRule = plan.has(entry.customBucket) || plan.has(entry.ruleBucket);
+		const bool hasMatchingRule = (plan.has(entry.customBucket) || plan.has(entry.ruleBucket)) &&
+		    (g_documentRuleStart == static_cast<std::size_t>(-1) || pseudoBucketGeneratesBox(plan, entry.ruleBucket));
 		if (!hasMatchingRule) {
 			const int stalePseudoNode = findPseudoChild(node, entry.pseudo);
 			if (stalePseudoNode >= 0) Tree::instance().removeNode(stalePseudoNode);
@@ -16689,6 +17248,7 @@ void recomputeNodeClassStyles(int node)
 {
 	auto &state = treeState();
 	if (node < 0 || node >= state.nodeCount) return;
+	const AncestorBitsScope ancestorBitsScope;
 
 	const ComputedStyle beforeStyle = state.nodes[node].computedStyle();
 #if GEA_CSS_FIRST_LINE
@@ -16973,18 +17533,6 @@ inline void listErase(CssAtomSmallList &v, CssAtomId s)
 // True if any of the node's current classes (or its tag) is used as an ancestor
 // matcher in some complex selector — so a change to this node's class set could
 // flip which rules its DESCENDANTS match.
-bool classChangeAffectsDescendants(int node)
-{
-	if (g_ruleIndex.ancestorClasses.empty() && g_ruleIndex.ancestorTags.empty()) return false;
-	const auto &state = treeState();
-	const NodeClassList &classes = state.classLists[node];
-	for (std::size_t classIndex = 0, classCount = classes.size(); classIndex < classCount; ++classIndex) {
-		const CssAtomId cls = classes.at(classIndex);
-		if (g_ruleIndex.ancestorClasses.contains(cls)) return true;
-	}
-	return g_ruleIndex.ancestorTags.contains(state.nodes[node].tag_id);
-}
-
 struct NodeClassSnapshot {
 	// Use the existing whole-source class bound. Unproven/native builds keep
 	// the historical eight-token scratch; overflow still works in every build.
@@ -17021,16 +17569,22 @@ struct NodeClassSnapshot {
 	}
 };
 
+// Only a token that was added or removed can change what a descendant
+// selector sees in this node; tokens present before and after cannot.
 bool classTokensTouchAncestorSelectors(const NodeClassSnapshot &oldTokens, const NodeClassList &current)
 {
+	if (g_ruleIndex.ancestorConditional) return true;
 	if (g_ruleIndex.ancestorClasses.empty()) return false;
 	for (std::size_t i = 0; i < oldTokens.count; ++i) {
 		const CssAtomId token = oldTokens.at(i);
-		if (g_ruleIndex.ancestorClasses.contains(token)) return true;
+		if (g_ruleIndex.ancestorClasses.contains(token) && !current.containsAtom(token)) return true;
 	}
 	for (std::size_t classIndex = 0, classCount = current.size(); classIndex < classCount; ++classIndex) {
 		const CssAtomId token = current.at(classIndex);
-		if (g_ruleIndex.ancestorClasses.contains(token)) return true;
+		if (!g_ruleIndex.ancestorClasses.contains(token)) continue;
+		bool before = false;
+		for (std::size_t i = 0; i < oldTokens.count && !before; ++i) before = oldTokens.at(i) == token;
+		if (!before) return true;
 	}
 	return false;
 }
@@ -17206,12 +17760,11 @@ void recomputeNodeIncremental(int node, const CssAtomSmallList &changedAbove, bo
 	    refreshPaintBindings(node, refs)) return;
 #endif
 	const bool mustRecompute = forceByParent || forceSubtree || forceFull || directlyChanged || referencesChanged || !tracked;
-	// A node whose class change could flip a descendant-combinator match forces its
-	// whole subtree (descendant selector matches may have changed). g_forceFullSubtreeMark
-	// is the precise signal (captured at setClassName with both old+new classes);
-	// classChangeAffectsDescendants is a current-class fallback for other paths.
-	const bool childForceSubtree =
-	    forceSubtree || forceFull || (directlyChanged && classChangeAffectsDescendants(node));
+	// A node whose class or tag change could flip a descendant-combinator match
+	// forces its whole subtree. Every class mutation and tag change records that in
+	// g_forceFullSubtreeMark from the tokens it added or removed; a node pending for
+	// any other reason kept its classes and tag, so descendant matches stand.
+	const bool childForceSubtree = forceSubtree || forceFull;
 
 	CssAtomSmallList changedForChildren = changedAbove;
 	bool inheritablesChanged = false;
@@ -18726,9 +19279,37 @@ void forgetNodeCssAnimations(int node)
 #endif
 }
 
+// Where the document's rules start in every table a rule can add to. The
+// tables only ever append, so everything a document registered sits past these
+// sizes and nothing registered before them refers to it.
+struct DocumentRuleMark {
+	bool active = false;
+	std::size_t rules = 0;
+	std::size_t ruleTexts = 0;
+	std::size_t values = 0;
+	std::size_t backgrounds = 0;
+	std::size_t backgroundClips = 0;
+	std::size_t backgroundPlacements = 0;
+	std::size_t gridTemplates = 0;
+	std::size_t lengthExpressions = 0;
+	std::size_t mediaPlans = 0;
+	std::size_t selectorPlans = 0;
+#if GEA_CSS_ANIMATIONS
+	std::size_t keyframes = 0;
+	std::size_t animationSpecs = 0;
+#endif
+};
+
+static DocumentRuleMark g_documentRuleMark;
+
 void StyleSheet::clear()
 {
+	g_documentRuleMark.active = false;
+#if GEA_CSS_PSEUDO_ELEMENTS
+	g_documentRuleStart = static_cast<std::size_t>(-1);
+#endif
 	rules().clear();
+	selectorConditionsTable().clear();
 #if GEA_CSS_ANIMATIONS
 	keyframeRules().clear();
 	nodeCssAnimations().clear();
@@ -18781,6 +19362,99 @@ void StyleSheet::clear()
 	activeRulePlanCache().release();
 	activeRulePlanCacheLastHit() = static_cast<std::size_t>(-1);
 	release(cachedStyleApplyOps());
+	g_ruleIndex = RuleIndex{};
+	recomputeAllClassStyles();
+}
+
+void StyleSheet::beginDocumentRules()
+{
+	clearDocumentRules();
+	auto &mark = g_documentRuleMark;
+	mark.active = true;
+	mark.rules = rules().size();
+#if GEA_CSS_PSEUDO_ELEMENTS
+	g_documentRuleStart = mark.rules;
+#endif
+	mark.ruleTexts = cssRuleTexts().size();
+	mark.values = compiledCssValues().size();
+	mark.backgrounds = compiledCssBackgrounds().size();
+	mark.backgroundClips = backgroundClipLists().size();
+	mark.backgroundPlacements = backgroundPlacementLists().size();
+	mark.gridTemplates = compiledCssGridTemplates().size();
+	mark.lengthExpressions = compiledCssLengthExpressions().size();
+	mark.mediaPlans = compiledMediaConditionPlans().size();
+	mark.selectorPlans = selectorPlans().size();
+#if GEA_CSS_ANIMATIONS
+	mark.keyframes = keyframeRules().size();
+	mark.animationSpecs = compiledCssAnimationSpecs().size();
+#endif
+}
+
+void StyleSheet::clearDocumentRules()
+{
+	auto &mark = g_documentRuleMark;
+	if (!mark.active) return;
+	mark.active = false;
+#if GEA_CSS_PSEUDO_ELEMENTS
+	g_documentRuleStart = static_cast<std::size_t>(-1);
+#endif
+	const auto truncate = [](auto &table, std::size_t size) {
+		if (table.size() > size) table.erase(table.begin() + static_cast<std::ptrdiff_t>(size), table.end());
+	};
+	// A text-to-handle cache keeps the handles that still exist.
+	const auto forget = [](auto &cache, std::size_t size) {
+		for (auto it = cache.begin(); it != cache.end();) {
+			if (it->second >= size) it = cache.erase(it);
+			else ++it;
+		}
+	};
+	truncate(rules(), mark.rules);
+	truncate(cssRuleTexts(), mark.ruleTexts);
+	truncate(compiledCssValues(), mark.values);
+	truncate(compiledCssBackgrounds(), mark.backgrounds);
+	truncate(backgroundClipLists(), mark.backgroundClips);
+	truncate(backgroundPlacementLists(), mark.backgroundPlacements);
+	truncate(compiledCssGridTemplates(), mark.gridTemplates);
+	truncate(compiledCssLengthExpressions(), mark.lengthExpressions);
+	truncate(compiledMediaConditionPlans(), mark.mediaPlans);
+	forget(mediaConditionPlanCache(), mark.mediaPlans);
+	truncate(selectorPlans(), mark.selectorPlans);
+	forget(selectorPlanCache(), mark.selectorPlans);
+#if GEA_CSS_ANIMATIONS
+	truncate(keyframeRules(), mark.keyframes);
+	truncate(compiledCssAnimationSpecs(), mark.animationSpecs);
+	nodeCssAnimations().clear();
+	nodeCssTransitions().clear();
+	clearKeyframeRuleIndex();
+	gea::css::AnimationEngine::instance().clear();
+#endif
+	g_ruleRegistrationBatchDepth = 0;
+	g_ruleRegistrationRulesChanged = false;
+	g_ruleRegistrationKeyframesChanged = false;
+	// Everything derived from the tables is rebuilt from what is left, exactly
+	// as after clear(): these hold handles or rule positions that may be gone.
+	clearInlineCompiledStyleCache();
+	boxLengthExpressionCache().clear();
+	clearStaticLengthExpressionResolutionCache();
+	clearCompiledCssLengthCache();
+	clearCompiledCssColorCache();
+	invalidateRuleIndex();
+#if GEA_CSS_CUSTOM_PROPERTIES
+	g_nodeRefOverflow.clear();
+#endif
+	clearCustomPropertyLookupCache();
+#if GEA_CSS_CUSTOM_PROPERTIES
+	for (auto &refs : g_nodeRefs) refs.reset();
+#elif GEA_EMBEDDED_SHARED_STYLES
+	for (auto &node : treeState().nodes) node.class_style_tracked = false;
+#else
+	std::fill(std::begin(g_nodeStyleTracked), std::end(g_nodeStyleTracked), false);
+#endif
+	g_pendingRecomputeMark.clear();
+	g_forceFullSubtreeMark.clear();
+	activeRulePlanCache().release();
+	activeRulePlanCacheLastHit() = static_cast<std::size_t>(-1);
+	cachedStyleApplyOps() = std::remove_reference_t<decltype(cachedStyleApplyOps())>{};
 	g_ruleIndex = RuleIndex{};
 	recomputeAllClassStyles();
 }
@@ -19440,6 +20114,23 @@ void Tree::setClassName(int node, const std::string &className)
 	setClassName(node, className.c_str());
 }
 
+namespace {
+// Restyles after a class mutation through the incremental recompute, opening a
+// batch when none is open: the node itself is recomputed, its descendants only
+// if an added or removed token appears in an ancestor selector, or if a value
+// they inherit changed. Toggling a class on a container no longer restyles
+// every node under it.
+void restyleAfterClassMutation(int node, const NodeClassSnapshot &oldTokens)
+{
+	const bool ownBatch = !g_styleMountBatchActive;
+	if (ownBatch) beginStyleMountBatch();
+	noteClassMutationForIncremental(node, oldTokens);
+	syncNodeClassAttribute(node);
+	recomputeSubtreeClassStyles(node);
+	if (ownBatch) endStyleMountBatch();
+}
+}  // namespace
+
 void Tree::setClassName(int node, const char *className)
 {
 	auto &state = treeState();
@@ -19449,9 +20140,7 @@ void Tree::setClassName(int node, const char *className)
 	const NodeClassSnapshot oldTokens(state.classLists[node]);
 	const bool changed = state.classLists[node].set(className);
 	if (!changed) return;
-	noteClassMutationForIncremental(node, oldTokens);
-	syncNodeClassAttribute(node);
-	recomputeSubtreeClassStyles(node);
+	restyleAfterClassMutation(node, oldTokens);
 }
 
 // Global tag-string table. A std::deque keeps element addresses stable across
@@ -19581,8 +20270,14 @@ void Tree::setTagName(int node, const char *tagName)
 	const int16_t id = internTag(tagName ? tagName : "");
 	if (state.nodes[node].tag_id == id) return;
 	const bool wasDetached = gea::embedded::ui::isDetachedRoot(state.nodes[node]);
+	const int16_t previous = state.nodes[node].tag_id;
 	state.nodes[node].tag_id = id;
 	if (wasDetached != gea::embedded::ui::isDetachedRoot(state.nodes[node])) noteDetachedRootTagChanged(node, wasDetached);
+	if (g_styleMountBatchActive) {
+		rebuildRuleIndexIfNeeded();
+		if (g_ruleIndex.ancestorConditional || g_ruleIndex.ancestorTags.contains(previous) || g_ruleIndex.ancestorTags.contains(id))
+			g_forceFullSubtreeMark.insert(node);
+	}
 #if GEA_UI_SVG
 	svg::noteTagChanged(node);
 #endif
@@ -19613,9 +20308,7 @@ bool Tree::addClass(int node, const std::string &token)
 	if (node < 0 || node >= state.nodeCount) return false;
 	const NodeClassSnapshot oldTokens(state.classLists[node]);
 	if (!state.classLists[node].add(token)) return false;
-	noteClassMutationForIncremental(node, oldTokens);
-	syncNodeClassAttribute(node);
-	recomputeSubtreeClassStyles(node);
+	restyleAfterClassMutation(node, oldTokens);
 	return true;
 }
 
@@ -19625,9 +20318,7 @@ bool Tree::removeClass(int node, const std::string &token)
 	if (node < 0 || node >= state.nodeCount) return false;
 	const NodeClassSnapshot oldTokens(state.classLists[node]);
 	if (!state.classLists[node].remove(token)) return false;
-	noteClassMutationForIncremental(node, oldTokens);
-	syncNodeClassAttribute(node);
-	recomputeSubtreeClassStyles(node);
+	restyleAfterClassMutation(node, oldTokens);
 	return true;
 }
 
@@ -19642,9 +20333,7 @@ bool Tree::toggleClass(int node, const std::string &token)
 	} else {
 		if (!state.classLists[node].remove(token)) return false;
 	}
-	noteClassMutationForIncremental(node, oldTokens);
-	syncNodeClassAttribute(node);
-	recomputeSubtreeClassStyles(node);
+	restyleAfterClassMutation(node, oldTokens);
 	return willContain;
 }
 
@@ -19655,9 +20344,7 @@ bool Tree::toggleClass(int node, const std::string &token, bool force)
 	const NodeClassSnapshot oldTokens(state.classLists[node]);
 	const bool changed = force ? state.classLists[node].add(token) : state.classLists[node].remove(token);
 	if (changed) {
-		noteClassMutationForIncremental(node, oldTokens);
-		syncNodeClassAttribute(node);
-		recomputeSubtreeClassStyles(node);
+		restyleAfterClassMutation(node, oldTokens);
 	}
 	return force ? state.classLists[node].contains(token) : false;
 }
@@ -19672,9 +20359,7 @@ void Tree::clearClasses(int node)
 	}
 	const NodeClassSnapshot oldTokens(state.classLists[node]);
 	state.classLists[node].clear();
-	noteClassMutationForIncremental(node, oldTokens);
-	syncNodeClassAttribute(node);
-	recomputeSubtreeClassStyles(node);
+	restyleAfterClassMutation(node, oldTokens);
 }
 
 bool Tree::hasClass(int node, const std::string &token) const
@@ -19722,6 +20407,19 @@ void setViewportMetrics(int width, int height, double devicePixelRatio)
 	rescaleInlineCssPixels();
 	invalidateRuleIndex();
 	recomputeAllClassStyles();
+}
+
+void setPreferredColorScheme(bool dark)
+{
+	if (g_prefers_dark_color_scheme == dark) return;
+	g_prefers_dark_color_scheme = dark;
+	invalidateRuleIndex();
+	recomputeAllClassStyles();
+}
+
+bool prefersDarkColorScheme()
+{
+	return g_prefers_dark_color_scheme;
 }
 
 double devicePixelRatio()

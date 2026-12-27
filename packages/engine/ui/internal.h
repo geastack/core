@@ -347,6 +347,8 @@ void rootScrollImageHoldTick();
 		// Per viewport row: what a horizontal scroll leaves unchanged, or 0
 		// (DisplayCommandReplayer::scrollRowSignatures).
 		bool scrollRowSignatures(int vx, int vy, int vw, int vh, std::uint32_t *sig);
+		// Opaque base color and exclusive right edge of any overlying ink.
+		bool solidScrollRows(int width, int height, std::uint16_t *rows, std::uint16_t *ink);
 		void endRegionReplay();
 		// A list filtered by beginRegionReplay() is in force (replay() uses it for
 		// any clip inside the rect it was filtered for).
@@ -356,7 +358,15 @@ void rootScrollImageHoldTick();
 		bool regionReplayHolds(int x, int y, int w, int h, bool *covered);
 		bool canReplayDirectDirtyRegions(int width, int height) const;
 		void translateNodeCommands(int node, int dx, int dy);
-		void translateSubtreeCommands(int node, int dx, int dy, bool paintOnly = false);
+		void translateSubtreeCommands(int node, int dx, int dy, bool paintOnly = false, bool descendantsOnly = false);
+		// A vertical drag of `node`'s subtree without translating every command
+		// each frame (render.cpp, LazyScroll). beginLazyScroll indexes a freshly
+		// recorded or caught-up list; lazyScrollBy adds a frame's move (false:
+		// translate instead); finishLazyScroll moves every command to where it now
+		// is, before anything else reads the list.
+		bool beginLazyScroll(int node);
+		bool lazyScrollBy(int node, int dy);
+		void finishLazyScroll();
 		// After translating a subtree in place, content that was fully outside the
 		// record-time clip (culled: no commands recorded) may now overlap the
 		// viewport. The retained list is then incomplete — replay would paint stale
@@ -364,6 +374,10 @@ void rootScrollImageHoldTick();
 		// full record. Returns true when such a reveal exists.
 		bool subtreeRevealsUnrecordedContent(int node, int width, int height) const;
 		bool rerecordNodeCommands(int node);
+		// A resized node's overflow clip (recorded right after its own range)
+		// follows its new box. False when the clip grew over a descendant the old
+		// clip culled: it has no commands, so only a full record can show it.
+		bool patchOverflowClip(int node);
 		// rerecordNodeCommands for a node recorded under recordNodeWithExpandedClip:
 		// the expanded-clip node's children see the coverage window, as they did then.
 		bool rerecordNodeCommandsWithExpandedClip(int node, int clipNode, int clipX0, int clipY0, int clipX1, int clipY1);
@@ -496,6 +510,16 @@ void rootScrollImageHoldTick();
 		// (LayoutBox::memo_pass). Must be called before each root layoutNode()
 		// so memo hits never leak across passes/frames.
 		void beginLayoutPass();
+		// The tree refresh's full relayout: like beginLayoutPass(), but the memo
+		// is kept between frames, so unchanged subtrees answer from it. The
+		// refresh invalidates entries from its dirty marks before the pass.
+		void beginRetainedLayoutPass();
+		void invalidateRetainedLayout(int id);
+		// Records the node's own direction/writing-mode signature for the kept
+		// memo; true when it differs from the one the last pass recorded.
+		bool retainedInheritedLayoutChanged(int id, uint8_t signature);
+		void invalidateAllRetainedLayout();
+		void releaseRetainedLayout();
 		void endLayoutPass();
 		void invalidateMemo(int id);
 		void resetNodeLayoutState(int id);
@@ -511,6 +535,15 @@ void rootScrollImageHoldTick();
 		static std::size_t memoEntryBytes();
 		// ESP: allocator usable bytes, including slack; host: requested payload.
 		static std::size_t memoPeakHeapBytes();
+		class RetainedPass {
+		public:
+			explicit RetainedPass(bool active = true) : active_(active) { if (active_) instance().beginRetainedLayoutPass(); }
+			~RetainedPass() { if (active_) instance().endLayoutPass(); }
+			RetainedPass(const RetainedPass &) = delete;
+			RetainedPass &operator=(const RetainedPass &) = delete;
+		private:
+			bool active_;
+		};
 		class Pass {
 		public:
 			explicit Pass(bool active = true) : active_(active) { if (active_) instance().beginLayoutPass(); }
@@ -528,13 +561,15 @@ void rootScrollImageHoldTick();
 		// absolute descendant's containing block escapes the scope, or the
 		// scope's own dims changed as a result (its content no longer fits the
 		// same box, so ancestors need reflow after all).
-		bool layoutNodeScoped(int scope, int treeRoot);
+		// A hidden absolute row can change height without resizing its list.
+		bool layoutNodeScoped(int scope, int treeRoot, bool measuringHiddenRow = false);
 		void repositionChildren(int id);
 		// The box `id`'s children were last laid out for in this pass (layout.cpp).
 		bool childrenLaidFor(int id) const;
 		void noteChildrenLaid(int id);
 		void settleChildren(int id);
 		void resolveAbsoluteCoords(int id, int parentX, int parentY);
+		void unresolveAbsoluteCoords(int id, int parentX, int parentY);
 		// True when `n` is an inline-level box (a span/text/image without an
 		// explicit block-level display) — the inline-formatting input that makes a
 		// plain block flow its children as a row (LayoutNodePass::
@@ -729,6 +764,16 @@ void rootScrollImageHoldTick();
 		static void configureAttribute(int node, const char *name, const char *value);
 		static int itemCount(int node);
 		static int virtualContentHeight(int node, int rowHeight);
+		static void updateWindow(int node, bool overscanOnly = false);
+#if GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH
+		static bool supportsBands(const Node &n, int width, int height)
+		{
+			const auto &box = n.layout;
+			return n.type == NodeType::VirtualList && box.x == 0 && box.width == width &&
+			       height <= GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH && box.y >= 0 &&
+			       box.y < height && box.height == height - box.y;
+		}
+#endif
 		// Last measured row height (first slot child's rendered CSS layout height),
 		// cached by virtualContentHeight(). Surfaced to the app as the element's
 		// `rowHeight` property so it positions slots from one source of truth.
@@ -736,7 +781,7 @@ void rootScrollImageHoldTick();
 		static int scrollTop(int node);
 		static int previousScrollTop(int node);
 		static int scrollMaxY(int node);
-		static bool setScrollTop(int node, int scrollTop);
+		static bool setScrollTop(int node, int scrollTop, bool momentum = false);
 		static void captureSnapshot(int node);
 	};
 

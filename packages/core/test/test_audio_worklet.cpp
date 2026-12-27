@@ -191,7 +191,8 @@ int main() {
   const auto beforeCancellationCapture = captures.load();
   media::track_inject_pcm(track.nativeHandle, mic.data(), mic.size());
   until("capture after playback cancellation", [&] { return captures > beforeCancellationCapture; });
-  assert(mixer.mix(pcm.data(), 512) > 0);
+  // The capture counter moves before the processed block reaches the mixer.
+  until("playback after cancellation", [&] { return mixer.mix(pcm.data(), 512) > 0; });
   mixer.didWrite(true);
 
   // A port transferred to the worklet talks directly to a network realm. Main

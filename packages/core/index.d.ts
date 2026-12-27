@@ -35,6 +35,15 @@ declare global {
   type int32 = number & { readonly [__gea_i32_brand]?: never }
 }
 
+declare const __gea_fixed_brand: unique symbol
+declare global {
+  /** Signed Q format. Immutable locals quantize once on initialization.
+   * Nearest, ties toward positive infinity, then wrap to 32 bits. */
+  type fixed<Width extends 32, Fraction extends number> = number & {
+    readonly [__gea_fixed_brand]?: readonly ['gea.fixed.v1', Width, Fraction]
+  }
+}
+
 // Opt-in single-precision float. Structurally a `number` (assign/read without
 // casts), but where a binding, parameter, field, or return is annotated `f32`,
 // geatsc lowers it to `gea_f32` (a `float`) and computes on the hardware FPU
@@ -56,7 +65,11 @@ declare global {
   }
 }
 
-export interface GeaJsxElement {}
+declare const geaJsxElementBrand: unique symbol
+
+export interface GeaJsxElement {
+  readonly [geaJsxElementBrand]: true
+}
 
 export interface GeaJsxElementChildrenAttribute {
   children: {}
@@ -92,6 +105,20 @@ export interface GeaIntrinsicElements {
   h4: NativeViewProps
   h5: NativeViewProps
   h6: NativeViewProps
+  aside: NativeViewProps
+  header: NativeViewProps
+  footer: NativeViewProps
+  main: NativeViewProps
+  nav: NativeViewProps
+  section: NativeViewProps
+  article: NativeViewProps
+  table: NativeViewProps
+  thead: NativeViewProps
+  tbody: NativeViewProps
+  tfoot: NativeViewProps
+  tr: NativeViewProps
+  th: TableCellProps
+  td: TableCellProps
   audio: AudioProps
   video: VideoProps
   button: NativeButtonProps
@@ -113,8 +140,21 @@ export interface GeaIntrinsicElements {
   'toolbar-item': NativeShellProps
   'toolbar-space': NativeShellProps
   'toolbar-search': NativeShellProps
+  // A text field in the middle of a window's toolbar: it sets its own `value`,
+  // fires `onInput` as the user types and `onKeyDown` (keyCode 13) on Return.
+  'toolbar-field': NativeShellProps & { value?: string; placeholder?: string }
+  // A window toolbar's tab strip and text field in one: each `<toolbar-tab>` is a
+  // pill and the selected one (`data-active="true"`) holds the field.
+  'toolbar-tabs': NativeShellProps & { value?: string; placeholder?: string }
+  'toolbar-tab': NativeShellProps
+  'toolbar-tab-close': NativeShellProps
+  // A fixed space in a window toolbar: the buttons either side sit on separate glass.
+  'toolbar-gap': NativeShellProps
   // An SF Symbol (`data-symbol="play.fill"`) tinted by the CSS color; on macOS an NSImageView.
-  symbol: NativeShellProps
+  symbol: NativeShellProps | SvgRootProps
+  // The system's glass material behind its children; on macOS 26 an
+  // NSGlassEffectView (Liquid Glass) whose corner radius is the CSS border-radius.
+  glass: NativeShellProps
   // Inline SVG (engine/ui/svg_element.h): every element is a real node, styled
   // by class and inline style and hit-tested by its geometry.
   svg: SvgRootProps
@@ -126,7 +166,42 @@ export interface GeaIntrinsicElements {
   circle: SvgCircleProps
   ellipse: SvgEllipseProps
   rect: SvgRectProps
+  text: SvgTextProps
   defs: SvgGroupProps
+  use: SvgReferenceProps
+  image: SvgReferenceProps
+  foreignObject: SvgRectProps
+  clipPath: SvgGroupProps & { clipPathUnits?: SvgUnits }
+  mask: SvgRectProps & { maskUnits?: SvgUnits; maskContentUnits?: SvgUnits; 'mask-type'?: 'alpha' | 'luminance' }
+  marker: SvgRootProps & {
+    markerUnits?: 'userSpaceOnUse' | 'strokeWidth'
+    markerWidth?: SvgNumber
+    markerHeight?: SvgNumber
+    refX?: SvgNumber
+    refY?: SvgNumber
+    orient?: SvgNumber
+  }
+  pattern: SvgRootProps & SvgRectProps & {
+    patternUnits?: SvgUnits
+    patternContentUnits?: SvgUnits
+    patternTransform?: string
+  }
+  radialGradient: SvgCircleProps & {
+    gradientUnits?: SvgUnits
+    gradientTransform?: string
+    spreadMethod?: 'pad' | 'repeat' | 'reflect'
+    href?: string
+  }
+  filter: SvgRectProps & { 'color-interpolation-filters'?: 'sRGB' | 'linearRGB' }
+  feMerge: SvgFilterProps
+  feMergeNode: SvgFilterProps
+  feBlend: SvgFilterProps & { mode?: 'normal' | 'multiply' | 'screen' | 'darken' | 'lighten' }
+  feComposite: SvgFilterProps & { operator?: 'over' | 'in' | 'out' | 'atop' | 'xor' }
+  feFlood: SvgFilterProps & { 'flood-color'?: string; 'flood-opacity'?: SvgNumber }
+  feGaussianBlur: SvgFilterProps & { stdDeviation?: SvgNumber }
+  feOffset: SvgOffsetProps
+  feDropShadow: SvgOffsetProps & { stdDeviation?: SvgNumber; 'flood-color'?: string; 'flood-opacity'?: SvgNumber }
+  feColorMatrix: SvgFilterProps & { type?: 'matrix'; values?: string }
   linearGradient: SvgLinearGradientProps
   stop: SvgStopProps
   title: SvgGroupProps
@@ -166,6 +241,18 @@ export interface GeaHTMLIFrameElementInterface {
   [Symbol.hasInstance](value: unknown): boolean
 }
 
+export interface GeaHTMLInputElementInterface {
+  [Symbol.hasInstance](value: unknown): boolean
+}
+
+export interface GeaHTMLTextAreaElementInterface {
+  [Symbol.hasInstance](value: unknown): boolean
+}
+
+export interface GeaHTMLCanvasElementInterface {
+  [Symbol.hasInstance](value: unknown): boolean
+}
+
 export interface GeaWindow {
   /** @gea-host-call-ordinary-or-null */
   getSelection(this: GeaWindow): GeaDocumentSelection
@@ -174,6 +261,9 @@ export interface GeaWindow {
   readonly AnimationEvent?: undefined
   readonly TransitionEvent?: undefined
   readonly HTMLIFrameElement: GeaHTMLIFrameElementInterface
+  readonly HTMLInputElement: GeaHTMLInputElementInterface
+  readonly HTMLTextAreaElement: GeaHTMLTextAreaElementInterface
+  readonly HTMLCanvasElement: GeaHTMLCanvasElementInterface
   readonly attachEvent?: undefined
   readonly detachEvent?: undefined
   readonly window: GeaWindow
@@ -186,7 +276,14 @@ export interface GeaWindow {
   readonly innerHeight: number
   readonly scrollX: number
   readonly scrollY: number
+  readonly devicePixelRatio: number
   scrollTo(this: GeaWindow, x: number, y: number): void
+  setTimeout(callback: () => void, delayMs?: number): number
+  setTimeout(callback: (value: undefined) => void, delayMs?: number): number
+  clearTimeout(id?: number): void
+  setInterval(callback: () => void, delayMs?: number): number
+  clearInterval(id?: number): void
+  requestAnimationFrame(callback: (timestampMs: int) => void): number
   addEventListener<K extends keyof GeaWindowEventMap>(type: K, listener: (event: GeaWindowEventMap[K]) => void, options?: boolean | WindowEventListenerOptions): void
   removeEventListener<K extends keyof GeaWindowEventMap>(type: K, listener: (event: GeaWindowEventMap[K]) => void, options?: boolean | WindowEventListenerOptions): void
   /** Listener objects are rejected by the native host with TypeError. */
@@ -196,6 +293,7 @@ export interface GeaWindow {
 }
 
 declare global {
+  // `const`: the compiler binds a host global only where the program cannot reassign it.
   const document: Document
   const window: GeaWindow
   interface GeaResourceTiming {
@@ -225,6 +323,24 @@ declare global {
   }
   /** Current scale from CSS pixels to display pixels. */
   const devicePixelRatio: number
+  interface CanvasPattern { setTransform(transform?: CanvasTransform): void }
+  interface CanvasGradient {
+    addColorStop(offset: number, color: string): void
+  }
+  class Path2D {
+    constructor(path?: Path2D | string)
+    addPath(path: Path2D, transform?: CanvasTransform): void
+    arc(x: number, y: number, radius: number, startAngle: number, endAngle: number, counterclockwise?: boolean): void
+    arcTo(x1: number, y1: number, x2: number, y2: number, radius: number): void
+    ellipse(x: number, y: number, radiusX: number, radiusY: number, rotation: number, startAngle: number, endAngle: number, counterclockwise?: boolean): void
+    roundRect(x: number, y: number, width: number, height: number, radii?: number | CanvasRadius | readonly (number | CanvasRadius)[]): void
+    bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number): void
+    quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void
+    moveTo(x: number, y: number): void
+    lineTo(x: number, y: number): void
+    rect(x: number, y: number, width: number, height: number): void
+    closePath(): void
+  }
   class DOMRect {
     /** @gea-host-fresh-ordinary-result */
     constructor(x?: number, y?: number, width?: number, height?: number)
@@ -271,6 +387,8 @@ declare global {
     log(message: string): void
     /** @gea-host-string-coercion-only */
     error(message: string): void
+    /** Written to stderr, as `error` is. @gea-host-string-coercion-only */
+    warn(message: string): void
   }
   const console: Console
 
@@ -312,7 +430,7 @@ declare global {
    */
   function setInterval(callback: () => void, delayMs?: number): number
   /** @gea-host-no-property-writes */
-  function clearInterval(id: number): void
+  function clearInterval(id?: number): void
 
   /**
    * A colour already in this board's NATIVE pixel format (RGB565 on the amoled,
@@ -346,15 +464,24 @@ declare global {
   interface CanvasRenderingContext2D {
     drawImage(image: GeaEmbeddedImage, dx: number, dy: number): void
     drawImage(image: GeaEmbeddedImage, dx: number, dy: number, width: number, height: number): void
+    drawImage(image: GeaCanvasElement, dx: number, dy: number): void
+    drawImage(image: GeaCanvasElement, dx: number, dy: number, width: number, height: number): void
+    drawImage(
+      image: GeaCanvasElement,
+      sx: number,
+      sy: number,
+      sw: number,
+      sh: number,
+      dx: number,
+      dy: number,
+      dw: number,
+      dh: number,
+    ): void
     // Draw an image masked to a circle inscribed in the destination box. Lets an
     // OPAQUE image (a JPEG, which has no alpha channel) render as a round tile
     // with no alpha plane: the blit skips the pixels outside the shape rather
     // than blending them. A square opaque tile would otherwise paint its
     // corners over whatever it overlaps.
-    // Width in px of `text` in the context's CURRENT font. textAlign is a no-op
-    // on this canvas and fillText anchors the TOP-LEFT at (x, y), so centring
-    // means subtracting half of this.
-    measureText(text: string): number
     // Offset from fillText's y anchor to the vertical CENTRE of the text's ink.
     // fillText anchors the top of the line box, which carries ascender and
     // descender the glyphs do not fill, so subtracting half the font size sags.
@@ -499,6 +626,11 @@ export interface Style {
   fillRule?: 'nonzero' | 'evenodd'
   pointerEvents?: 'auto' | 'none' | 'visiblePainted' | 'painted' | 'fill' | 'stroke' | 'all'
   blinkInterval?: number
+  border?: string
+  borderTop?: string
+  borderRight?: string
+  borderBottom?: string
+  borderLeft?: string
   borderWidth?: StyleLength
   /** CSS initial value is `none`: a borderWidth without a drawing style takes no space and paints nothing. */
   borderStyle?: 'none' | 'hidden' | 'solid' | 'dashed' | 'dotted' | 'double' | 'groove' | 'ridge' | 'inset' | 'outset'
@@ -522,6 +654,7 @@ export interface Style {
   translateY?: StyleLength
   transformOrigin?: string
   filter?: string
+  boxShadow?: string
 }
 
 export interface DataAttributes {
@@ -695,8 +828,6 @@ export interface Element extends Node {
   /** @gea-host-inert-read */
   readonly namespaceURI: string | null
   readonly prefix: string | null
-  /** String event attributes do not install inline JavaScript handlers. */
-  readonly oninput: null
   /**
    * @gea-host-read-ordinary-result
    * @gea-host-inert-read
@@ -706,9 +837,10 @@ export interface Element extends Node {
   /** Bounded native selector grammar; malformed/unsupported selectors refuse. */
   matches(selector: string): boolean
   closest<E extends Element = Element>(selector: string): E | null
-  querySelector(selector: string): Element | null
+  /** @gea-host-no-property-writes */
+  querySelector<E extends Element = Element>(selector: string): E | null
   /** @gea-host-fresh-ordinary-result */
-  querySelectorAll(selector: string): readonly Element[]
+  querySelectorAll<E extends Element = Element>(selector: string): readonly E[]
   className: string
   readonly children: readonly Element[]
   readonly classList: DOMTokenList
@@ -734,6 +866,8 @@ export interface Element extends Node {
   // `Tree::setActiveInput` (engine/ui/node.cpp).
   focus(options?: FocusOptions): void
   blur(): void
+  setPointerCapture(pointerId: number): void
+  releasePointerCapture(pointerId: number): void
 }
 
 /** Minimal native text input backed by a live NodeHandle allocation.
@@ -743,6 +877,7 @@ export interface InputElement extends Element {
   /** Reflects the HTML input type keyword, defaulting to text. */
   readonly type: string
   disabled: boolean
+  select(): void
 }
 
 /** Native button attributes backed by the live node allocation. */
@@ -752,11 +887,9 @@ export interface ButtonElement extends Element {
 
 export interface VirtualListElement extends Element {
   /**
-   * Measured row height in CSS px — the rendered layout height of the first
-   * slot child (driven entirely by the slot template's CSS). Read this to
-   * position/window the recycled slots from one source of truth instead of
-   * recomputing an item height in JS and hand-syncing it to the CSS. 0 until
-   * the first slot has been laid out.
+   * Fixed item height or the initial average measured by the lazy recycler,
+   * in native pixels. Manual lists report their first slot's measured height.
+   * Zero before layout.
    */
   readonly rowHeight: number
 }
@@ -793,9 +926,15 @@ export interface Document {
    * @gea-host-read-ordinary-or-null
    */
   readonly activeElement: Element | null
-  /** @gea-host-call-ordinary-or-null */
-  getElementById(id: string): Element | null
-  /** @gea-host-call-ordinary-or-null */
+  /**
+   * @gea-host-call-ordinary-or-null
+   * @gea-host-no-property-writes
+   */
+  getElementById(id: string): globalThis.HTMLElement | null
+  /**
+   * @gea-host-call-ordinary-or-null
+   * @gea-host-no-property-writes
+   */
   querySelector(selector: string): Element | null
   /** @gea-host-fresh-ordinary-result */
   querySelectorAll(selector: string): readonly Element[]
@@ -806,6 +945,7 @@ export interface Document {
    * @gea-host-fresh-result-no-enumerable-own-properties
    * @gea-host-fresh-result-default-primitive-coercion
    * @gea-host-fresh-result-absent-property push
+   * @gea-host-no-property-writes
    */
   createElement(tag: 'input'): InputElement
   /**
@@ -813,6 +953,7 @@ export interface Document {
    * @gea-host-fresh-result-no-enumerable-own-properties
    * @gea-host-fresh-result-default-primitive-coercion
    * @gea-host-fresh-result-absent-property push
+   * @gea-host-no-property-writes
    */
   createElement(tag: 'button'): ButtonElement
   /**
@@ -820,6 +961,15 @@ export interface Document {
    * @gea-host-fresh-result-no-enumerable-own-properties
    * @gea-host-fresh-result-default-primitive-coercion
    * @gea-host-fresh-result-absent-property push
+   * @gea-host-no-property-writes
+   */
+  createElement(tag: 'canvas'): GeaCanvasElement
+  /**
+   * @gea-host-fresh-ordinary-result
+   * @gea-host-fresh-result-no-enumerable-own-properties
+   * @gea-host-fresh-result-default-primitive-coercion
+   * @gea-host-fresh-result-absent-property push
+   * @gea-host-no-property-writes
    */
   createElement(tag: 'audio'): HTMLAudioElement
   /**
@@ -827,6 +977,7 @@ export interface Document {
    * @gea-host-fresh-result-no-enumerable-own-properties
    * @gea-host-fresh-result-default-primitive-coercion
    * @gea-host-fresh-result-absent-property push
+   * @gea-host-no-property-writes
    */
   createElement(tag: 'video'): HTMLVideoElement
   /**
@@ -834,6 +985,7 @@ export interface Document {
    * @gea-host-fresh-result-no-enumerable-own-properties
    * @gea-host-fresh-result-default-primitive-coercion
    * @gea-host-fresh-result-absent-property push
+   * @gea-host-no-property-writes
    */
   createElement(tag: 'virtual-list'): VirtualListElement
   /**
@@ -841,6 +993,7 @@ export interface Document {
    * @gea-host-fresh-result-no-enumerable-own-properties
    * @gea-host-fresh-result-default-primitive-coercion
    * @gea-host-fresh-result-absent-property push
+   * @gea-host-no-property-writes
    */
   createElement(tag: string): Element
   /**
@@ -886,6 +1039,10 @@ export interface PointerEvent extends Event {
   readonly pageY: number
   readonly screenX: number
   readonly screenY: number
+  readonly altKey: boolean
+  readonly ctrlKey: boolean
+  readonly metaKey: boolean
+  readonly shiftKey: boolean
 }
 
 export interface PressEvent extends PointerEvent {
@@ -988,6 +1145,7 @@ export interface WheelEvent extends PointerEvent {
  */
 export interface GeaEventMap {
   click: PressEvent
+  dblclick: PressEvent
   touchstart: TouchEvent
   touchmove: TouchEvent
   touchend: TouchEvent
@@ -1042,6 +1200,7 @@ export interface NativeTouchEventAttributes {
 
 export interface NativeEventAttributes extends NativeTouchEventAttributes {
   click?: PressHandler
+  dblclick?: PressHandler
   input?: (event: InputEvent) => void
   /** Committed user value change; distinct from intermediate input. */
   change?: (event: InputEvent) => void
@@ -1052,6 +1211,7 @@ export interface NativeEventAttributes extends NativeTouchEventAttributes {
   /** Text services and app-owned editors may dispatch input on ordinary views. */
   onInput?: (event: InputEvent) => void
   onClick?: PressHandler
+  onDblClick?: PressHandler
   onPress?: PressHandler
   onKeyDown?: (event: KeyEvent) => void
   onKeyUp?: (event: KeyEvent) => void
@@ -1065,9 +1225,9 @@ export interface InputEventTarget extends Element {
   value: string
 }
 
-export interface InputEvent {
-  target: InputEventTarget
-  currentTarget: InputEventTarget
+export interface InputEvent extends Event {
+  readonly target: InputEventTarget
+  readonly currentTarget: InputEventTarget
 }
 
 export interface KeyEvent extends Event {
@@ -1096,10 +1256,17 @@ export interface ViewProps extends DataAttributes {
   children?: any
 }
 
+/** A table cell: the columns and rows it covers in its table's grid. */
+export interface TableCellProps extends NativeViewProps {
+  colspan?: number | string
+  rowspan?: number | string
+}
+
 export interface NativeViewProps extends DataAttributes, NativeEventAttributes {
   key?: string | number
   /** Accepted on both targets so a shared component can carry it; the native tree has no accessibility layer and ignores it. */
   role?: string
+  title?: string
   id?: string
   class?: ClassValue
   style?: Style
@@ -1132,8 +1299,26 @@ export interface NativeViewProps extends DataAttributes, NativeEventAttributes {
 export interface TextProps extends NativeViewProps {}
 
 type SvgNumber = number | string
+type SvgUnits = 'userSpaceOnUse' | 'objectBoundingBox'
+export interface SvgFilterProps extends SvgPresentationProps { in?: string; in2?: string; result?: string }
+export interface SvgOffsetProps extends SvgFilterProps { dx?: SvgNumber; dy?: SvgNumber }
+export interface SvgReferenceProps extends SvgRectProps {
+  href?: string
+  'xlink:href'?: string
+  preserveAspectRatio?: string
+}
 /** Presentation attributes every SVG element accepts; CSS overrides them. */
 export interface SvgPresentationProps extends DataAttributes, NativeEventAttributes {
+  'clip-path'?: string
+  'clip-rule'?: 'nonzero' | 'evenodd'
+  mask?: string
+  filter?: string
+  marker?: string
+  'marker-start'?: string
+  'marker-mid'?: string
+  'marker-end'?: string
+  'stroke-dasharray'?: string
+  'stroke-dashoffset'?: SvgNumber
   key?: string | number
   id?: string
   class?: ClassValue
@@ -1157,6 +1342,7 @@ export interface SvgPresentationProps extends DataAttributes, NativeEventAttribu
   'pointer-events'?: 'auto' | 'none' | 'visiblePainted' | 'painted' | 'fill' | 'stroke' | 'all'
 }
 export interface SvgRootProps extends SvgPresentationProps {
+  overflow?: 'visible' | 'hidden'
   width?: SvgNumber
   height?: SvgNumber
   viewBox?: string
@@ -1171,6 +1357,17 @@ export interface SvgCircleProps extends SvgPresentationProps { cx?: SvgNumber; c
 export interface SvgEllipseProps extends SvgPresentationProps { cx?: SvgNumber; cy?: SvgNumber; rx?: SvgNumber; ry?: SvgNumber }
 export interface SvgRectProps extends SvgPresentationProps {
   x?: SvgNumber; y?: SvgNumber; width?: SvgNumber; height?: SvgNumber; rx?: SvgNumber; ry?: SvgNumber
+}
+export interface SvgTextProps extends SvgPresentationProps {
+  x?: SvgNumber
+  y?: SvgNumber
+  dx?: SvgNumber
+  dy?: SvgNumber
+  'text-anchor'?: 'start' | 'middle' | 'end'
+  'dominant-baseline'?: 'auto' | 'middle' | 'central' | 'hanging' | 'alphabetic'
+  'font-size'?: SvgNumber
+  'font-family'?: string
+  'font-weight'?: string | number
 }
 // A paint server for fill/stroke="url(#id)": x1..y2 are fractions of the
 // painted shape's box (objectBoundingBox, the default) or user-space units.
@@ -1187,12 +1384,15 @@ export interface SvgStopProps extends SvgPresentationProps {
 export interface GeaNode extends Node {}
 export interface GeaElement extends Element {}
 
-export interface GeaCanvasElement extends GeaElement {
+export interface GeaCanvasElement extends globalThis.HTMLElement {
+  width: number
+  height: number
   getContext(kind: '2d'): CanvasRenderingContext2D
 }
 
 export interface CanvasProps extends DataAttributes, NativeEventAttributes {
   id?: string
+  title?: string
   class?: ClassValue
   style?: Style
   width?: number | string
@@ -1374,7 +1574,13 @@ export interface ImageProps extends DataAttributes {
   onFrame?: (frame: number) => void
 }
 
+export interface CanvasImageSettings {
+  colorSpace?: 'srgb' | 'display-p3'
+  pixelFormat?: 'rgba-unorm8' | 'rgba-float16'
+}
 export interface ImageData {
+  readonly colorSpace: string
+  readonly pixelFormat: string
   readonly width: number
   readonly height: number
   readonly data: Uint8ClampedArray
@@ -1531,12 +1737,11 @@ export class Component<RootElement extends GeaElement = GeaElement, Props = void
   onAfterRender(): void
 }
 
-// Opt-in base for a component that holds its OWN reactive state — its instance
-// fields are reactive and its methods/getters can mutate/derive them, so a
-// component can be self-contained without a separate `Store` singleton. On the
-// embedded target this compiles to a lean component-as-store (typed state +
-// compile-time-wired reactivity), so plain `Component` subclasses keep zero
-// reactive overhead. Extend this only when the component manages its own state.
+// The same class as `Component`, kept so existing code compiles. Every
+// component's fields are reactive, as on the web: on native the compiler makes
+// a field a reactive cell exactly when a template can read it, and leaves every
+// other field a plain member, so a component pays only for the state its screen
+// shows. Extending this instead of `Component` changes nothing.
 export class ReactiveComponent<
   RootElement extends GeaElement = GeaElement,
   Props = void,
@@ -1861,10 +2066,82 @@ export interface AudioController {
 
 export declare const Audio: AudioController
 
+export interface TextMetrics {
+  readonly actualBoundingBoxAscent: number
+  readonly actualBoundingBoxDescent: number
+  readonly actualBoundingBoxLeft: number
+  readonly actualBoundingBoxRight: number
+  readonly alphabeticBaseline: number
+  readonly fontBoundingBoxAscent: number
+  readonly fontBoundingBoxDescent: number
+  readonly hangingBaseline: number
+  readonly ideographicBaseline: number
+
+  readonly width: number
+}
+
+export interface CanvasRadius { x?: number; y?: number }
+
+export interface CanvasTransform {
+  m11?: number; m12?: number; m21?: number; m22?: number; m41?: number; m42?: number
+  a?: number; b?: number; c?: number; d?: number; e?: number; f?: number
+}
+
+export interface CanvasMatrix {
+  readonly a: number; readonly b: number; readonly c: number; readonly d: number; readonly e: number; readonly f: number
+  readonly m11: number; readonly m12: number; readonly m21: number; readonly m22: number; readonly m41: number; readonly m42: number
+  readonly is2D: boolean; readonly isIdentity: boolean
+}
+export interface CanvasAttributes {
+  alpha: boolean; desynchronized: boolean; willReadFrequently: boolean; colorSpace: string; colorType: string
+}
 export interface CanvasRenderingContext2D {
-  createImageData(width: number, height: number): ImageData
+  direction: string
+  lang: string
+  fontStretch: string
+  fontKerning: string
+  fontVariantCaps: string
+  textRendering: string
+  letterSpacing: string
+  wordSpacing: string
+  imageSmoothingEnabled: boolean
+  imageSmoothingQuality: string
+  filter: string
+  reset(): void
+  drawFocusIfNeeded(element: GeaElement): void
+  drawFocusIfNeeded(path: Path2D, element: GeaElement): void
+  drawElementImage(element: GeaCanvasElement, dx: number, dy: number, options?: object): void
+  drawElementImage(element: GeaCanvasElement, dx: number, dy: number, dw: number, dh: number, options?: object): void
+  drawElementImage(element: GeaCanvasElement, sx: number, sy: number, sw: number, sh: number, dx: number, dy: number, options?: object): void
+  drawElementImage(element: GeaCanvasElement, sx: number, sy: number, sw: number, sh: number, dx: number, dy: number, dw: number, dh: number, options?: object): void
+  isContextLost(): boolean
+  readonly canvas: GeaCanvasElement
+  getContextAttributes(): CanvasAttributes
+  getTransform(): CanvasMatrix
+  isPointInPath(x: number, y: number, rule?: 'nonzero' | 'evenodd'): boolean
+  isPointInPath(path: Path2D, x: number, y: number, rule?: 'nonzero' | 'evenodd'): boolean
+  isPointInStroke(x: number, y: number): boolean
+  isPointInStroke(path: Path2D, x: number, y: number): boolean
+  getImageData(sx: number, sy: number, sw: number, sh: number, settings?: CanvasImageSettings): ImageData
+  createPattern(image: GeaCanvasElement | GeaEmbeddedImage | OffscreenCanvas, repetition: string): CanvasPattern | null
+  createLinearGradient(x0: number, y0: number, x1: number, y1: number): CanvasGradient
+  createRadialGradient(x0: number, y0: number, r0: number, x1: number, y1: number, r1: number): CanvasGradient
+  createConicGradient(startAngle: number, x: number, y: number): CanvasGradient
+  shadowColor: string
+  shadowBlur: number
+  shadowOffsetX: number
+  shadowOffsetY: number
+  globalCompositeOperation: string
+  lineCap: 'butt' | 'round' | 'square'
+  lineJoin: 'miter' | 'round' | 'bevel'
+  lineDashOffset: number
+  miterLimit: number
+  setTransform(transform?: CanvasTransform): void
+  createImageData(image: ImageData): ImageData
+  createImageData(width: number, height: number, settings?: CanvasImageSettings): ImageData
   putImageData(image: ImageData, dx: number, dy: number): void
   putImageData(image: ImageData, dx: number, dy: number, dirtyX: number, dirtyY: number, dirtyWidth: number, dirtyHeight: number): void
+  drawImage(image: OffscreenCanvas, dx: number, dy: number): void
   drawImage(image: OffscreenCanvas, dx: number, dy: number, width: number, height: number): void
   /** @internal Compiler-only operations for a closed image producer. */
   __createPackedImage(width: number, height: number): ImageData
@@ -1872,8 +2149,8 @@ export interface CanvasRenderingContext2D {
   __storeOpaque(image: ImageData, index: number, r: number, g: number, b: number): void
   /** @internal */
   __drawPixels(image: ImageData, dx: number, dy: number, width: number, height: number): void
-  fillStyle: string | number
-  strokeStyle: string | number
+  fillStyle: string | number | CanvasGradient | CanvasPattern
+  strokeStyle: string | number | CanvasGradient | CanvasPattern
   globalAlpha: number
   lineWidth: number
   font: string
@@ -1926,17 +2203,35 @@ export interface CanvasRenderingContext2D {
     count?: number,
   ): void
   beginPath(): void
-  arc(x: number, y: number, radius: number, startAngle: number, endAngle: number): void
+  arc(x: number, y: number, radius: number, startAngle: number, endAngle: number, counterclockwise?: boolean): void
+  arcTo(x1: number, y1: number, x2: number, y2: number, radius: number): void
+  ellipse(x: number, y: number, radiusX: number, radiusY: number, rotation: number, startAngle: number, endAngle: number, counterclockwise?: boolean): void
+  roundRect(x: number, y: number, width: number, height: number, radii?: number | CanvasRadius | readonly (number | CanvasRadius)[]): void
+  bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number): void
+  quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void
   moveTo(x: number, y: number): void
   lineTo(x: number, y: number): void
+  rect(x: number, y: number, width: number, height: number): void
   closePath(): void
-  fill(): void
-  stroke(): void
-  fillText(text: string, x: number, y: number): void
-  // Width in px of `text` in the context's CURRENT font. textAlign is a no-op
-  // on this canvas and fillText anchors the TOP-LEFT at (x, y), so centring
-  // means subtracting half of this.
-  measureText(text: string): number
+  fill(fillRule?: 'nonzero' | 'evenodd'): void
+  fill(path: Path2D, fillRule?: 'nonzero' | 'evenodd'): void
+  stroke(path?: Path2D): void
+  clip(fillRule?: 'nonzero' | 'evenodd'): void
+  clip(path: Path2D, fillRule?: 'nonzero' | 'evenodd'): void
+  save(): void
+  restore(): void
+  setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void
+  resetTransform(): void
+  transform(a: number, b: number, c: number, d: number, e: number, f: number): void
+  scale(x: number, y: number): void
+  translate(x: number, y: number): void
+  rotate(radians: number): void
+  setLineDash(segments: readonly number[]): void
+  getLineDash(): number[]
+  fillText(text: string, x: number, y: number, maxWidth?: number): void
+  strokeText(text: string, x: number, y: number, maxWidth?: number): void
+  // Width in px of `text` in the context's CURRENT font.
+  measureText(text: string): TextMetrics
   // Offset from fillText's y anchor to the vertical CENTRE of the text's ink.
   // fillText anchors the top of the line box, which carries ascender and
   // descender the glyphs do not fill, so subtracting half the font size sags.
@@ -1955,6 +2250,19 @@ export interface CanvasRenderingContext2D {
   restoreBackground(x: number, y: number, width: number, height: number): void
   drawImage(image: GeaEmbeddedImage, dx: number, dy: number): void
   drawImage(image: GeaEmbeddedImage, dx: number, dy: number, width: number, height: number): void
+  drawImage(image: GeaCanvasElement, dx: number, dy: number): void
+  drawImage(image: GeaCanvasElement, dx: number, dy: number, width: number, height: number): void
+  drawImage(
+    image: GeaCanvasElement | GeaEmbeddedImage | OffscreenCanvas,
+    sx: number,
+    sy: number,
+    sw: number,
+    sh: number,
+    dx: number,
+    dy: number,
+    dw: number,
+    dh: number,
+  ): void
   // Draw an image masked to a circle inscribed in the destination box. Lets an
   // OPAQUE image (a JPEG, which has no alpha channel) render as a round tile
   // with no alpha plane: the blit skips the pixels outside the shape rather
@@ -2016,6 +2324,23 @@ export interface CanvasRenderingContext2D {
   // or bilinear sampling at 2×2 block centres. Clear to the current fillStyle
   // first: flat blocks of that colour may be skipped.
   drawImageData(image: ImageData565, dx: number, dy: number, width: number, height: number, bilinearBlocksOnFill?: boolean): void
+  /**
+   * Repaint the whole canvas from code, a strip of rows at a time: `paint` is
+   * called from the top down with `rows` rows starting at `y`, and fills
+   * `pixels` with that many canvas widths of standard RGB565 words. Whatever
+   * the batch drew before is covered; what it draws afterwards lands on top.
+   *
+   * On a display that is sent in strips, a batch's `paint` runs inside
+   * `endBatch()`, straight into the transfer buffers, so a full-screen effect
+   * needs no frame buffer. `paint` may run again for the same frame (a
+   * screenshot does), so it must only read what it draws from, and `pixels` is
+   * valid only during the call.
+   *
+   * `changed` names the rows that differ from the last `drawRows`, as up to four
+   * pairs of a first row and the row after the last. A display then sends only
+   * those, but `paint` may still be asked for any other row.
+   */
+  drawRows(paint: (pixels: Uint16Array, y: number, rows: number) => void, changed?: Int32Array): void
   /** Draw only the dirty rectangle of an `ImageData565`, at (dx + dirtyX, dy + dirtyY). */
   putImageData(
     image: ImageData565,
@@ -2068,6 +2393,41 @@ export interface DisplayEpaperRefreshConfig {
    * fullRefreshEveryPartials to clear ghosting. Omit to leave unchanged.
    */
   fullOnCover?: boolean
+  /**
+   * Per-pixel drive on e-paper panels that support it (SSD1681). Instead of
+   * running the partial waveform over the whole image, only pixels whose
+   * value changed are driven, in short ~20 ms scans that repeat until each
+   * has had its pulses; the panel's analog supply is off whenever nothing is
+   * left to drive. Motion is faster, at the cost of slightly lighter blacks;
+   * the board's docs give its measured scan rate. Turning it off finishes
+   * the pulses in flight and returns to the waveform without a flash. While
+   * it is on, epaperFullRefresh() re-drives every pixel for its full pulse
+   * budget, which clears leftover gray without flashing; the driver still
+   * runs a flashing full refresh by itself (see pixelDriveCleanScans and
+   * pixelDriveHardCapScans). Ignored while grayscale is on.
+   * Omit to leave unchanged.
+   */
+  pixelDrive?: boolean
+  /**
+   * Pixel drive's cleaning flash, counted in scans: once this many scans have
+   * run since the last full refresh, the next moment nothing is left to drive
+   * gets a flashing full refresh, which clears the ghosting short drives build
+   * up. Continuous animation postpones it; pixelDriveHardCapScans bounds that.
+   * 0 turns it off. The board sets the default (2400 on the Waveshare
+   * ESP32-S3-ePaper-1.54). Omit to leave unchanged. Counted in whole scans: a
+   * fraction rounds up, values above 2147483647 clamp to it, and a negative,
+   * NaN or infinite value is ignored.
+   */
+  pixelDriveCleanScans?: number
+  /**
+   * The bound on pixelDriveCleanScans: once this many scans have run since the
+   * last full refresh, the flash runs even while pixels are still being
+   * driven, so a non-stop animation is still cleaned. 0 turns the bound off,
+   * so only an idle screen is cleaned. The board sets the default (7200 on the
+   * Waveshare ESP32-S3-ePaper-1.54). Omit to leave unchanged. Same whole-scan
+   * rules as pixelDriveCleanScans.
+   */
+  pixelDriveHardCapScans?: number
 }
 
 export type DisplayOrientation =
@@ -2426,6 +2786,108 @@ export interface EspNowController {
 }
 export declare const EspNow: EspNowController
 
+export interface Ieee802154Options {
+  /** 11 to 26, in the 2.4 GHz band. */
+  channel: number
+  /** The network's PAN id. Defaults to 0xffff, the broadcast PAN. */
+  panId?: number
+  /** This radio's 16-bit address in that PAN. Defaults to 0xffff, none. */
+  address?: number
+  /** Transmit power in dBm. Defaults to 10. */
+  transmitPower?: number
+  /** Receive every frame on the channel, not only those for this PAN and address. */
+  promiscuous?: boolean
+}
+
+/**
+ * What became of the frame handed to send(). 'sent' went out without asking
+ * for an acknowledgement; 'busy' found the channel taken and was not sent.
+ */
+export type Ieee802154SendStatus = 'none' | 'pending' | 'sent' | 'acknowledged' | 'busy' | 'unacknowledged' | 'failed'
+
+/**
+ * The IEEE 802.15.4 radio Thread and Zigbee run on, at the level of its own
+ * frames: a frame is the MAC header and payload, without the two checksum bytes
+ * the radio adds and checks. The Thread and Zigbee protocols are not included.
+ * Boards without the radio return false/-1.
+ */
+export interface Ieee802154Controller {
+  /** Whether this firmware has the radio. */
+  available(): boolean
+  open(options: Ieee802154Options): boolean
+  isOpen(): boolean
+  close(): void
+  setChannel(channel: number): boolean
+  /** This radio's own 64-bit address, first byte first on the air; empty while closed. */
+  extendedAddress(): Uint8Array
+  /** Whole frame, at most 125 bytes: its length, 0 while one is still going out, -1 for invalid/closed. */
+  send(frame: Uint8Array): number
+  sendStatus(): Ieee802154SendStatus
+  /** The buffer holds at least 125 bytes. Returns the frame's length, 0 when none is waiting, -1 when closed. */
+  receive(buffer: Uint8Array): number
+  /** Signal strength in dBm and link quality (0 to 255) of the frame receive() last returned. */
+  rssi(): number
+  lqi(): number
+  /** Frames lost because receive() was not called often enough. */
+  dropped(): number
+  /** Starts measuring how busy the channel is, for 1 to 1000 ms (default 10). Nothing is received meanwhile. */
+  measureEnergy(milliseconds?: number): boolean
+  /** The strongest signal of the last measurement in dBm; NaN until it has finished. */
+  energy(): number
+}
+export declare const Ieee802154: Ieee802154Controller
+
+/**
+ * The board's memory card as a USB drive on the computer its USB device port is
+ * plugged into. While it runs the card belongs to the computer: files under
+ * /sdcard cannot be opened, so close them before start().
+ */
+export interface UsbDriveController {
+  /** Whether this board has a USB device port and a card slot. */
+  available(): boolean
+  /** False when there is no card, or no such port. */
+  start(): boolean
+  /** Ends the drive and gives the card back to the app. Eject it on the computer first. */
+  stop(): void
+  isRunning(): boolean
+  /** Whether a computer is using the port. */
+  connected(): boolean
+}
+export declare const UsbDrive: UsbDriveController
+
+/**
+ * A Bluetooth loudspeaker: a phone or computer pairs with the board and plays
+ * through it. This is Classic Bluetooth, which cannot be built together with the
+ * Bluetooth LE APIs (`BLE`, `BLEServer`, `PhoneLink`).
+ */
+export interface BluetoothSpeakerController {
+  /** Whether this firmware can be a Bluetooth speaker. */
+  available(): boolean
+  /** Shows up under this name on phones nearby, which pair without a code. */
+  start(name: string): boolean
+  stop(): void
+  isRunning(): boolean
+  connected(): boolean
+  playing(): boolean
+  /** The connected phone's own name. */
+  device(): string
+  /** What is playing, where the phone tells; '' otherwise. */
+  title(): string
+  artist(): string
+  album(): string
+  /** Asks the phone; false when none is connected. */
+  play(): boolean
+  pause(): boolean
+  next(): boolean
+  previous(): boolean
+  /** 0 to 100, kept in step with the phone's own volume control. */
+  volume(): number
+  setVolume(percent: number): void
+  /** Changes whenever anything above does, so a screen can poll one number. */
+  seq(): number
+}
+export declare const BluetoothSpeaker: BluetoothSpeakerController
+
 export interface LoRaRadioOptions {
   /** Carrier frequency in Hz. */
   frequency: number
@@ -2722,10 +3184,17 @@ export interface MenuBarController {
   setMenu(menu: Menu | null): void
   /**
    * A top-level menu `title` in the app's own menu bar (macOS), before the
-   * Window menu. Calling it again with the same title replaces it; null
+   * Window menu; a menu titled `Help` goes after Window as the system Help
+   * menu (with its search field). Calling it again with the same title replaces it; null
    * removes it. Works in a normal windowed app; `install()` is not needed.
    */
   setAppMenu(title: string, menu: Menu | null): void
+  /**
+   * Opens the app's help book in Help Viewer (macOS) at the page holding
+   * `anchor` (`<a name="anchor">`), or at its start page when omitted. The
+   * book is the folder macos.json's `helpBook` names. A no-op elsewhere.
+   */
+  showHelp(anchor?: string): void
 }
 
 export declare const MenuBar: MenuBarController
@@ -2889,6 +3358,75 @@ export interface SimdController {
     rows: number,
     multiplier: number,
     shift: number,
+  ): void
+
+  // The kernels below work on runs of 16-bit values. Positions are indexes into
+  // their arrays; runs that start on a multiple of eight use the vector unit
+  // where there is one (ESP32-S3), and every other machine computes the same
+  // bits with scalar code. A call that would leave its arrays does nothing.
+
+  // An empty array for the working values of a loop, side by side, one run per
+  // value, where the chip reaches it fastest: plain loops over such runs are
+  // compiled for the vector unit as well. A board that keeps its heap in
+  // external RAM lends its own RAM for it while the array lives, which can
+  // halve the time of loops that would otherwise wait for the cache. There is
+  // little of it, so ask for the runs in flight and not for large tables. It is
+  // rarely free in one piece: two arrays may fit where their sum does not, so
+  // ask for the more important one first. Where none is free, and on every
+  // other machine, this is `new Int16Array(length)`.
+  lanes(length: i32): Int16Array
+
+  // Weaves planes of samples back into rows, eight samples of each at a time:
+  //   out[outStart + r*outRow + (g*8 + i)*planes + p] =
+  //     lanes[start + r*row + g*step + p*skip + i]
+  // for r < rows, g < groups, p < planes (at most 16) and i < 8.
+  interleave(
+    out: Uint8Array | Int16Array | Uint16Array,
+    outStart: i32,
+    outRow: i32,
+    lanes: Int16Array,
+    start: i32,
+    row: i32,
+    step: i32,
+    skip: i32,
+    planes: i32,
+    groups: i32,
+    rows: i32,
+  ): void
+
+  // Doubles a row of RGB565 pixels that lies between two rows of `from`: each
+  // pixel of the averaged rows, then its average with the next one. Reads
+  // count + 1 pixels of either row, which may be the same, and writes twice
+  // `count`. Averages round up and down in turn, which keeps dithered pictures
+  // free of lines.
+  enlarge565(
+    out: Uint16Array,
+    outStart: i32,
+    from: Uint16Array,
+    above: i32,
+    below: i32,
+    count: i32,
+  ): void
+
+  // The same for plain values below 32768, such as opacities.
+  enlarge(
+    out: Uint16Array,
+    outStart: i32,
+    from: Uint16Array,
+    above: i32,
+    below: i32,
+    count: i32,
+  ): void
+
+  // Lays RGB565 pixels over others, each with its own opacity from 0 to 32.
+  blend565(
+    out: Uint16Array,
+    outStart: i32,
+    over: Uint16Array,
+    overStart: i32,
+    opacity: Uint16Array,
+    opacityStart: i32,
+    count: i32,
   ): void
 }
 
@@ -3237,6 +3775,8 @@ export interface ButtonProps {
 
 export interface NativeButtonProps extends DataAttributes, NativeEventAttributes {
   id?: string
+  title?: string
+  type?: 'button' | 'submit' | 'reset'
   disabled?: boolean
   key?: string | number
   class?: ClassValue
@@ -3278,6 +3818,10 @@ export interface NativeButtonProps extends DataAttributes, NativeEventAttributes
  * - `data-window-action="close" | "minimize" | "zoom"` on an element: a click
  *   on it does that to its window. Close is the close button's path, so
  *   `onClose` fires.
+ *
+ * `data-window-cascade="true"` opens the window the size of the window that has
+ * the keyboard, 44 points right of and below it, instead of at its own saved
+ * frame: what a further document or browser window does.
  *
  * Events inside the window bubble through the element's JSX ancestors as they
  * would anywhere else in the tree (like a React portal): an ancestor's
@@ -3344,6 +3888,9 @@ export interface NativeVirtualListProps extends NativeEventAttributes {
   momentum?: boolean | string
   itemCount?: number | string
   itemHeight?: number | string
+  /** Preferred recycling pool size (default 16). */
+  slotCount?: number
+  'slot-count'?: number
   /** Rows of different heights: the scrolled height, summed by the app (else item-count times the first slot's). */
   contentHeight?: number | string
   labelPrefix?: string
@@ -3526,6 +4073,7 @@ export declare function fetchUploadSent(id: number): number
 export declare function fetchUploadTotal(id: number): number
 
 declare global {
+  /** @gea-host-no-property-writes */
   function fetch(url: string, init?: FetchRequestInit): FetchResponse
   /** @gea-host-no-property-writes */
   function fetchAsync(url: string, init?: FetchRequestInit): number
@@ -4055,6 +4603,14 @@ export interface PcmAudioStreamConstructor {
   new (sampleRate: number): PcmAudioStream
 }
 
+export type MouseEvent = PointerEvent
+export type KeyboardEvent = KeyEvent
+export type HTMLElement = Element
+export type HTMLInputElement = InputElement
+export type HTMLTextAreaElement = InputElement
+export type HTMLCanvasElement = GeaCanvasElement
+export type HTMLButtonElement = ButtonElement
+
 declare global {
   const PcmAudioStream: PcmAudioStreamConstructor
 }
@@ -4062,3 +4618,57 @@ declare global {
 export * from './runtime/i2c'
 export * from './runtime/sensor'
 export * from './runtime/device-power'
+
+// The HTML element interfaces for form controls, over the one native element (a
+// live NodeHandle). Members reflect the element's attributes as the HTML
+// standard defines them, and the handler properties install listeners.
+// `value` follows each element: an <output>'s is its text, a <select>'s is its
+// selected option's value.
+type GeaCoreElement = Element
+type GeaCoreEvent = Event
+declare global {
+  interface HTMLElement extends GeaCoreElement {
+    id: string
+    title: string
+    hidden: boolean
+    /** Handler properties replace the listener they installed before (null removes it); natively write-only. */
+    onclick: ((event: GeaCoreEvent) => void) | null
+    onchange: ((event: GeaCoreEvent) => void) | null
+    oninput: ((event: GeaCoreEvent) => void) | null
+  }
+  interface HTMLInputElement extends HTMLElement {
+    readonly type: string
+    name: string
+    disabled: boolean
+    checked: boolean
+    min: string
+    max: string
+    step: string
+    /** The value as an HTML valid floating-point number; NaN otherwise. */
+    readonly valueAsNumber: number
+  }
+  interface HTMLOptionElement extends HTMLElement {
+    label: string
+    disabled: boolean
+  }
+  interface HTMLSelectElement extends HTMLElement {
+    name: string
+    disabled: boolean
+    /** The option descendants, in tree order: a snapshot, not a live collection. */
+    readonly options: readonly HTMLOptionElement[]
+    /** @gea-host-no-property-writes */
+    add(option: HTMLOptionElement): void
+  }
+  interface HTMLOutputElement extends HTMLElement {
+    name: string
+  }
+  interface HTMLDetailsElement extends HTMLElement {
+    open: boolean
+    /** Natively write-only, as the other handler properties. */
+    ontoggle: ((event: GeaCoreEvent) => void) | null
+  }
+  interface OptionConstructor {
+    new (text: string, value: string): HTMLOptionElement
+  }
+  const Option: OptionConstructor
+}

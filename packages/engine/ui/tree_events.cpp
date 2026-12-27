@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -70,7 +71,7 @@ void applyAudioAttribute(Tree &tree, int node, const char *name, const char *val
 // Index order mirrors NodeEventListeners' slots and is kept in sync by
 // setEventListener (on the empty->set transition) and NodeEventListeners::clear()
 // (which every removal path calls).
-constexpr int kEventTypeCount = 23;
+constexpr int kEventTypeCount = 24;
 #if GEA_UI_NODE_LISTENERS
 int g_listenerTypeCounts[kEventTypeCount] = {};
 EventListenerId g_nextEventListenerId = 1;
@@ -335,9 +336,12 @@ bool dispatchDocumentEvent(gea::framework::events::PointerEvent &event, bool cap
  return dispatched;
 }
 
+std::unordered_map<int, gea::framework::events::EventTarget> g_pointerCaptures;
+
 void resetRootEventListeners() noexcept {
  if (g_resettingDocumentListeners || g_resettingWindowListeners) return;
  g_resettingDocumentListeners = g_resettingWindowListeners = true;
+ g_pointerCaptures.clear();
  if (++g_rootEventRealm == 0) std::abort();
  {
   std::vector<WindowListenerEntry> document, window;
@@ -851,9 +855,44 @@ void toCssPixels(gea::framework::events::PointerEvent &event)
 	}
 }
 
+void Tree::setPointerCapture(int node, int pointerId)
+{
+	if (g_nativeEventRealmRetired) return;
+	const auto &state = treeState();
+	if (node < 0 || node >= state.nodeCount || !state.nodeActive[node]) return;
+	g_pointerCaptures[pointerId] = gea::framework::events::EventTarget(node);
+}
+
+void Tree::releasePointerCapture(int node, int pointerId)
+{
+	auto it = g_pointerCaptures.find(pointerId);
+	if (it == g_pointerCaptures.end()) return;
+	if (!it->second.valid() || it->second.id() == node) {
+		g_pointerCaptures.erase(it);
+	}
+}
+
 bool Tree::dispatchEvent(gea::framework::events::PointerEvent &event)
 {
  if (g_nativeEventRealmRetired) return false;
+ using gea::framework::events::PointerEventType;
+ if (event.type == PointerEventType::TouchMove ||
+     event.type == PointerEventType::TouchEnd ||
+     event.type == PointerEventType::PointerCancel) {
+  auto it = g_pointerCaptures.find(event.pointerId);
+  if (it != g_pointerCaptures.end()) {
+   const auto &state = treeState();
+   const int capturedId = it->second.valid() ? it->second.id() : -1;
+   const bool alive = capturedId >= 0 && capturedId < state.nodeCount && state.nodeActive[capturedId] &&
+                      (capturedId == state.mountedRoot || state.nodes[capturedId].parent >= 0);
+   if (alive) {
+    event.targetId = capturedId;
+   }
+   if (!alive || event.type == PointerEventType::TouchEnd || event.type == PointerEventType::PointerCancel) {
+    g_pointerCaptures.erase(it);
+   }
+  }
+ }
  return dispatchEventAlongPath(event, captureEventPath(*this, event.targetId));
 }
 
@@ -1006,6 +1045,25 @@ bool attributeAffectsRendering(const Node &node, const char *attrName)
 	return false;
 }
 
+// A cell's colspan or rowspan decides where its table's grid layout places it
+// and every cell after it (placeTableCells in layout.cpp), so a change lays out
+// the cell, the contents boxes it sits in and the table again.
+void noteTableSpanAttribute(int node, const char *attrName)
+{
+	if (!sameName(attrName, "colspan") && !sameName(attrName, "rowspan")) return;
+	auto &state = treeState();
+	for (int n = node; n >= 0; n = state.nodes[n].parent) {
+		Node &target = state.nodes[n];
+		target.render.dirty = 1;
+		target.render.layout_dirty = 1;
+#if GEA_CSS_SCROLLING
+		target.render.non_scroll_dirty = 1;
+#endif
+		if (n != node && target.computedStyle().display != kDisplayContents) break;
+	}
+	state.displayListDirty = true;
+}
+
 int imageFitAttributeValue(const char *value)
 {
 	if (!value) return 0;
@@ -1066,6 +1124,7 @@ void Tree::setAttribute(int node, const char *name, const char *value)
 			// for this case so newly loaded images and displaced siblings paint.
 			markDisplayListDirty();
 			state.nodes[node].render.dirty = 1;
+			state.nodes[node].render.layout_dirty = 1;
 #if GEA_CSS_SCROLLING
 			state.nodes[node].render.non_scroll_dirty = 1;
 #endif
@@ -1078,6 +1137,7 @@ void Tree::setAttribute(int node, const char *name, const char *value)
 		StyleSheet::instance().recomputeSubtree(node);
 	}
 	applyAudioAttribute(*this, node, name, value ? value : "");
+	noteTableSpanAttribute(node, name);
 	if (state.nodes[node].type == NodeType::VirtualList) VirtualListRenderer::configureAttribute(node, name, value);
 	if (state.nodes[node].type == NodeType::Lottie) LottieRenderer::configureAttribute(node, name, value);
 	// Tree::setText marks render.dirty + non_scroll_dirty so the
@@ -1114,12 +1174,16 @@ void Tree::removeAttribute(int node, const char *name)
 	const bool hadAttribute = rd->attributes.remove(name);
 	if (!hadAttribute) return;
 	if (state.nodes[node].type == NodeType::Lottie) LottieRenderer::configureAttribute(node, name, nullptr);
+	noteTableSpanAttribute(node, name);
 	if (isImageDimensionAttribute(state.nodes[node], name)) {
 		StyleSheet::instance().recomputeSubtree(node);
 	}
 	if (state.nodes[node].type == NodeType::Image && sameName(name, "src")) {
 		setStyleFromClass(node, Property::ImageId, -1);
 		markDisplayListDirty();
+		// Losing its image can resize an intrinsic-size box.
+		state.nodes[node].render.dirty = 1;
+		state.nodes[node].render.layout_dirty = 1;
 	}
 #if GEA_UI_NODE_ATTRIBUTES
 	if (sameName(name, "data-press-id")) rd->attributes.pressId = -1;

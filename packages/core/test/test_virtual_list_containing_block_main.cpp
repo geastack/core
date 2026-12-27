@@ -1,5 +1,5 @@
 // A <virtual-list> is the containing block of its absolutely placed row slots,
-// whatever its authored position: VirtualList (elements) places each slot at
+// whatever its authored position: the recycler places each slot at
 // `top: index * itemHeight` in the list's own content space. Resolved against
 // the positioned card around the list instead, a transcript's rows were drawn
 // from the card's corner by the passes that resolve containing blocks.
@@ -105,6 +105,42 @@ int main()
 		assert(displayPixelAt(x, 218) == center);
 		assert(displayPixelAt(x, 298) != center);
 	}
+	tree.clear();
+	auto fixed = el("virtual-list", -1, {{"width","400px"},{"height","300px"},{"overflow","scroll"}});
+	fixed.setAttribute("itemHeight", "40");
+	fixed.setAttribute("item-count", "5000");
+	int builds = 0, releases = 0;
+	fixed.setVirtualRows([&](int) {
+		++builds;
+		return el("div", -1, {{"height","13px"}}).id();
+	}, [&](int) { ++releases; });
+	tree.mount(fixed.id(), 400, 300);
+	tree.computeLayout(fixed.id(), 400, 300);
+	assert(builds == 16);
+	assert(tree.node(fixed.id()).layout.scroll_content_height == 200000);
+	assert(tree.node(fixed.firstChildHandle().id()).layout.height == 40);
+	tree.setScrollTop(fixed.id(), 5);
+	assert(builds == 16);
+	tree.setScrollTop(fixed.id(), 80);
+	assert(builds == 17 && releases == 1);
+	fixed.setAttribute("slotCount", "10");
+	assert(fixed.elementChildren().size() == 10);
+	fixed.setAttribute("itemHeight", "10");
+	tree.computeLayout(fixed.id(), 400, 300);
+	assert(fixed.elementChildren().size() >= 30);
+	assert(tree.node(fixed.id()).layout.scroll_content_height == 50000);
+	fixed.setAttribute("item-count", "0");
+	assert(fixed.elementChildren().empty());
+	tree.clear();
+
+	auto small = el("virtual-list", -1, {{"width","400px"},{"height","300px"},{"overflow","scroll"}});
+	small.setAttribute("slotCount", "4");
+	small.setAttribute("item-count", "1000");
+	small.setVirtualRows([](int) { return el("div", -1, {{"height","10px"}}).id(); }, [](int) {});
+	tree.mount(small.id(), 400, 300);
+	tree.computeLayout(small.id(), 400, 300);
+	assert(small.elementChildren().size() >= 30 && small.elementChildren().size() < 40);
+	assert(tree.node(small.id()).layout.scroll_content_height == 10000);
 	tree.clear();
 	return 0;
 }

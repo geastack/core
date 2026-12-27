@@ -32,7 +32,15 @@ export type {
   // which declares the whole embedded surface (`fillCirclesRgb565`, `flush`,
   // `beginBatch`) that the DOM interface has never heard of.
   CanvasRenderingContext2D,
+  TextMetrics,
   Element,
+  HTMLElement,
+  HTMLInputElement,
+  HTMLTextAreaElement,
+  HTMLCanvasElement,
+  HTMLButtonElement,
+  MouseEvent,
+  KeyboardEvent,
 } from './index'
 
 /**
@@ -68,6 +76,9 @@ export type {
   LoRaWANController,
   LoRaController,
   EspNowController,
+  Ieee802154Options, Ieee802154SendStatus, Ieee802154Controller,
+  UsbDriveController,
+  BluetoothSpeakerController,
   AccelerometerController,
   AccelerometerReading,
   MagnetometerController,
