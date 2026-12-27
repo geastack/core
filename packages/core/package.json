@@ -76,6 +76,14 @@
     "parse5": "^7.3.0",
     "vite": "^8.0.0"
   },
+  "peerDependencies": {
+    "@geastack/host": ">=0.1.45"
+  },
+  "peerDependenciesMeta": {
+    "@geastack/host": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "typescript": "^5.9.3",
     "jsdom": "^26.1.0",
