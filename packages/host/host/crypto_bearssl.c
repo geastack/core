@@ -2,28 +2,43 @@
 // AES-GCM for the `Cryptography` host API (host/crypto.h) on hosts without a
 // platform AEAD: BearSSL's GCM over its constant-time AES and GHASH
 // (vendor/bearssl, unmodified upstream files). host/crypto.cpp calls the two
-// functions below; ESP-IDF builds take AES-GCM from mbedTLS instead
-// (host/crypto_esp.cpp) and never link this file.
+// functions below. Where it takes AES-GCM from mbedTLS instead, this file is
+// empty: a program host keeps every function the framework archive defines.
 //
 // AES and GHASH are the implementations BearSSL's own TLS engine picks when it
 // has no CPU-specific instructions (br_ssl_engine_set_default_aes_gcm): the
 // 64-bit bitsliced AES and 64-bit GHASH on 64-bit targets, the 32-bit ones
-// elsewhere.
+// elsewhere. Only those are compiled, as part of this file.
+#if !(defined(ESP_PLATFORM) && __has_include("psa/crypto.h"))
+
 #include "../vendor/bearssl/inner.h"
 
+#include "../vendor/bearssl/dec32le.c"
+#include "../vendor/bearssl/enc32le.c"
+#include "../vendor/bearssl/gcm.c"
+
 #if BR_64
+#include "../vendor/bearssl/aes_ct64.c"
+#include "../vendor/bearssl/aes_ct64_ctr.c"
+#include "../vendor/bearssl/aes_ct64_enc.c"
 typedef br_aes_ct64_ctr_keys gea_crypto_aes_keys;
 #define gea_crypto_aes_init br_aes_ct64_ctr_init
 #else
+#include "../vendor/bearssl/aes_ct.c"
+#include "../vendor/bearssl/aes_ct_ctr.c"
+#include "../vendor/bearssl/aes_ct_enc.c"
 typedef br_aes_ct_ctr_keys gea_crypto_aes_keys;
 #define gea_crypto_aes_init br_aes_ct_ctr_init
 #endif
 
 #if BR_LOMUL
+#include "../vendor/bearssl/ghash_ctmul32.c"
 #define gea_crypto_ghash br_ghash_ctmul32
 #elif BR_64
+#include "../vendor/bearssl/ghash_ctmul64.c"
 #define gea_crypto_ghash br_ghash_ctmul64
 #else
+#include "../vendor/bearssl/ghash_ctmul.c"
 #define gea_crypto_ghash br_ghash_ctmul
 #endif
 
@@ -72,3 +87,5 @@ int gea_crypto_aes_gcm_open(const unsigned char *key, size_t key_length, const u
   if (!valid) gea_crypto_wipe(data, length);
   return valid ? 1 : 0;
 }
+
+#endif

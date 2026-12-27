@@ -36,3 +36,4 @@ notices and licence terms.
   `src/config.h`, `src/symcipher/aes_ct*.c`, `src/hash/ghash_ctmul*.c`,
   `src/aead/gcm.c` and `src/codec/{dec,enc}32le.c`, and sit in one directory so
   their quoted includes resolve without an include flag.
+  `packages/host/host/crypto_bearssl.c` includes the ones it uses.

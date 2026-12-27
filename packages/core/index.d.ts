@@ -3033,8 +3033,8 @@ export declare const Battery: BatteryController
 /**
  * Cryptography for device protocols and end-to-end links. Hashing, HMAC, HKDF,
  * AES-CTR, AES-GCM and random bytes work everywhere. P-256 key agreement needs
- * the platform: Apple (Security.framework) and ESP32 (mbedTLS) have it --
- * check p256Supported(). On ESP32, randomBytes and p256GenerateKey draw from
+ * the platform: Apple (Security.framework) and ESP32 builds with mbedTLS have
+ * it -- check p256Supported(). On ESP32, randomBytes and p256GenerateKey draw from
  * the hardware RNG, which ESP-IDF counts as a true RNG only while Wi-Fi or
  * Bluetooth is running.
  */
@@ -3057,7 +3057,7 @@ export interface CryptographyController {
   p256GenerateKey(): Uint8Array
   /** ECDH: the 32-byte shared secret (the X coordinate) for our 97-byte key and the peer's 65-byte public key. Empty when either key is malformed, the peer's point is not on the curve, or P-256 is unsupported. */
   p256SharedSecret(privateKey: Uint8Array, peerPublicKey: Uint8Array): Uint8Array
-  /** Whether p256GenerateKey and p256SharedSecret work here: true on Apple platforms and ESP32. */
+  /** Whether p256GenerateKey and p256SharedSecret work here: true on Apple platforms and in ESP32 builds with mbedTLS. */
   p256Supported(): boolean
 }
 

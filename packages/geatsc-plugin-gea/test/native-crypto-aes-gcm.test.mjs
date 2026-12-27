@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import test from 'node:test'
@@ -28,14 +27,13 @@ test('native Cryptography.aesGcmOpen keeps an empty plaintext apart from a faile
 
   const host = resolve(packages, 'host')
   const binary = resolve(packageRoot, `dist/native-crypto-aes-gcm-test${process.platform === 'win32' ? '.exe' : ''}`)
-  const objects = [resolve(host, 'host/crypto_bearssl.c')]
-    .concat(readdirSync(resolve(host, 'vendor/bearssl')).filter(name => name.endsWith('.c')).map(name => resolve(host, 'vendor/bearssl', name)))
-    .map((source, index) => {
-      const object = resolve(packageRoot, `dist/native-crypto-aes-gcm-${index}.o`)
-      const compiled = spawnSync(process.env.CC ?? 'clang', ['-O1', '-c', source, '-o', object], { encoding: 'utf8' })
-      assert.equal(compiled.status, 0, compiled.error?.message ?? compiled.stderr)
-      return object
-    })
+  const bearssl = resolve(packageRoot, 'dist/native-crypto-aes-gcm-bearssl.o')
+  const bearsslCompiled = spawnSync(
+    process.env.CC ?? 'clang',
+    ['-O1', '-c', resolve(host, 'host/crypto_bearssl.c'), '-o', bearssl],
+    { encoding: 'utf8' }
+  )
+  assert.equal(bearsslCompiled.status, 0, bearsslCompiled.error?.message ?? bearsslCompiled.stderr)
   const source = String.raw`
 #include "host/crypto.h"
 #include "gea_runtime.h"
@@ -72,7 +70,7 @@ int main() {
       `-I${resolve(compilerRoot, 'src/targets/cpp/runtime')}`,
       '-x', 'c++', '-',
       '-x', 'c++', resolve(host, 'host/crypto.cpp'),
-      '-x', 'none', ...objects,
+      '-x', 'none', bearssl,
       '-o', binary
     ],
     { input: source, encoding: 'utf8' }

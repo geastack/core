@@ -12,10 +12,10 @@ using CryptoBytes = std::vector<std::uint8_t>;
 // Cryptography for app code (TS `Cryptography`, core index.d.ts): the
 // primitives a device protocol or an end-to-end link needs. Hashing, HMAC,
 // HKDF, AES-CTR and random bytes are portable (host/crypto.cpp). AES-GCM comes
-// from mbedTLS on ESP-IDF (host/crypto_esp.cpp) and from vendored BearSSL
-// everywhere else (host/crypto_bearssl.c). P-256 key agreement comes from the
-// platform (Security.framework on Apple hosts, mbedTLS on ESP-IDF) and returns
-// empty bytes where there is none.
+// from mbedTLS on ESP-IDF and from vendored BearSSL (host/crypto_bearssl.c)
+// everywhere else, an ESP-IDF build without mbedTLS in its requirements
+// included. P-256 key agreement comes from the platform (Security.framework on
+// Apple hosts, mbedTLS on ESP-IDF) and returns empty bytes where there is none.
 struct CryptographyFacade {
   CryptoBytes sha256(const CryptoBytes &data) const;
   CryptoBytes hmacSha256(const CryptoBytes &key, const CryptoBytes &data) const;
@@ -52,11 +52,9 @@ struct CryptographyFacade {
 inline constexpr CryptographyFacade Cryptography{};
 
 namespace crypto_platform {
-// Platform hooks. host/crypto.cpp holds weak fallbacks (/dev/urandom, BearSSL
-// AES-GCM, no P-256) that Apple hosts override in part (host/crypto_apple.mm).
-// On ESP-IDF crypto.cpp defines none of them and host/crypto_esp.cpp defines
-// all of them: the framework is a static archive there, and an archive member
-// is only linked for a symbol nothing else defines, weakly or not.
+// Platform hooks, all defined in host/crypto.cpp: mbedTLS on ESP-IDF, elsewhere
+// weak fallbacks (/dev/urandom, BearSSL AES-GCM, no P-256) that Apple hosts
+// override in part (host/crypto_apple.mm).
 bool randomFill(std::uint8_t *bytes, std::size_t length);
 // Called with a 16- or 32-byte key and a 12-byte nonce. `sealed` receives the
 // ciphertext followed by the 16-byte tag.
