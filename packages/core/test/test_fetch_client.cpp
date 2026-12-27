@@ -10,8 +10,10 @@
 
 #include <chrono>
 #include <cstdio>
+#include <map>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using fake_idf::Request;
@@ -158,6 +160,99 @@ void redirects() {
   fake_idf::server = nullptr;
 }
 
+// The server redirects each path in `moves`: to what status and Location.
+void redirectPaths(const std::map<std::string, std::pair<int, std::string>> &moves) {
+  fake_idf::server = [moves](const Request &request) {
+    const std::size_t path = request.raw.find(' ') + 1;
+    const auto move = moves.find(request.raw.substr(path, request.raw.find(' ', path) - path));
+    if (move == moves.end()) return Response{};
+    return Response{move->second.first, {{"Location", move->second.second}}};
+  };
+}
+
+// `call` puts exactly these requests on the wire.
+void sends(const std::string &name, const Call &call, const std::vector<std::string> &expected) {
+  newHandle();
+  run(call);
+  std::string sent_text;
+  std::string expected_text;
+  for (const auto &request : fake_idf::takeRequests()) sent_text += "---\n" + request.raw + "\n";
+  for (const auto &raw : expected) expected_text += "---\n" + raw + "\n";
+  check(sent_text == expected_text, name, "expected\n" + expected_text + "sent\n" + sent_text);
+}
+
+const std::string kFiles = "https://files.example.net";
+
+void redirectsToAnotherOrigin() {
+  std::puts("redirects to another origin and back:");
+  redirectPaths({{"/out", {307, kFiles + "/in"}}, {"/in", {307, "/on"}}, {"/on", {307, kApi + "/back"}}});
+  const std::string api = " HTTP/1.1\r\nUser-Agent: gea-embedded/1.0\r\nHost: api.example.com\r\n";
+  const std::string files = " HTTP/1.1\r\nUser-Agent: gea-embedded/1.0\r\nHost: files.example.net\r\n";
+
+  const std::string rest = "Content-Type: application/json\r\nX-Trace: 7\r\nContent-Length: 7\r\n\r\n{\"a\":1}";
+  sends("the credentials go to the first origin only, the rest along",
+        {kApi + "/out",
+         "POST",
+         {{"Authorization", "Bearer first"}, {"Content-Type", "application/json"}, {"Cookie", "id=1"}, {"X-Trace", "7"}},
+         "{\"a\":1}"},
+        {"POST /out" + api + "Authorization: Bearer first\r\nContent-Type: application/json\r\nCookie: id=1\r\n" +
+             "X-Trace: 7\r\nContent-Length: 7\r\n\r\n{\"a\":1}",
+         "POST /in" + files + rest, "POST /on" + files + rest, "POST /back" + api + rest});
+
+  sends("the same for names in lower case or with a space after them, and for the caller's own Host",
+        {kApi + "/out",
+         "GET",
+         {{"Proxy-Authorization", "Basic YQ=="},
+          {"Proxy-Authorization ", "Basic Yg=="},
+          {"authorization", "Bearer first"},
+          {"cookie", "id=1"},
+          {"host", "tenant.example.com"}}},
+        {"GET /out HTTP/1.1\r\nUser-Agent: gea-embedded/1.0\r\nHost: tenant.example.com\r\n"
+         "Proxy-Authorization: Basic YQ==\r\nProxy-Authorization: Basic Yg==\r\n"
+         "authorization: Bearer first\r\ncookie: id=1\r\n\r\n",
+         "GET /in" + files + "\r\n", "GET /on" + files + "\r\n", "GET /back" + api + "\r\n"});
+  fake_idf::server = nullptr;
+}
+
+void redirectsToGet() {
+  std::puts("redirects that change the method:");
+  redirectPaths({{"/form", {303, "/done"}}, {"/done", {307, "/final"}}});
+  const std::string head =
+      " HTTP/1.1\r\nUser-Agent: gea-embedded/1.0\r\nHost: api.example.com\r\nAuthorization: Bearer first\r\n";
+  sends("a POST answered 303 goes on as a GET without the body, and stays one",
+        {kApi + "/form",
+         "POST",
+         {{"Authorization", "Bearer first"},
+          {"Content-Language", "en"},
+          {"Content-Type", "application/json"},
+          {"X-Trace", "7"}},
+         "{\"a\":1}"},
+        {"POST /form" + head + "Content-Language: en\r\nContent-Type: application/json\r\nX-Trace: 7\r\n" +
+             "Content-Length: 7\r\n\r\n{\"a\":1}",
+         "GET /done" + head + "X-Trace: 7\r\n\r\n", "GET /final" + head + "X-Trace: 7\r\n\r\n"});
+
+  struct Rule {
+    int status;
+    std::string method;
+    std::string next;
+  };
+  for (const Rule &rule : std::vector<Rule>{{301, "POST", "GET"},
+                                            {302, "POST", "GET"},
+                                            {302, "PUT", "PUT"},
+                                            {303, "DELETE", "GET"},
+                                            {303, "HEAD", "HEAD"},
+                                            {308, "POST", "POST"}}) {
+    redirectPaths({{"/old", {rule.status, "/new"}}});
+    newHandle();
+    run({kApi + "/old", rule.method, {}, "a=1"});
+    const std::vector<Request> sent = fake_idf::takeRequests();
+    const bool body = sent.size() == 2 && sent[1].raw.find("\r\n\r\na=1") != std::string::npos;
+    check(sent.size() == 2 && sent[1].raw.find(rule.next + " /new ") == 0 && body == (rule.next == rule.method),
+          rule.method + " after a " + std::to_string(rule.status) + ": " + rule.next, wires(sent));
+  }
+  fake_idf::server = nullptr;
+}
+
 // The client counts 401 challenges and redirects in one number, and past its
 // limit fails every answer that is not a success.
 void refusals() {
@@ -296,6 +391,8 @@ int main() {
   requestsStartClean();
   urlCredentials();
   redirects();
+  redirectsToAnotherOrigin();
+  redirectsToGet();
   refusals();
   noAnswer();
   refusedUrl();

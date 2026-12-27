@@ -374,24 +374,42 @@ class FetchResponseBuilder {
     // task's handle, and the TLS session it holds, at the new host): one to the
     // same origin goes out on the same handle, one to another origin on a new
     // handle, since request() drops the old one on an origin change. The
-    // method, headers and body go along, as with esp_http_client's own.
+    // method, headers and body go along, except for what `dropped` names.
     std::string url = url_;
+    Dropped dropped;
     for (int redirects = 0;; ++redirects) {
       std::string location;
-      result = request(url, effective_timeout_ms, location);
+      result = request(url, dropped, effective_timeout_ms, location);
       if (location.empty()) return result;
       if (redirects >= max_redirects) {
         ESP_LOGW(logTag(), "fetch: stopped after %d redirects", max_redirects);
         return result;
       }
+      // The Fetch standard's rule for when a redirect turns the request into a GET.
+      const int status = static_cast<int>(result.status);
+      const esp_http_client_method_t method = methodFromInit();
+      if (status == 303 ? method != HTTP_METHOD_GET && method != HTTP_METHOD_HEAD
+                        : (status == 301 || status == 302) && method == HTTP_METHOD_POST) {
+        dropped.body = true;
+      }
       url = gea::host::fetch_tls::resolveLocation(url, location);
+      // The handle still belongs to the origin that answered.
+      if (gea::host::fetch_tls::origin(url) != g_client_origin) dropped.credentials = true;
     }
   }
 
  private:
+  // What redirects took off the request. Neither comes back on a later one, not
+  // even on one that returns to the first origin.
+  struct Dropped {
+    bool credentials = false;  // a redirect led to another origin
+    bool body = false;         // the request became a GET
+  };
+
   // One request to `url` on this task's handle. `location` is set when the
   // answer is a redirect with a Location header.
-  gea::host::FetchResponse request(const std::string &url, int request_timeout_ms, std::string &location) const {
+  gea::host::FetchResponse request(const std::string &url, const Dropped &dropped, int request_timeout_ms,
+                                   std::string &location) const {
     gea::host::FetchResponse result{};
     result.ok = false;
     result.status = 0;
@@ -457,7 +475,7 @@ class FetchResponseBuilder {
         g_client_session = false;
       }
       esp_http_client_handle_t client = g_client;
-      if (!prepare(client, url, request_timeout_ms)) {
+      if (!prepare(client, url, dropped, request_timeout_ms)) {
         ESP_LOGE(logTag(), "cannot request %s", url.c_str());
         return result;
       }
@@ -531,8 +549,8 @@ class FetchResponseBuilder {
       // same-origin request.
 
       result.ok = result.status >= 200.0 && result.status < 300.0;
-      ESP_LOGI(logTag(), "%s %s -> %.0f %u bytes", init_.method.c_str(), url.c_str(), result.status,
-               static_cast<unsigned>(result.body.size()));
+      ESP_LOGI(logTag(), "%s %s -> %.0f %u bytes", dropped.body ? "GET" : init_.method.c_str(), url.c_str(),
+               result.status, static_cast<unsigned>(result.body.size()));
       tls_log.finish(static_cast<int>(result.status));
       const int code = static_cast<int>(result.status);
       if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308) && !g_location.empty()) {
@@ -548,10 +566,11 @@ class FetchResponseBuilder {
   // the client added itself (an Authorization header, the auth type, a count of
   // refused requests and redirects) until each is changed. So this first puts
   // back what esp_http_client_init() leaves, then adds this request and no
-  // more; only the connection and the TLS session carry over. False when the
-  // client cannot take the URL: the handle then still names the last one, so
-  // the request must not go out.
-  bool prepare(esp_http_client_handle_t client, const std::string &url, int request_timeout_ms) const {
+  // more, without what redirects dropped; only the connection and the TLS
+  // session carry over. False when the client cannot take the URL: the handle
+  // then still names the last one, so the request must not go out.
+  bool prepare(esp_http_client_handle_t client, const std::string &url, const Dropped &dropped,
+               int request_timeout_ms) const {
     esp_http_client_set_post_field(client, nullptr, 0);
     esp_http_client_delete_all_headers(client);
     // Before set_url(), which stores the ones the URL names.
@@ -562,7 +581,7 @@ class FetchResponseBuilder {
 
     // The handle's own origin, so this never closes the connection.
     if (esp_http_client_set_url(client, url.c_str()) != ESP_OK) return false;
-    esp_http_client_set_method(client, methodFromInit());
+    esp_http_client_set_method(client, dropped.body ? HTTP_METHOD_GET : methodFromInit());
     // On a reused socket too, so a stalled reuse fails fast and the retry
     // reconnects.
     esp_http_client_set_timeout_ms(client, request_timeout_ms);
@@ -577,11 +596,29 @@ class FetchResponseBuilder {
     for (const auto &kv : init_.headers) {
       esp_http_client_set_header(client, kv.first.c_str(), kv.second.c_str());
     }
-    if (!init_.body.empty()) {
+    if (dropped.credentials) {
+      removeHeaders(client, {"Authorization", "Cookie", "Proxy-Authorization"});
+      // A Host among the caller's headers names the first origin.
+      if (esp_http_client_set_header(client, "Host", g_client_host.c_str()) != ESP_OK) return false;
+    }
+    if (dropped.body) {
+      // The client itself leaves Content-Length and Transfer-Encoding off a GET without a body.
+      removeHeaders(client, {"Content-Type", "Content-Encoding", "Content-Language", "Content-Location"});
+    } else if (!init_.body.empty()) {
       esp_http_client_set_post_field(client, reinterpret_cast<const char *>(init_.body.data()),
                                      static_cast<int>(init_.body.size()));
     }
     return true;
+  }
+
+  // Takes headers off `client`, whatever the case of their names. It stores a
+  // name without its outer spaces but looks it up as given, so "Cookie" and
+  // "Cookie " are two headers with one name: remove until none is left.
+  static void removeHeaders(esp_http_client_handle_t client, std::initializer_list<const char *> names) {
+    for (const char *name : names) {
+      while (esp_http_client_delete_header(client, name) == ESP_OK) {
+      }
+    }
   }
 
   esp_http_client_method_t methodFromInit() const {

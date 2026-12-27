@@ -4046,7 +4046,13 @@ export interface FetchResponse {
  * a round trip. Each worker, and each other task that calls `fetch`, keeps its own session, from its first
  * full handshake to that origin, in RAM only: a restart, a request to another origin, or a connection or TLS
  * error drops it, and a server that refuses it gets a full handshake. Redirects are followed by fetch itself
- * (up to 10, with the same method, headers and body), so a session is never offered to another host.
+ * (up to 10), so a session is never offered to another host.
+ *
+ * On a board a redirect is followed as the Fetch standard says: after a 303 (unless the request is a HEAD), or
+ * a 301 or 302 to a POST, the request goes on as a GET without the body and the headers that describe it, such
+ * as Content-Type; any other redirect takes the method and body along. Once a redirect leads to another origin,
+ * Authorization, Proxy-Authorization, Cookie and a Host header are left out, also when a later one returns to
+ * the first.
  *
  * Only the connection and the session carry over between requests. Each request sends its own method, headers
  * and body, and nothing of an earlier one.
