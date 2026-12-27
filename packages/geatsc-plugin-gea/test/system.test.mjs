@@ -34,3 +34,20 @@ test('System without the native facade cannot restart or reset', () => {
   const refusing = runtime('system', { __gea_System: { restart: () => false, factoryReset: () => false } }).System
   assert.throws(() => refusing.restart(), /Cannot restart/)
 })
+
+test('System tells the app when a factory reset could not erase everything', () => {
+  const calls = []
+  let erased = false
+  const host = {
+    restart: () => (calls.push('restart'), true),
+    factoryReset: (storage) => (calls.push('reset:' + storage), erased),
+  }
+  const { System } = runtime('system', { __gea_System: host })
+  assert.throws(() => System.factoryReset(), /credentials or files may remain/)
+  assert.throws(() => System.factoryReset({ storage: true }), /credentials or files may remain/)
+  // The app can try again, or restart.
+  erased = true
+  System.factoryReset({ storage: true })
+  System.restart()
+  assert.deepEqual(calls, ['reset:false', 'reset:true', 'reset:true', 'restart'])
+})

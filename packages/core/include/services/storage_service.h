@@ -26,7 +26,9 @@ public:
 	// partition (GeaStack's and the app's namespaces, the Wi-Fi driver's
 	// stored network, Bluetooth bonds) and localStorage's file.
 	// `formatStorage` also formats the storage partition. Returns false when
-	// an erase failed; the caller restarts afterwards either way.
+	// any of it could not be erased; the rest is erased all the same. NVS, and
+	// the storage partition after a format, stay closed until a restart. It can
+	// be called again.
 	static bool factoryReset(bool formatStorage);
 };
 

@@ -1,7 +1,7 @@
 // Restart and factory reset of the device an app runs on.
 //
 // Neither returns. Where the target has neither (anything but ESP32) they
-// throw.
+// throw, and factoryReset() also throws when something could not be erased.
 
 declare const __gea_System: {
   restart(): boolean
@@ -24,9 +24,14 @@ export class System {
    * GeaStack and the app keep in NVS, the stored Wi-Fi network, Bluetooth
    * bonds and localStorage. `storage: true` also formats the storage
    * partition.
+   *
+   * Throws instead of restarting when an erase failed: credentials or files
+   * may still be on the device. The app keeps running with Wi-Fi off,
+   * localStorage empty and, until a restart, NVS closed. It can call this
+   * again, or restart().
    */
   static factoryReset(options: FactoryResetOptions = {}): void {
     if (typeof __gea_System === 'undefined' || !__gea_System.factoryReset(options.storage ?? false))
-      throw new Error('Cannot reset this device')
+      throw new Error('Cannot reset this device: credentials or files may remain')
   }
 }

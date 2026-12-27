@@ -11,7 +11,8 @@ namespace system_control {
 // Persists what is pending (localStorage) and restarts. Does not return.
 bool restart();
 // Erases what the device keeps about its user (StorageService::factoryReset),
-// then restarts, also when an erase failed. Does not return.
+// then restarts and does not return. When an erase failed it returns false
+// without restarting, so the app can say that credentials or files may remain.
 bool factoryReset(bool formatStorage);
 #else
 inline bool restart() { return false; }
