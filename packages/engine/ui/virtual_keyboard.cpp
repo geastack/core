@@ -57,6 +57,8 @@
 #include "virtual_keyboard_icons.h"
 #endif
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -377,9 +379,25 @@ const RowDef *rowsForMode(Mode mode)
 	}
 }
 
-// Physical-pixel zone reserved at the bottom of the panel for a
-// platform overlay (geaos home button). 0 on targets without one.
-int bottomInset() { return gea::embedded::ui::safeAreaInsetBottom(); }
+// Physical display geometry, independent of the app's safe area.
+int panelRadius()
+{
+#if defined(GEA_EMBEDDED_DISPLAY_ROUND) && GEA_EMBEDDED_DISPLAY_ROUND
+	Tree &tree = Tree::instance();
+	return std::min(tree.mountedWidth(), tree.mountedHeight()) / 2;
+#elif defined(GEA_EMBEDDED_DISPLAY_CORNER_RADIUS)
+	return GEA_EMBEDDED_DISPLAY_CORNER_RADIUS;
+#else
+	return 0;
+#endif
+}
+
+int bottomInset()
+{
+	// Lift the last row away from the narrow tip of a circle. A system
+	// overlay already reserving this space needs no additional inset.
+	return std::max<int>(gea::embedded::ui::safeAreaInsetBottom(), panelRadius() / 6);
+}
 
 // Tall portrait panels (height >= 1.5x width — phones like the geaos
 // Redmi 6A at 720x1440) have room to spare, so the keyboard switches to
@@ -603,8 +621,9 @@ void mountIfNeeded()
 	tree.setStyle(kbRoot, Property::Position, 1);
 	tree.setStyle(kbRoot, Property::Left, -padLeft);
 	tree.setStyle(kbRoot, Property::Top, viewportH - m.height - bottomInset() - padTop);
-	tree.setStyle(kbRoot, Property::Width, viewportW);
-	tree.setStyle(kbRoot, Property::Height, m.height);
+	// Native views are content boxes. Keep the padding inside the viewport.
+	tree.setStyle(kbRoot, Property::Width, viewportW - m.padLeft - m.padRight);
+	tree.setStyle(kbRoot, Property::Height, m.height - m.padTop - m.padBottom);
 	tree.setStyle(kbRoot, Property::ZIndex, 32000);
 	tree.setStyle(kbRoot, Property::HasBackground, 1);
 	tree.setStyle(kbRoot, Property::BackgroundColor, static_cast<int>(kbBg()));
@@ -626,11 +645,6 @@ void mountIfNeeded()
 		tree.setStyle(rowNode, Property::AlignItems, 1);     // center (cross-axis)
 		tree.setStyle(rowNode, Property::JustifyContent, 1); // center (main-axis)
 		tree.setStyle(rowNode, Property::Height, m.keyHeight + (row == kRowCount - 1 ? m.lastRowExtra : 0));
-		// Rows stretch the full keyboard width so they share the leftover
-		// horizontal space between fixed-width keys (Shift, delete) and
-		// flex:1 letters. Without this they shrink to content width and
-		// the row sits left-justified.
-		tree.setStyle(rowNode, Property::Width, viewportW - m.padLeft - m.padRight);
 		for (int col = 0; col < colCount(); col++) {
 			const int slot = row * kColCount + col;
 			const int keyNode = tree.createView();
@@ -699,13 +713,26 @@ void applyMode()
 	if (gState.rootNode < 0) return;
 	const KbMetrics m = kbMetrics();
 	const RowDef *rows = rowsForMode(gState.mode);
+	const int radius = panelRadius();
+	const int width = tree.mountedWidth() > 0 ? tree.mountedWidth() : 410;
+	const int height = tree.mountedHeight() > 0 ? tree.mountedHeight() : 502;
+	const int top = height - bottomInset() - m.height + m.padTop;
 	for (int row = 0; row < kRowCount; row++) {
 		const RowDef &rdef = rows[row];
 		const int rowNode = gState.rowNodes[row];
 		if (rowNode < 0) continue;
 		tree.setStyle(rowNode, Property::Gap, rdef.gap);
-		tree.setStyle(rowNode, Property::PaddingLeft, rdef.paddingLeft);
-		tree.setStyle(rowNode, Property::PaddingRight, rdef.paddingRight);
+		// Use the narrower chord at either edge of the key, not its center.
+		const int y = top + row * (m.keyHeight + m.rootGap);
+		const int end = y + m.keyHeight + (row == kRowCount - 1 ? m.lastRowExtra : 0);
+		const int edge = std::max(0, std::min(y, height - end));
+		const int rise = std::max(0, radius - edge);
+		const int inset = radius - static_cast<int>(std::sqrt(radius * radius - rise * rise));
+		const int left = std::max(rdef.paddingLeft, inset - m.padLeft);
+		const int right = std::max(rdef.paddingRight, inset - m.padRight);
+		tree.setStyle(rowNode, Property::PaddingLeft, left);
+		tree.setStyle(rowNode, Property::PaddingRight, right);
+		tree.setStyle(rowNode, Property::Width, width - m.padLeft - m.padRight - left - right);
 
 		for (int col = 0; col < colCount(); col++) {
 			const int slot = row * kColCount + col;
