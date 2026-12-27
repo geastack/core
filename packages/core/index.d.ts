@@ -3030,12 +3030,20 @@ export interface BatteryController {
 
 export declare const Battery: BatteryController
 
+/** What AES-GCM takes besides the key and the bytes. */
+export interface AesGcmOptions {
+  /** 12 bytes. Never use a nonce twice with the same key. */
+  nonce: Uint8Array
+  /** Additional data: authenticated, not encrypted. Opening needs the same bytes. */
+  aad?: Uint8Array
+}
+
 /**
  * Cryptography for device protocols and end-to-end links. Hashing, HMAC, HKDF,
  * AES-CTR, AES-GCM and random bytes work everywhere. P-256 key agreement needs
  * the platform: Apple (Security.framework) and ESP32 builds with mbedTLS have
- * it -- check p256Supported(). On ESP32, randomBytes and p256GenerateKey draw from
- * the hardware RNG, which ESP-IDF counts as a true RNG only while Wi-Fi or
+ * it -- check p256Supported(). On ESP32, randomBytes and p256GenerateKey draw
+ * from the hardware RNG, which ESP-IDF counts as a true RNG only while Wi-Fi or
  * Bluetooth is running.
  */
 export interface CryptographyController {
@@ -3047,10 +3055,10 @@ export interface CryptographyController {
   hkdfSha256(keyMaterial: Uint8Array, salt: Uint8Array, info: Uint8Array, length: number): Uint8Array
   /** AES-128/192/256 in counter mode with a 16-byte big-endian counter block. Encrypting and decrypting are the same call; empty on a bad key or counter. */
   aesCtr(key: Uint8Array, counter: Uint8Array, data: Uint8Array): Uint8Array
-  /** AES-GCM with a 16- or 32-byte key, a 12-byte nonce and a 16-byte tag: the ciphertext followed by the tag, `plaintext.length + 16` bytes. `aad` is authenticated but not encrypted (pass an empty array for none). Never reuse a nonce with the same key. Empty on a bad key or nonce. */
-  aesGcmSeal(key: Uint8Array, nonce: Uint8Array, plaintext: Uint8Array, aad: Uint8Array): Uint8Array
+  /** AES-GCM with a 16- or 32-byte key and a 16-byte tag: the ciphertext followed by the tag, `plaintext.length + 16` bytes. Empty on a bad key or nonce. */
+  aesGcmSeal(key: Uint8Array, plaintext: Uint8Array, options: AesGcmOptions): Uint8Array
   /** Opens aesGcmSeal's output: the plaintext, or null when the tag does not verify (checked in constant time), `sealed` is shorter than 16 bytes, or the key or nonce is malformed. An empty plaintext is a valid result, so test for null, not for length. */
-  aesGcmOpen(key: Uint8Array, nonce: Uint8Array, sealed: Uint8Array, aad: Uint8Array): Uint8Array | null
+  aesGcmOpen(key: Uint8Array, sealed: Uint8Array, options: AesGcmOptions): Uint8Array | null
   /** Cryptographically secure random bytes. */
   randomBytes(length: number): Uint8Array
   /** A new P-256 key pair: the 65-byte uncompressed public key (0x04 || X || Y) followed by the 32-byte private scalar, 97 bytes in all. Send the first 65 to the peer. Empty where P-256 is unsupported. */

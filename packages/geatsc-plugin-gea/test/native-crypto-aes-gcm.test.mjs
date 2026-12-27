@@ -1,10 +1,40 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import test from 'node:test'
+import { runInNewContext } from 'node:vm'
+import ts from 'typescript'
 
 import { createGeaHostShims } from '../dist/host-shims.js'
+
+test('Cryptography passes the AES-GCM options to the host in its order', () => {
+  const hostFile = resolve(import.meta.dirname, '../../core/runtime/host.ts')
+  const source = ts.createSourceFile(hostFile, readFileSync(hostFile, 'utf8'), ts.ScriptTarget.Latest, true)
+  const facade = source.statements.find(statement => ts.isVariableStatement(statement) &&
+    statement.declarationList.declarations.some(declaration => declaration.name.getText(source) === 'Cryptography'))
+  const code = ts.transpileModule(facade.getText(source).replace('export const Cryptography', 'globalThis.Cryptography'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText
+  const calls = []
+  const context = { Uint8Array, __gea_Cryptography: {
+    aesGcmSeal(...args) { calls.push(args); return new Uint8Array(16) },
+    aesGcmOpen(...args) { calls.push(args); return null },
+  } }
+  runInNewContext(code, context)
+  const key = new Uint8Array(32), nonce = new Uint8Array(12), bytes = new Uint8Array(20), aad = new Uint8Array(3)
+  context.Cryptography.aesGcmSeal(key, bytes, { nonce, aad })
+  assert.equal(context.Cryptography.aesGcmOpen(key, bytes, { nonce, aad }), null)
+  for (const call of calls) {
+    assert.equal(call.length, 4)
+    for (const [index, expected] of [key, nonce, bytes, aad].entries()) assert.equal(call[index], expected)
+  }
+  context.Cryptography.aesGcmSeal(key, bytes, { nonce })
+  context.Cryptography.aesGcmOpen(key, bytes, { nonce })
+  for (const call of calls.slice(2)) assert.equal(call[3].length, 0)
+  assert.equal(calls.length, 4)
+})
 
 // Cryptography.aesGcmOpen is `Uint8Array | null`, and an empty plaintext is a
 // valid result. The binding's template, compiled against the compiler runtime

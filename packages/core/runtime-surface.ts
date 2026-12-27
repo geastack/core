@@ -96,6 +96,7 @@ export type {
   BatteryController,
   HapticsController,
   BackgroundSessionController,
+  AesGcmOptions,
   CryptographyController,
   OpusController,
   FilesController,
