@@ -1,0 +1,5 @@
+{
+  "core": "packages/core",
+  "host": "packages/host",
+  "plugin": "packages/geatsc-plugin-gea"
+}
