@@ -22,9 +22,7 @@
 // pixels. Keep unsupported JPEG variants on stb's general-purpose path.
 #ifdef ESP_PLATFORM
 #include "sdkconfig.h"
-#if GEA_EMBEDDED_DISPLAY_LAYER_CACHE
 #include "esp_heap_caps.h"
-#endif
 #endif
 #if !defined(GEA_EMBEDDED_ROM_TJPGD) && defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32S3)
 #define GEA_EMBEDDED_ROM_TJPGD 1
@@ -1346,6 +1344,14 @@ void ImageStore::materializeDeferred(int id) const
 void ImageStore::releaseIdleDecodes()
 {
 	ImageStoreLock lock(slotMutex_);
+	std::size_t releaseBytes = GEA_IMAGE_IDLE_DECODE_RELEASE_BYTES;
+#if defined(ESP_PLATFORM)
+	// A 480x272 RGB565 photo is 1 KiB below the normal cutoff. A sequence
+	// of idle photos can exhaust PSRAM even when no individual one qualifies.
+	// Use the same headroom as the backing-store cache, keeping small icons.
+	const bool pressure = heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < 1536 * 1024;
+	if (pressure && releaseBytes > 64 * 1024) releaseBytes = 64 * 1024;
+#endif
 #if defined(ESP_PLATFORM) && GEA_EMBEDDED_DISPLAY_LAYER_CACHE
 	// Hold at most one recently retired opaque backing store for reverse
 	// navigation. No extra reference: dispose and replacement still win.
@@ -1357,7 +1363,7 @@ void ImageStore::releaseIdleDecodes()
 		    !im.ownsPixels || !im.pixels || im.mutablePixels || im.alpha) continue;
 		const auto size = std::size_t(im.width) * im.height * sizeof(pixel::native_t);
 		if (size < GEA_IMAGE_IDLE_DECODE_RELEASE_BYTES || size > 512 * 1024) continue;
-		if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < 1536 * 1024) break;
+		if (pressure) break;
 		keep = id;
 		if (id != recent) break;
 	}
@@ -1374,7 +1380,7 @@ void ImageStore::releaseIdleDecodes()
 		if (!image.sourceData || !image.ownsPixels || !image.pixels || image.mutablePixels) continue;
 		const std::size_t bytes = static_cast<std::size_t>(image.width) * static_cast<std::size_t>(image.height) *
 		                          sizeof(pixel::native_t);
-		if (bytes < GEA_IMAGE_IDLE_DECODE_RELEASE_BYTES) continue;
+		if (bytes < releaseBytes) continue;
 		ImageMemory::release(image.pixels);
 		ImageMemory::release(image.alpha);
 		releaseScaledVariants(image);
