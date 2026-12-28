@@ -9,6 +9,15 @@ TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$TEST_DIR/test-env.sh"
 gea_require_compiler_runtime
 gea_require_plugin_build
+if [[ -n "${GEA_TEST_EXAMPLES_ROOT:-}" ]]; then cd "$GEA_TEST_EXAMPLES_ROOT"; fi
+
+run_native() {
+  if [[ "$OSTYPE" != darwin* ]] && grep -q -- '-framework' "$1"; then
+    echo "NOT RUN: ${1##*/} (requires macOS frameworks)"
+    return
+  fi
+  bash "$1"
+}
 
 # Keep the established order, then discover additional standalone tests so new
 # files cannot silently fall out of the full runner.
@@ -88,12 +97,12 @@ done
 
 for test_script in "${NATIVE_TESTS[@]}"; do
   echo "==> $test_script"
-  bash "$TEST_DIR/$test_script"
+  run_native "$TEST_DIR/$test_script"
 done
 
 for pipeline in "${PIPELINES[@]}"; do
   echo "==> $pipeline"
-  bash "$TEST_DIR/$pipeline"
+  run_native "$TEST_DIR/$pipeline"
 done
 
 for path in "$TEST_DIR"/run-*.sh; do
@@ -103,7 +112,7 @@ for path in "$TEST_DIR"/run-*.sh; do
   esac
   case " ${NATIVE_TESTS[*]} ${PIPELINES[*]} " in *" $script "*) continue ;; esac
   echo "==> $script"
-  bash "$path"
+  run_native "$path"
 done
 
 for path in "$TEST_DIR"/run-*.mjs; do

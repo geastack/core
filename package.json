@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "scripts": {
+    "ci:setup": "npm --prefix packages/geatsc-plugin-gea run build",
+    "ci:build": "npm --prefix packages/geatsc-plugin-gea test",
+    "ci:test": "bash packages/core/test/run-tests.sh"
+  }
+}
