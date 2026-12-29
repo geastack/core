@@ -343,8 +343,10 @@ function writeModuleGraph(pluginContext, state) {
     const asset = state.assets.get(id)
     const literal = asset?.url ?? state.rawModules.get(id)
     const syntheticSource = literal === undefined ? undefined : `export default ${JSON.stringify(literal)}\n`
-    const originalCode = prune(normalizeSnapshotSourceForGeatsc(state.original.get(id) ?? syntheticSource ?? readFileSource(id)))
-    const transformedCode = prune(normalizeSnapshotSourceForGeatsc(state.transformed.get(id) ?? syntheticSource))
+    // A raw import is data. Compiler markers and template code inside its
+    // string literal must survive unchanged in both snapshots.
+    const originalCode = syntheticSource ?? prune(normalizeSnapshotSourceForGeatsc(state.original.get(id) ?? readFileSource(id)))
+    const transformedCode = syntheticSource ?? prune(normalizeSnapshotSourceForGeatsc(state.transformed.get(id)))
     const originalPath = writeSnapshot(state, id, 'original', originalCode)
     const transformedPath = writeSnapshot(state, id, 'transformed', transformedCode)
     modules.push({
