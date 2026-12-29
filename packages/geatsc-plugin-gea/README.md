@@ -1,6 +1,6 @@
 # @geastack/geatsc-plugin-gea
 
-The Gea backend plugin for `geatsc`, the GeaStack TypeScript-to-C++ compiler.
+The Gea backend plugin for `geatsc`, the GeaStack TypeScript compiler.
 It teaches the compiler the Gea framework: which globals are host functions,
 how reactive stores and components lower, and how the app's Gea IR becomes C++.
 
@@ -31,6 +31,26 @@ The module's default export is the plugin factory, as described in the
 compiler's `docs/CLI-PLUGINS.md`. `@geastack/geatsc-plugin-gea/host-shims` and
 `@geastack/geatsc-plugin-gea/cpp-ir` are exported for tools that need the
 tables without the plugin.
+
+## Reading templates from a build tool
+
+The [InkApp target](https://github.com/geastack/cli/blob/main/docs/inkapp.md)
+uses this package to read the same Gea IR as the native build. A tool can
+inspect a component without parsing its JSX again.
+
+```js
+import { loadSceneIr, parseTemplateRoot } from '@geastack/geatsc-plugin-gea/class-module'
+
+const scene = loadSceneIr('dist/inkapp/gea-ir.json')
+for (const component of scene.components) {
+  const root = parseTemplateRoot(component.template.html)
+  console.log(component.id, root?.tag)
+}
+```
+
+`loadSceneIr` checks the bundle schema and version. Relative paths start
+at the working directory. Use `loadClassModule` when you need the projected
+class and static view of a single self-contained reactive component.
 
 ## License
 

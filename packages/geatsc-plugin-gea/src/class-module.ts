@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { parseTemplateRoot, type TemplateElement } from './cpp-template-renderer.js'
 import { loadIr } from './load-ir.js'
 import { isRecord } from './utils.js'
@@ -115,6 +116,13 @@ export function projectClassModule(ir: GeaIrBundleV1) {
 }
 
 export function loadClassModule(file: string) {
-  const result = loadIr({ 'gea.ir': file }, file)
-  return projectClassModule(result.ir ?? unsupported(result.error ?? 'missing IR'))
+  return projectClassModule(loadSceneIr(file))
+}
+
+// Scene targets consume the same validated slots and template walks as
+// the class and native renderers, including keyed row subtemplates.
+export { parseTemplateRoot }
+export function loadSceneIr(file: string) {
+  const result = loadIr({ 'gea.ir': path.resolve(file) }, file)
+  return result.ir ?? unsupported(result.error ?? 'missing IR')
 }
