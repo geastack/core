@@ -8,7 +8,7 @@
 # `source` this file (simulator build-web.sh, core's own test) do not change.
 #
 # Caller must export GEA_CORE = the @geastack/core package dir, plus
-# GEA_HOST_DIR / GEA_ENGINE_DIR / GEA_ELEMENTS_DIR / GEA_GEAOS_PACKAGE_DIR.
+# GEA_HOST_DIR / GEA_ENGINE_DIR / GEA_ELEMENTS_DIR.
 # gea_sources.mjs names any that are missing and exits non-zero.
 
 # The manifest sits next to this file, so locate it from BASH_SOURCE rather than

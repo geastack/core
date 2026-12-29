@@ -59,7 +59,7 @@ execFileSync(process.execPath, [
 ], { cwd: appDir, stdio: 'pipe' })
 
 const generated = fs.readFileSync(outCpp, 'utf8')
-const sizes = [...generated.matchAll(/font_data_\d+\s*=\s*\{\s*\d+,\s*(\d+),/g)].map((match) => Number(match[1]))
+const sizes = [...generated.matchAll(/font_data_\d+\s*=\s*\{\s*(?:\.id = )?\d+,\s*(?:\.sizePx = )?(\d+),/g)].map((match) => Number(match[1]))
 
 assert.deepEqual(
   sizes,
@@ -69,7 +69,7 @@ assert.deepEqual(
 assert.equal(sizes.includes(7), false, 'paired viewport generation must not synthesize 720x200 vmax')
 assert.equal(sizes.includes(16), false, 'default CSS 16px font size must be scaled by DPR')
 for (const codepoint of [0x2014, 0x2019, 0x2026, 0x2039, 0x203a, 0x2190, 0x2192, 0x21bb]) {
-  assert.match(generated, new RegExp(`\\{\\s*${codepoint},`), `font atlas should include U+${codepoint.toString(16).toUpperCase()}`)
+  assert.match(generated, new RegExp(`U\\+${codepoint.toString(16).toUpperCase().padStart(4, '0')}\\b`), `font atlas should include U+${codepoint.toString(16).toUpperCase()}`)
 }
 
 // A display size's atlas can be narrowed to the characters its text is made of,
@@ -124,7 +124,7 @@ const glyphCounts = new Map(
   [...charsetGenerated.matchAll(/font_glyphs_(\d+)\[(\d+)\]/g)].map((match) => [Number(match[1]), Number(match[2])]),
 )
 const atlasGlyphCounts = new Map(
-  [...charsetGenerated.matchAll(/font_data_(\d+)\s*=\s*\{\s*\d+,\s*(\d+),/g)].map((match) => [
+  [...charsetGenerated.matchAll(/font_data_(\d+)\s*=\s*\{\s*(?:\.id = )?\d+,\s*(?:\.sizePx = )?(\d+),/g)].map((match) => [
     Number(match[2]),
     glyphCounts.get(Number(match[1])),
   ]),
@@ -135,14 +135,249 @@ const baselineGlyphCount = 0x7e - 0x20 + 1 + 31
 assert.equal(atlasGlyphCounts.get(20), baselineGlyphCount, 'a size with no charset bakes the whole baseline')
 // Runtime measurement labels and controls use these outside literal CSS text.
 // Counting alone would miss a same-sized replacement of the required glyphs.
-const baselineFontId = [...charsetGenerated.matchAll(/font_data_(\d+)\s*=\s*\{\s*\d+,\s*(\d+),/g)]
+const baselineFontId = [...charsetGenerated.matchAll(/font_data_(\d+)\s*=\s*\{\s*(?:\.id = )?\d+,\s*(?:\.sizePx = )?(\d+),/g)]
   .find((match) => Number(match[2]) === 20)[1]
 const baselineGlyphTable = charsetGenerated.match(
   new RegExp(`font_glyphs_${baselineFontId}\\[\\d+\\] = \\{([\\s\\S]*?)\\n\\};`),
 )[1]
 for (const codepoint of [0x00b5, 0x00b7, 0x2212]) {
-  assert.match(baselineGlyphTable, new RegExp(`\\{ ${codepoint},`), `baseline keeps UI codepoint ${codepoint}`)
+  assert.match(baselineGlyphTable, new RegExp(`U\\+${codepoint.toString(16).toUpperCase().padStart(4, '0')}\\b`), `baseline keeps UI codepoint ${codepoint}`)
 }
 // The ten digits, the escaped em dash, and the space and `?` every atlas keeps.
 assert.equal(atlasGlyphCounts.get(100), 13, 'a charset narrows its own atlas, honouring CSS escapes')
 assert.equal(atlasGlyphCounts.get(120), baselineGlyphCount, 'one rule without a charset widens the shared atlas back')
+
+// A face's `unicode-range` adds the characters the font has to every atlas that
+// names no charset of its own. This font has both letters s with a cedilla and no
+// Cyrillic.
+const rangeApp = path.join(tempRoot, 'range-app')
+const rangeCss = path.join(tempRoot, 'range-css')
+fs.mkdirSync(rangeApp, { recursive: true })
+fs.mkdirSync(rangeCss, { recursive: true })
+const generateRange = (unicodeRange, ...options) => {
+  fs.writeFileSync(
+    path.join(rangeApp, 'fonts.css'),
+    `@font-face { font-family: 'Bebas Neue'; src: url('../app/fonts/bebas-neue-400.ttf'); unicode-range: ${unicodeRange} }`,
+  )
+  const cpp = path.join(tempRoot, 'range.cpp')
+  execFileSync(process.execPath, [
+    path.join(repoRoot, 'packages/core/scripts/generate-gea-embedded-fonts.mjs'),
+    '--app-dir', rangeApp, '--css-dir', rangeCss, '--out-cpp', cpp, '--out-h', path.join(tempRoot, 'range.h'),
+    '--viewport-width', '200', '--viewport-height', '200', '--device-pixel-ratio', '1', ...options,
+  ], { cwd: rangeApp, stdio: 'pipe' })
+  return fs.readFileSync(cpp, 'utf8')
+}
+fs.writeFileSync(path.join(rangeCss, 'styles.css'), `
+.title { font-family: 'Bebas Neue'; font-size: 30px }
+.clock { font-family: 'Bebas Neue'; font-size: 60px; --gea-font-charset: '0123456789:' }
+`)
+const rangeGlyphCounts = (source) =>
+  [...source.matchAll(/font_glyphs_\d+\[(\d+)\]/g)].map((match) => Number(match[1])).sort((a, b) => a - b)
+assert.deepEqual(
+  rangeGlyphCounts(generateRange('U+0020-007E, U+015E-015F, U+04??')),
+  [13, baselineGlyphCount + 2],
+  'unicode-range adds the letters the font has, and leaves a closed charset alone',
+)
+assert.match(
+  generateRange('U+15F', '--runtime-ttf-fonts').match(/kRuntimeTtfDeclaredCodepoints\[\] = \{([^}]*)\}/)[1],
+  /\b0x15f\b/,
+  'a runtime font is told about its unicode-range',
+)
+assert.throws(() => generateRange('U+0200-0100'), /invalid unicode-range/)
+
+// Media queries are evaluated against the board. On a 135x240 panel at DPR 1.5
+// (a 90x160 CSS viewport) the desktop 40px of `.key` is overridden by the
+// narrow branch's 20px, so only 30 device px is baked for it. The wide branch
+// cannot match and bakes nothing. A condition the generator cannot evaluate
+// (`monochrome`) may apply, so its size is kept alongside.
+const mediaDir = path.join(tempRoot, 'media-css')
+const mediaCpp = path.join(tempRoot, 'media.cpp')
+const mediaH = path.join(tempRoot, 'media.h')
+fs.mkdirSync(mediaDir, { recursive: true })
+fs.writeFileSync(
+  path.join(mediaDir, 'styles.css'),
+  `
+.key { font-family: 'Bebas Neue'; font-size: 40px; }
+.label { font-family: 'Bebas Neue'; font-size: 12px; }
+.strong { font-family: 'Bebas Neue'; font-size: 16px !important; }
+@media (max-width: 140px) {
+  .key { font-size: 20px; }
+  .strong { font-size: 10px; }
+}
+@media (min-width: 600px) {
+  .label { font-size: 44px; }
+}
+@media (monochrome) {
+  .label { font-size: 14px; }
+}
+`,
+)
+execFileSync(
+  process.execPath,
+  [
+    path.join(repoRoot, 'packages/core/scripts/generate-gea-embedded-fonts.mjs'),
+    '--app-dir', appDir,
+    '--css-dir', mediaDir,
+    '--out-cpp', mediaCpp,
+    '--out-h', mediaH,
+    '--viewport-width', '135',
+    '--viewport-height', '240',
+    '--device-pixel-ratio', '1.5',
+  ],
+  { cwd: appDir, stdio: 'pipe' },
+)
+const mediaSizes = [...fs.readFileSync(mediaCpp, 'utf8').matchAll(/font_data_\d+\s*=\s*\{\s*(?:\.id = )?\d+,\s*(?:\.sizePx = )?(\d+),/g)]
+  .map((match) => Number(match[1]))
+assert.deepEqual(
+  mediaSizes,
+  [18, 21, 24, 30],
+  'a size overridden by a matching media branch, or behind a non-matching one, bakes no atlas; !important holds',
+)
+console.log('Embedded font generator media cascade passed')
+
+// Runtime TTF builds keep a declared face only when the built CSS (outside
+// @font-face) or JS names its family; the default family is always kept.
+const runtimeApp = path.join(tempRoot, 'runtime-app')
+const runtimeBuild = path.join(tempRoot, 'runtime-build')
+fs.mkdirSync(path.join(runtimeApp, 'fonts'), { recursive: true })
+fs.mkdirSync(runtimeBuild, { recursive: true })
+fs.copyFileSync(path.join(appDir, 'fonts/bebas-neue-400.ttf'), path.join(runtimeApp, 'fonts/face.ttf'))
+const faces = ['Styled', 'Inline', 'Space Mono', 'Space Mono B', 'Unused']
+  .map((family) => `@font-face { font-family: '${family}'; src: url('./fonts/face.ttf'); }`)
+  .join('\n')
+fs.writeFileSync(path.join(runtimeApp, 'fonts.css'), faces)
+fs.writeFileSync(path.join(runtimeBuild, 'index.css'), `${faces}\n.a { font-family: "Styled", sans-serif; }\n.b { font: 12px Space Mono B; }\n`)
+fs.writeFileSync(path.join(runtimeBuild, 'index.js'), `h('span', { style: { fontFamily: 'Inline' } }, 'Unusedly');\n`)
+const runtimeCpp = path.join(tempRoot, 'runtime.cpp')
+execFileSync(
+  process.execPath,
+  [
+    path.join(repoRoot, 'packages/core/scripts/generate-gea-embedded-fonts.mjs'),
+    '--app-dir', runtimeApp,
+    '--css-dir', runtimeBuild,
+    '--out-cpp', runtimeCpp,
+    '--out-h', path.join(tempRoot, 'runtime.h'),
+    '--runtime-ttf-fonts',
+    '--default-font-face', `Default=${path.join(runtimeApp, 'fonts/face.ttf')}`,
+  ],
+  { cwd: runtimeApp, stdio: 'pipe' },
+)
+assert.deepEqual(
+  [...fs.readFileSync(runtimeCpp, 'utf8').matchAll(/\{ (\d+), "([^"]+)" \},/g)].map((match) => match[2]),
+  ['Default', 'Inline', 'Space Mono B', 'Styled'],
+  'runtime fonts are the default family plus the families the build names',
+)
+
+// Kerning: a kerned face bakes its pairs (1/16 px, sorted) and a 1/16 px
+// advance per glyph, which the runtime needs before it applies any pair. A
+// charset with no kerned pair stays byte-for-byte what it was: 8-field glyphs,
+// no table. Inline JSX font sizes come from the build IR next to the CSS.
+const kernDir = path.join(tempRoot, 'kern-css')
+const kernCpp = path.join(tempRoot, 'kern.cpp')
+fs.mkdirSync(kernDir, { recursive: true })
+fs.writeFileSync(path.join(kernDir, 'styles.css'), `
+.kerned { font-family: 'Bebas Neue'; font-size: 40px; --gea-font-charset: 'AVTo'; }
+.plain { font-family: 'Bebas Neue'; font-size: 30px; --gea-font-charset: '01'; }
+.inherits { font-family: 'Bebas Neue'; }
+`)
+const style = (walkKinds, fields) => ({
+  kind: 'style', walkKinds, exprObjectFields: Object.entries(fields).map(([name, expr]) => ({ name, expr })),
+})
+fs.writeFileSync(path.join(kernDir, 'gea-ir.json'), JSON.stringify({
+  components: [{
+    exportName: 'App',
+    template: {
+      html: '<div class=inherits><span>a</span><span>b</span><span>c</span></div>',
+      slots: [
+        style([{ elem: 0 }], { fontSize: '33', fontFamily: "'Bebas Neue'" }),
+        style([{ elem: 1 }], { fontSize: "'27px'", color: "'#fff'" }),
+        style([{ elem: 2 }], { fontSize: 'big ? 50 : 12' }),
+      ],
+    },
+  }],
+}))
+execFileSync(process.execPath, [
+  path.join(repoRoot, 'packages/core/scripts/generate-gea-embedded-fonts.mjs'),
+  '--app-dir', appDir,
+  '--css-dir', kernDir,
+  '--out-cpp', kernCpp,
+  '--out-h', path.join(tempRoot, 'kern.h'),
+], { cwd: appDir, stdio: 'pipe' })
+const kerned = fs.readFileSync(kernCpp, 'utf8')
+const kernSizes = [...kerned.matchAll(/font_data_\d+\s*=\s*\{\s*(?:\.id = )?\d+,\s*(?:\.sizePx = )?(\d+),/g)].map((match) => Number(match[1]))
+assert.ok(kernSizes.includes(33), 'a literal inline fontSize next to a literal family bakes that pair')
+assert.ok(kernSizes.includes(27), 'a family-less inline fontSize bakes for the families the app uses')
+assert.equal(kernSizes.includes(50) || kernSizes.includes(12), false, 'a computed inline fontSize bakes nothing')
+const fontBlock = (size) => {
+  const id = kerned.match(new RegExp(`font_data_(\\d+)\\s*=\\s*\\{\\s*\\.id = \\d+,\\s*\\.sizePx = ${size},`))[1]
+  const array = (name) => {
+    const body = kerned.match(new RegExp(`${name}_${id}\\[\\d+\\] = \\{([\\s\\S]*?)\\n\\};`))?.[1]
+    return body ? body.split(',').map((value) => value.trim()).filter(Boolean).map(Number) : null
+  }
+  return {
+    codepoints: [...kerned.match(new RegExp(`font_glyphs_${id}\\[\\d+\\] = \\{([\\s\\S]*?)\\n\\};`))[1].matchAll(/U\+([0-9A-F]+)/g)]
+      .map((match) => parseInt(match[1], 16)),
+    left: array('font_kern_left'),
+    right: array('font_kern_right'),
+    values: array('font_kern_values'),
+    data: kerned.match(new RegExp(`font_data_${id}\\s*=\\s*\\{([^}]*)\\}`))[1],
+  }
+}
+const big = fontBlock(40)
+assert.match(big.data, /\.atlasBits = 4/, 'baked fonts use the packed 4-bit form')
+assert.ok(big.values, 'a kerned packed font carries class kerning tables')
+const rightClasses = Number(big.data.match(/\.kernRightClasses = (\d+)/)[1])
+const shift = Number(big.data.match(/\.kernShift = (\d+)/)[1])
+const kern = (a, b) => {
+  const l = big.codepoints.indexOf(a.codePointAt(0))
+  const r = big.codepoints.indexOf(b.codePointAt(0))
+  return big.values[big.left[l] * rightClasses + big.right[r]] * (1 << shift)
+}
+assert.ok(kern('A', 'V') < 0, 'A-V is kerned tighter at 40px')
+assert.equal(big.left.length, big.codepoints.length, 'one left class per glyph')
+const plain = fontBlock(30)
+assert.equal(plain.values, null, 'digits 0/1 have no kerned pair, so no tables')
+assert.doesNotMatch(plain.data, /kern/, 'an unkerned font carries no kerning fields')
+console.log('Embedded font generator kerning and inline sizes passed')
+
+// A size-only class bakes for the family of the elements it lands on, not for
+// every family the app uses: `.size-30` sits on an element whose family comes
+// from its own `.face-a` class, `.size-40` inherits Face B from its parent, and
+// `.orphan-50` styles no static element, so it keeps the all-families bake.
+const spreadApp = path.join(tempRoot, 'spread-app')
+const spreadDir = path.join(tempRoot, 'spread-css')
+fs.mkdirSync(path.join(spreadApp, 'fonts'), { recursive: true })
+fs.mkdirSync(spreadDir, { recursive: true })
+fs.copyFileSync(path.join(appDir, 'fonts/bebas-neue-400.ttf'), path.join(spreadApp, 'fonts/face.ttf'))
+fs.writeFileSync(path.join(spreadApp, 'fonts.css'),
+  "@font-face { font-family: 'Face A'; src: url('./fonts/face.ttf'); }\n@font-face { font-family: 'Face B'; src: url('./fonts/face.ttf'); }\n")
+fs.writeFileSync(path.join(spreadDir, 'styles.css'), `
+.face-a { font-family: 'Face A'; font-size: 12px; }
+.face-b { font-family: 'Face B'; font-size: 14px; }
+.size-30 { font-size: 30px; }
+.size-40 { font-size: 40px; }
+.orphan-50 { font-size: 50px; }
+`)
+fs.writeFileSync(path.join(spreadDir, 'gea-ir.json'), JSON.stringify({
+  components: [
+    { exportName: 'App', template: { html: '<div><span class="face-a size-30">x</span><div class=face-b><!--0--></div></div>', slots: [
+      { kind: 'mount', walkKinds: [{ elem: 1 }, { child: 0 }], payload: { tag: 'Child' } },
+    ] } },
+    { exportName: 'Child', template: { html: '<span class=size-40>y</span>', slots: [] } },
+  ],
+}))
+const spreadCpp = path.join(tempRoot, 'spread.cpp')
+execFileSync(process.execPath, [
+  path.join(repoRoot, 'packages/core/scripts/generate-gea-embedded-fonts.mjs'),
+  '--app-dir', spreadApp, '--css-dir', spreadDir, '--out-cpp', spreadCpp, '--out-h', path.join(tempRoot, 'spread.h'),
+], { cwd: spreadApp, stdio: 'pipe' })
+const spread = fs.readFileSync(spreadCpp, 'utf8')
+const families = Object.fromEntries([...spread.matchAll(/\{ (\d+), "([^"]+)" \},/g)].map((match) => [match[2], Number(match[1])]))
+const pairs = new Set([...spread.matchAll(/\{ (\d+), &font_data_(\d+) \},/g)].map((match) => {
+  const size = Number(spread.match(new RegExp(`font_data_${match[2]}\\s*=\\s*\\{\\s*\\.id = \\d+,\\s*\\.sizePx = (\\d+),`))[1])
+  return `${Number(match[1]) === families['Face A'] ? 'A' : 'B'}${size}`
+}))
+for (const pair of ['A12', 'B14', 'A30', 'B40', 'A50', 'B50']) assert.ok(pairs.has(pair), `bakes ${pair}`)
+for (const pair of ['B30', 'A40']) assert.equal(pairs.has(pair), false, `does not bake ${pair}`)
+console.log('Embedded font generator element-resolved sizes passed')
+

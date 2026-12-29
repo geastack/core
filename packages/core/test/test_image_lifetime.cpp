@@ -96,6 +96,64 @@ int main(int argc, char **argv) {
   setViewportMetrics(32, 32, 1);
   auto &document = Document::instance();
   auto &images = graphics::ImageStore::instance();
+  {
+    using namespace gea::framework::display_present;
+    Command a, b;
+    a.type = b.type = gea::platform::display::DisplayPresentCommandType::DrawImageScaled;
+    std::array<pixel::native_t, 81> pixels{};
+    a.pixels = b.pixels = pixels.data();
+    a.srcWidth = b.srcWidth = a.srcHeight = b.srcHeight = 9;
+    a.w = b.w = a.h = b.h = 9;
+    assert(commandsEqual(a, b));
+    b.radius = 4;
+    assert(!commandsEqual(a, b));
+
+    // Switching between image and batch commands must preserve both inline
+    // and separately allocated entries when the frame changes owners.
+    constexpr int n = kInlineCircleEntryCapacity + 1;
+    std::array<std::uint16_t, n> coords{};
+    std::array<pixel::native_t, n> colors{};
+    gea::platform::display::DisplayPresentCommand batch{};
+    batch.type = gea::platform::display::DisplayPresentCommandType::FillCirclesRgb565;
+    for (int count : {1, n - 1, n}) {
+      coords[count - 1] = count;
+      batch.fillCirclesRgb565 = {coords.data(), coords.data(), colors.data(), count, 3, 255};
+      Frame frame;
+      assert(extractFrame(&batch, 1, frame, true));
+      Command moved = std::move(frame.commands.front());
+      frame.clear();
+      assert(moved.circleEntries()[count - 1].x == count);
+    }
+  }
+  {
+    auto canvas = document.createCanvas();
+    canvas.style().width(32);
+    canvas.style().height(32);
+    document.mount(canvas, 32, 32);
+    auto context = CanvasElement(canvas.id()).getContext2D();
+    // Two public handles can wrap the same storage. A scaled batch must pin
+    // the handle passed to drawImage, even if a lower slot has identical pixels.
+    std::array<pixel::native_t, 16> sharedPixels{};
+    for (bool circular : {false, true}) {
+      const int first = images.registerBuffer(sharedPixels.data(), 4, 4);
+      const int second = images.registerBuffer(sharedPixels.data(), 4, 4);
+      assert(first >= 0 && second > first);
+      assert(images.idForPixels(sharedPixels.data(), second) == second);
+      assert(images.idForPixels(sharedPixels.data(), first) == first);
+      assert(images.idForPixels(sharedPixels.data(), -1) == first);
+      assert(images.idForPixels(sharedPixels.data(), graphics::kImageMax) == first);
+      assert(images.idForPixels(sharedPixels.data() + 1, second) == -1);
+      context.beginBatch();
+      if (circular) context.drawImageCircle(second, 0, 0, 7, 7);
+      else context.drawImage(second, 0, 0, 7, 7);
+      images.dispose(first);
+      images.dispose(second);
+      assert(images.width(first) == 0 && images.width(second) == 4);
+      context.endBatch();
+      document.refresh(canvas, 32, 32);
+    }
+    canvas.remove();
+  }
   auto root = document.createView();
   root.style().width(32);
   root.style().height(32);
@@ -126,6 +184,23 @@ int main(int argc, char **argv) {
     assertSnapshotGray(2, 2, second ? 208 : 48);
     assert(liveImages() <= 2);
   }
+
+  // A definite CSS length need not be stored in width/height directly.
+  // Swapping the asset in this box must leave unrelated pixels untouched.
+  image.style().setProperty("width", "calc(4px + 4px)");
+  image.style().setProperty("height", "calc(4px + 4px)");
+  document.refresh(root, 32, 32);
+  gea::platform::display::Display::flush();
+  const auto swappedSerial = DisplayList::instance().recordSerial();
+  gea::platform::display::Display::canvas()->pixels()[31 * 32 + 31] = 0xf800;
+  image.setAttribute("src", firstPath.c_str());
+  assert(!treeState().displayListRebuildStructural);
+  document.refresh(root, 32, 32);
+  assert(Tree::instance().node(image.id()).layout.width == 8);
+  assert(Tree::instance().node(image.id()).layout.height == 8);
+  assert(DisplayList::instance().recordSerial() == swappedSerial);
+  assert(displayPixelAt(31, 31) == 0xf800);
+  assertGray(2, 2, 48);
 
   // An overwritten upload at the same pathname must not show a cached decode.
   writeGrayImage(secondPath, 112);
@@ -256,6 +331,112 @@ int main(int argc, char **argv) {
     }
     assert(liveImages() == 0);
   }
+  // A large deferred still drawn by a canvas every frame holds no reference.
+  // The per-frame idle release must keep it decoded while it is drawn (a
+  // re-decode per frame was 114 ms of nimbus's 148 ms frame on the Mosaico),
+  // and still drop it once a frame goes by without a draw.
+  {
+    static std::vector<std::uint8_t> encoded;
+    FILE *file = std::fopen(argv[2], "rb");
+    assert(file);
+    std::fseek(file, 0, SEEK_END);
+    encoded.resize(static_cast<std::size_t>(std::ftell(file)));
+    std::fseek(file, 0, SEEK_SET);
+    assert(std::fread(encoded.data(), 1, encoded.size(), file) == encoded.size());
+    std::fclose(file);
+    const int id = images.decodeDeferred(encoded.data(), static_cast<int>(encoded.size()));
+    assert(id >= 0);
+    const pixel::native_t *drawn = images.currentPixels(id);
+    assert(drawn);
+    for (int frame = 0; frame < 3; ++frame) {
+      images.releaseIdleDecodes();
+      assert(images.idForPixels(drawn) == id);
+      assert(images.currentPixels(id) == drawn);
+    }
+    images.releaseIdleDecodes();  // drawn during the last frame: kept
+    assert(images.idForPixels(drawn) == id);
+    images.releaseIdleDecodes();  // a frame without a draw: released
+    assert(images.idForPixels(drawn) == -1);
+    assert(images.currentPixels(id));  // the next draw decodes it again
+    images.dispose(id);
+  }
+  // Equal intrinsic dimensions keep an auto-sized image in place.
+  {
+    auto parent = document.createView();
+    parent.style().width(32);
+    parent.style().height(32);
+    auto icon = document.createImage();
+    icon.setAttribute("src", firstPath.c_str());
+    parent.appendChild(icon);
+    document.mount(parent, 32, 32);
+    document.refresh(parent, 32, 32);
+    const auto serial = DisplayList::instance().recordSerial();
+    const auto before = displayPixelAt(0, 0);
+    icon.setAttribute("src", secondPath.c_str());
+    assert(!treeState().displayListDirty);
+    document.refresh(parent, 32, 32);
+    assert(DisplayList::instance().recordSerial() == serial);
+    assert(displayPixelAt(0, 0) != before);
+    icon.remove();
+  }
+  // HTML dimensions participate in the cascade and can change after mounting.
+  {
+    auto sizedRoot = document.createView();
+    auto sized = document.createImage();
+    sized.setAttribute("src", firstPath.c_str());
+    sized.setAttribute("width", "12");
+    sized.setAttribute("height", "10");
+    sizedRoot.appendChild(sized);
+    document.mount(sizedRoot, 32, 32);
+    auto &tree = Tree::instance();
+    document.refresh(sizedRoot, 32, 32);
+    assert(tree.node(sized.id()).layout.width == 12);
+    assert(tree.node(sized.id()).layout.height == 10);
+    sized.style().setProperty("width", "6px");
+    sized.setAttribute("width", "22");
+    sized.setAttribute("height", "14");
+    document.refresh(sizedRoot, 32, 32);
+    assert(tree.node(sized.id()).layout.width == 6);
+    assert(tree.node(sized.id()).layout.height == 14);
+    sized.removeAttribute("height");
+    document.refresh(sizedRoot, 32, 32);
+    assert(tree.node(sized.id()).computedStyle().height == kUnset);
+    sized.remove();
+  }
+  // A scaled image under a translucent sibling must match ordinary
+  // command replay, including after a partial redraw and an alpha change.
+  {
+    auto root = document.createView();
+    root.style().width(32);
+    root.style().height(32);
+    root.style().backgroundColor(0);
+    auto photo = document.createImage();
+    photo.setAttribute("src", secondPath.c_str());
+    auto wash = document.createView();
+    wash.style().backgroundColor(0x07e0);
+    for (NodeHandle node : std::array<NodeHandle, 2>{photo, wash}) {
+      node.style().setProperty("position", "absolute");
+      node.style().width(6);
+      node.style().height(5);
+      node.style().setProperty("transform", "translate(3px, 2px) scale(1)");
+      root.appendChild(node);
+    }
+    document.mount(root, 32, 32);
+    for (int opacity : {38, 144, 217}) {
+      Tree::instance().setStyle(wash.id(), Property::Opacity, opacity);
+      document.refresh(root, 32, 32);
+      auto &list = DisplayList::instance();
+      list.replay();
+      const auto expected = displayPixelAt(5, 4);
+      assert(expected != 0 && expected != pixel::fromRgb888(208, 208, 208));
+      auto *surface = gea::platform::display::Display::canvas();
+      surface->fillRect(4, 3, 3, 3, 0);
+      assert(displayPixelAt(5, 4) == 0);
+      list.replayDirectDirtyRegion(4, 3, 6, 5, -1);
+      assert(displayPixelAt(5, 4) == expected);
+    }
+  }
   std::puts("PASS image lifetime: 200 toggles, overwrite, clone/remove, "
-            "retained disposal, canvas batch, 100 JPEG reloads");
+            "retained disposal, canvas batch, 100 JPEG reloads, drawn "
+            "stills kept decoded");
 }

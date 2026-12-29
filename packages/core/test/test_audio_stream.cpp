@@ -43,7 +43,10 @@ namespace gea::host::media {
 void platform_attach_track(NativeMediaTrackHandle) {}
 void platform_detach_track(NativeMediaTrackHandle) {}
 }
-namespace gea::platform::storage { bool ensureMounted() { return false; } }
+namespace gea::platform::storage {
+bool ensureMounted() { return false; }
+std::string hostPath(const std::string& path) { return path; }
+}
 namespace gea::embedded::ui {
 const char* NodeHandle::getAttribute(const char*) const { return ""; }
 void NodeHandle::setAttribute(const char*, const char*) const {}

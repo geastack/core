@@ -8,6 +8,7 @@
 #include "tree_events.h"
 
 #include <array>
+#include <functional>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -187,9 +188,27 @@ struct NodeCustomPropertyStore {
 // scrolls over a virtual content height of itemCount * rowHeight. It carries no
 // app-specific row content: labels, fonts, colours and layout all come from the
 // child slots' own CSS, exactly like any other node.
+struct VirtualRowPool {
+	struct Slot { int node; int index; };
+	std::function<int(int)> factory;
+	std::function<void(int)> release;
+	std::vector<Slot> slots;
+	// Only rows that differ from the estimate need storage.
+	struct Correction { int index; int64_t delta; };
+	std::vector<Correction> corrections;
+	void measure(int index, int height);
+	int estimate = 0;
+	int first = -1;
+	int top(int index) const;
+};
+
 struct VirtualListNodeState {
+	std::unique_ptr<VirtualRowPool> pool;
+	int slotCount = 16;
+	int itemHeight = 0;
 	int32_t itemCount = 0;       // total virtual item count (item-count attribute)
 	int32_t rowHeight = 0;       // derived from the first slot child's CSS layout height
+	int32_t contentHeight = 0;   // content-height attribute: rows of varying height, summed by the app
 	int32_t scrollTop = 0;       // kept in sync with layout.scroll_y
 	int32_t previousScrollTop = 0;
 	bool framebufferSynced = true;
@@ -208,11 +227,19 @@ struct GridTrackLayout {
 struct ChildNodeListIdentity;
 
 struct NodeRareData {
+	CssAtomId namespaceUri = kInvalidCssAtom;
+	CssAtomId namespacePrefix = kInvalidCssAtom;
+	bool hasExplicitNamespace = false;
+	bool htmlIFrameIdentity = false;
 	std::shared_ptr<const ChildNodeListIdentity> childNodeListIdentity;
 	// Reuse the listener record's tail padding for inline-position metadata.
 	// Both members remain ordinary embedded fields with fixed-offset access.
 	[[no_unique_address]] NodeEventListeners listeners;
 	InlineStaticPosition inlineStaticPosition;
+	// A JSX pointer handler (onClick, onPointerDown, ...) is delegated to the
+	// body, so `listeners` never shows it; the runtime names the node it was
+	// written on and this records that the node handles pointer events itself.
+	bool delegatedPointerListener = false;
 	[[no_unique_address]] NodeAttributeStore attributes;
 	[[no_unique_address]] NodeCustomPropertyStore customProperties;
 	// Authored inline values survive rebuilding the computed custom-property map.
@@ -248,9 +275,14 @@ struct NodeRareData {
 
 	void clear()
 	{
+		namespaceUri = kInvalidCssAtom;
+		namespacePrefix = kInvalidCssAtom;
+		hasExplicitNamespace = false;
+		htmlIFrameIdentity = false;
 		childNodeListIdentity.reset();
 		attributes.clear();
 		listeners.clear();
+		delegatedPointerListener = false;
 		customProperties.clear();
 		inlineCustomProperties.clear();
 		defaultStyles.clear();
@@ -304,10 +336,42 @@ struct TreeState {
 	// re-sync when the tree hasn't changed since the last frame, instead of
 	// diffing the whole view tree at 60Hz while idle.
 	uint64_t refreshSerial = 0;
+	// What changed inside `<window>` subtrees since the window host last asked
+	// (Tree::takeDetachedRootChanges): a Tree::kDetached* mask. refreshSerial
+	// cannot answer that: it bumps for any refresh anywhere, so a canvas
+	// repainting in the main window would relayout every `<window>` with it.
+	int detachedRootChanges = 3;
+	// The `<window>` nodes that needed layout since their window was last laid
+	// out (Tree::relayoutDetachedRoot re-lays only the stable boxes around
+	// them). The mounted refresh clears the dirty flags before the window host
+	// runs, so they are kept here. Overflowing -- or a mount or clear -- asks
+	// for a full pass.
+	std::vector<int> detachedLayoutNodes;
+	bool detachedLayoutFull = true;
+	// What the window host has to re-sync since it last asked
+	// (Tree::takeDetachedSyncNodes): every changed `<window>` node, and every
+	// box relayoutDetachedRoot re-laid (whose descendants may have moved).
+	// Overflowing -- or a mount or clear -- asks for a full sync.
+	std::vector<int> detachedSyncNodes;
+	std::vector<int> detachedSyncBoxes;
+	bool detachedSyncFull = true;
+	// What the main window's native renderer has to show since it last asked
+	// (Tree::takeMainSyncChanges): every node outside a `<window>` that changed
+	// beyond its canvas pixels, and the canvases whose pixels alone were
+	// redrawn. A canvas repainting every frame then redraws just its own view
+	// and a changed label restyles just its own, instead of the renderer
+	// re-applying every style of the whole tree each frame. Overflowing -- or a
+	// mount or clear -- asks for a full sync.
+	bool mainSyncFull = true;
+	std::vector<int> mainSyncNodes;
+	std::vector<int> mainCanvasNodes;
 #if GEA_CSS_SCROLLING
 	uint64_t scrollDirtyNodes[kScrollDirtyWordCount]{};
 	bool scrollDirtyAny = false;
 	int pendingScrollIntoViewNode = -1;
+	// The pending scroll keeps the scroller's padding clear of the target
+	// (LVGL's scroll-to-view rule; the on-screen keyboard asks for it).
+	bool pendingScrollIntoViewKeepsPadding = false;
 #else
 	static constexpr bool scrollDirtyAny = false;
 	static constexpr int pendingScrollIntoViewNode = -1;
@@ -376,6 +440,12 @@ struct TreeState {
 	int activeInputId = -1;
 	int caretLastFlipMs = 0;
 	bool caretVisible = true;
+	// Caret byte index in the active input's value; -1 = at the end.
+	int caretPos = -1;
+	// A password input shows the characters typed in [pwdRevealFrom,
+	// pwdRevealTo) until pwdRevealUntilMs, then bullets (lv_textarea's
+	// LV_TEXTAREA_DEF_PWD_SHOW_TIME).
+	int pwdRevealFrom = 0, pwdRevealTo = 0, pwdRevealUntilMs = 0;
 #else
 	static constexpr int activeInputId = -1;
 	static constexpr int caretLastFlipMs = 0;
@@ -385,5 +455,29 @@ struct TreeState {
 };
 
 TreeState &treeState();
+// The lazily created state behind treeState(); null until the first call.
+// Hot readers that only need it once nodes exist read it directly and skip
+// the out-of-line call.
+extern TreeState *g_treeState;
+
+// The pixel part of a position offset (0 when unset). A <virtual-list> slot's
+// top/bottom are stored wrapped (see encodePositionPx); unwrap them next to the
+// list's visible window, where every live slot sits.
+template <int side>
+inline int positionPxOffset(const Node &node)
+{
+	const int stored = GEA_CSS_POSITION_PX(node.computedStyle(), side);
+	if (stored == kUnset) return 0;
+	if constexpr (side == 0 || side == 2) {
+		if (node.parent >= 0) {
+			const Node &list = g_treeState->nodes[node.parent];
+			if (__builtin_expect(list.type == NodeType::VirtualList, 0)) {
+				const int windowMid = list.layout.scroll_y + list.layout.height / 2;
+				return decodePositionPxNear(stored, side == 0 ? windowMid : list.layout.height - windowMid);
+			}
+		}
+	}
+	return stored;
+}
 
 }  // namespace gea::embedded::ui

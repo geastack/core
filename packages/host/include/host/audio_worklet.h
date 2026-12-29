@@ -34,6 +34,11 @@ void suspend(const std::shared_ptr<ContextState>&);
 void close(const std::shared_ptr<ContextState>&);
 // Module entries and processor factories are generated C++; no JS evaluator.
 void registerModule(const std::string& url, std::function<void()> entry);
+// A loaded program's modules (generated in its image): beginProgramModules
+// before its static initializers register them, retireProgramModules when it
+// unloads, while its code is still mapped.
+void beginProgramModules();
+void retireProgramModules();
 double sampleRate();
 double currentTime();
 double currentFrame();
@@ -68,6 +73,8 @@ struct AudioWorkletNodeOptions {
   unsigned numberOfInputs = 1;
   unsigned numberOfOutputs = 1;
   unsigned channelCount = 1;
+  // The output's channels: 1 (mono, played on both sides) or 2 (stereo).
+  unsigned outputChannelCount = 1;
 };
 
 class AudioWorkletNode {

@@ -763,7 +763,7 @@ const NodeCustomProperty *NodeCustomPropertyStore::getEntry(CssAtomId nameId) co
 // style-recompute path (called per rule, per node). UI state is single-threaded
 // (the mount task and the frame task never run concurrently), so the guard is
 // unnecessary; a zero-initialized pointer + null check is one load and a branch.
-static TreeState *g_treeState = nullptr;
+TreeState *g_treeState = nullptr;
 StorageUsage treeStorageUsage()
 {
     StorageUsage usage;

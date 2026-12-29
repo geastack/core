@@ -38,11 +38,12 @@ void rootScrollImageHoldTick();
 
 	class CameraSurfaceProvider;
 
-	// Max children collected per node in one recordNode level. The record scratch
-	// is kScratchDepth * kMaxChildren ints; at 256 that is a 16 KB per-record heap
+	// Max children collected per node in one layout level. The layout scratch
+	// is kScratchDepth * kMaxChildren ints; at 256 that is a 16 KB heap
 	// allocation, which FAILS on a PSRAM-less, heap-fragmented part (ESP32-C3
-	// Xteink X3, largest free block ~16 KB) — childrenForDepth() then returns
-	// nullptr and recordNode() never recurses past the root, so nothing renders.
+	// Xteink X3, largest free block ~16 KB) — LayoutScratch::childrenForDepth()
+	// then returns nullptr and layout places no child, so nothing below the root
+	// renders ("[layout] scratch: no memory" on stdout says so).
 	// Overridable so such boards can shrink it to a value whose scratch fits.
 #ifndef GEA_EMBEDDED_MAX_CHILDREN
 #define GEA_EMBEDDED_MAX_CHILDREN 256
@@ -73,7 +74,11 @@ void rootScrollImageHoldTick();
 		BeginFilterBlur,
 		ApplyFilterBlur,
 		FillTransformedLinearGradient,
-		FillTransformedRoundedRect
+		FillTransformedRoundedRect,
+		// Inline <svg>: rasterizes the svg node's cached scene (svg_element.h).
+		DrawSvg,
+		// <lottie>: draws the node's current animation frame (lottie_element.cpp).
+		DrawLottie
 	};
 
 	struct DisplayCommand
@@ -111,6 +116,8 @@ void rootScrollImageHoldTick();
 				gea::framework::graphics::pixel::native_t color;
 			} fill;
 			struct { int16_t nodeId, x, y, width, height; std::uint32_t identity; } canvasBatch;
+			struct { int16_t nodeId, x, y, w, h; } svg;
+			struct { int16_t nodeId, x, y, w, h; } lottie;
 			struct
 			{
 				int16_t cx, cy, r;
@@ -156,6 +163,7 @@ void rootScrollImageHoldTick();
 				gea::framework::graphics::pixel::native_t fromColor;
 				gea::framework::graphics::pixel::native_t toColor;
 				uint16_t stopPermille;
+				uint16_t fromPermille; // the from colour holds up to here
 				uint8_t fromAlpha;
 				uint8_t toAlpha;
 			} radialGradient;
@@ -321,13 +329,44 @@ void rootScrollImageHoldTick();
 		// allowSkipStatic: caller guarantees this frame will use the direct
 		// (backdrop-blit) replay path, so recordNode may skip re-recording fully-static
 		// subtrees when the backdrop is baked. Must be false on the full-replay path.
-		void recordNode(int id, uint8_t parentAlpha, bool allowSkipStatic = false);
+		void recordNode(int id, uint8_t parentAlpha, bool allowSkipStatic = false, bool paintDocumentCanvas = true);
 		void recordNodeWithExpandedClip(int id, uint8_t parentAlpha, int clipNode,
 																		int clipX0, int clipY0, int clipX1, int clipY1);
 		void replay();
+		// The occlusion-cull start replay() would use under the clip now in
+		// force; setReplayCullStart(n) makes replay() use n (-1: compute again).
+		int replayCullStart();
+		void setReplayCullStart(int start);
+		// Whether the last replayCullStart() found an opaque fill covering the clip.
+		bool replayCullCovered();
+		// Filters the list once for the clip now in force: replay() then walks only
+		// the commands that can paint inside it until endRegionReplay(). Computes
+		// the cull too (replayCullCovered() reports it). False: not filtered, and
+		// replay() walks the whole list as before.
+		bool beginRegionReplay();
+		// Per viewport row: what a horizontal scroll leaves unchanged, or 0
+		// (DisplayCommandReplayer::scrollRowSignatures).
+		bool scrollRowSignatures(int vx, int vy, int vw, int vh, std::uint32_t *sig);
+		// Opaque base color and exclusive right edge of any overlying ink.
+		bool solidScrollRows(int width, int height, std::uint16_t *rows, std::uint16_t *ink);
+		void endRegionReplay();
+		// A list filtered by beginRegionReplay() is in force (replay() uses it for
+		// any clip inside the rect it was filtered for).
+		bool regionReplayActive();
+		// Whether the list in force was filtered for a rect holding this one, and
+		// whether an opaque fill covered that rect.
+		bool regionReplayHolds(int x, int y, int w, int h, bool *covered);
 		bool canReplayDirectDirtyRegions(int width, int height) const;
 		void translateNodeCommands(int node, int dx, int dy);
-		void translateSubtreeCommands(int node, int dx, int dy);
+		void translateSubtreeCommands(int node, int dx, int dy, bool paintOnly = false, bool descendantsOnly = false);
+		// A vertical drag of `node`'s subtree without translating every command
+		// each frame (render.cpp, LazyScroll). beginLazyScroll indexes a freshly
+		// recorded or caught-up list; lazyScrollBy adds a frame's move (false:
+		// translate instead); finishLazyScroll moves every command to where it now
+		// is, before anything else reads the list.
+		bool beginLazyScroll(int node);
+		bool lazyScrollBy(int node, int dy);
+		void finishLazyScroll();
 		// After translating a subtree in place, content that was fully outside the
 		// record-time clip (culled: no commands recorded) may now overlap the
 		// viewport. The retained list is then incomplete — replay would paint stale
@@ -335,6 +374,13 @@ void rootScrollImageHoldTick();
 		// full record. Returns true when such a reveal exists.
 		bool subtreeRevealsUnrecordedContent(int node, int width, int height) const;
 		bool rerecordNodeCommands(int node);
+		// A resized node's overflow clip (recorded right after its own range)
+		// follows its new box. False when the clip grew over a descendant the old
+		// clip culled: it has no commands, so only a full record can show it.
+		bool patchOverflowClip(int node);
+		// rerecordNodeCommands for a node recorded under recordNodeWithExpandedClip:
+		// the expanded-clip node's children see the coverage window, as they did then.
+		bool rerecordNodeCommandsWithExpandedClip(int node, int clipNode, int clipX0, int clipY0, int clipX1, int clipY1);
 		// A pixel buffer referenced by retained blit commands is about to be freed
 		// (canvas surface mode flip / resize / removal). The owning node is only
 		// *marked* dirty — its re-record happens later — so any replay in the gap
@@ -352,6 +398,10 @@ void rootScrollImageHoldTick();
 		// Patch a node's opacity-scope alpha in place (partial→partial fade) without a
 		// rebuild. Returns false if the node has no SetAlpha scope in the current list.
 		bool patchNodeAlpha(int node, uint8_t opacity);
+		// The node records its own alpha scopes (a translucent border, a text
+		// alpha) inside its range. Their values are absolute, derived from the
+		// opacity in force when it was recorded, so patchNodeAlpha alone leaves them stale.
+		bool nodeRangeHasAlphaScope(int node);
 		// Bumped by clear(): lets a caller detect that its recorded coverage (e.g. the
 		// root-scroll translate window) was replaced by someone else's record.
 		std::uint32_t recordSerial() const;
@@ -382,6 +432,10 @@ void rootScrollImageHoldTick();
 		void replayDirectDirtyRegions(const DisplayReplayRegion *regions, int count);
 		bool canReplaySimpleDirtyRegions(int width, int height) const;
 		bool canReplaySimpleDirtyRegions(int width, int height, const DisplayReplayRegion *regions, int count) const;
+		// Between begin and end the tree and display list must not change: the
+		// region-independent half of the simple-replay verdict is computed once.
+		void beginSimpleReplayScope();
+		void endSimpleReplayScope();
 		void replaySimpleClippedDirtyRegion(int x0, int y0, int x1, int y1, int origin = -1);
 		// Static-backdrop cache: bake every non-dirty (static) node into the bg cache
 		// buffer once it's stable, so the dirty-region replay can blit that backdrop and
@@ -423,7 +477,14 @@ void rootScrollImageHoldTick();
 		bool reprojectDirtyRect(int *x0, int *y0, int *x1, int *y1) const;
 		void filterBlurCacheStats(int *hits, int *misses) const;
 		int commandCount() const;
+		const DisplayCommand *commandAt(int index) const;
 		bool hasTextClippedBackgrounds() const;
+		// Scrollbar thumbs are recorded outside every node's command range;
+		// see DisplayListState::scrollbarBoxes.
+		void noteScrollbarBox(int node, int x, int y, int w, int h);
+		bool scrollbarOverlapsRegion(int x0, int y0, int x1, int y1) const;
+		bool scrollbarThumbsPaintLast() const;
+		void replayScrollbarThumbsInRegion(int x0, int y0, int x1, int y1);
 		int nodeCommandCount(int node) const;
 		const DisplayCommand *nodeCommandAt(int node, int index) const;
 		bool nodeCommandBounds(int node, int *x0, int *y0, int *x1, int *y1) const;
@@ -434,6 +495,7 @@ void rootScrollImageHoldTick();
 	{
 	public:
 		static LayoutEngine &instance();
+		static bool imageSwapKeepsLayout(const Node &node, int next);
 		static int alignedAbsoluteOffset(const Node &parent, const Node &child, bool horizontal,
 		                                 const Node *containing = nullptr, int containingStart = 0, int containingSize = 0);
 		static int fixedContainingBlock(const Node &node);
@@ -448,6 +510,16 @@ void rootScrollImageHoldTick();
 		// (LayoutBox::memo_pass). Must be called before each root layoutNode()
 		// so memo hits never leak across passes/frames.
 		void beginLayoutPass();
+		// The tree refresh's full relayout: like beginLayoutPass(), but the memo
+		// is kept between frames, so unchanged subtrees answer from it. The
+		// refresh invalidates entries from its dirty marks before the pass.
+		void beginRetainedLayoutPass();
+		void invalidateRetainedLayout(int id);
+		// Records the node's own direction/writing-mode signature for the kept
+		// memo; true when it differs from the one the last pass recorded.
+		bool retainedInheritedLayoutChanged(int id, uint8_t signature);
+		void invalidateAllRetainedLayout();
+		void releaseRetainedLayout();
 		void endLayoutPass();
 		void invalidateMemo(int id);
 		void resetNodeLayoutState(int id);
@@ -459,8 +531,19 @@ void rootScrollImageHoldTick();
 		static std::size_t persistentLayoutPeakAllocations();
 		static std::size_t persistentLayoutStaticBytes();
 		static std::size_t memoStorageBytes();
+		// One node's entry in a pass's scratch array (memoStorageBytes = entries x this).
+		static std::size_t memoEntryBytes();
 		// ESP: allocator usable bytes, including slack; host: requested payload.
 		static std::size_t memoPeakHeapBytes();
+		class RetainedPass {
+		public:
+			explicit RetainedPass(bool active = true) : active_(active) { if (active_) instance().beginRetainedLayoutPass(); }
+			~RetainedPass() { if (active_) instance().endLayoutPass(); }
+			RetainedPass(const RetainedPass &) = delete;
+			RetainedPass &operator=(const RetainedPass &) = delete;
+		private:
+			bool active_;
+		};
 		class Pass {
 		public:
 			explicit Pass(bool active = true) : active_(active) { if (active_) instance().beginLayoutPass(); }
@@ -478,9 +561,15 @@ void rootScrollImageHoldTick();
 		// absolute descendant's containing block escapes the scope, or the
 		// scope's own dims changed as a result (its content no longer fits the
 		// same box, so ancestors need reflow after all).
-		bool layoutNodeScoped(int scope, int treeRoot);
+		// A hidden absolute row can change height without resizing its list.
+		bool layoutNodeScoped(int scope, int treeRoot, bool measuringHiddenRow = false);
 		void repositionChildren(int id);
+		// The box `id`'s children were last laid out for in this pass (layout.cpp).
+		bool childrenLaidFor(int id) const;
+		void noteChildrenLaid(int id);
+		void settleChildren(int id);
 		void resolveAbsoluteCoords(int id, int parentX, int parentY);
+		void unresolveAbsoluteCoords(int id, int parentX, int parentY);
 		// True when `n` is an inline-level box (a span/text/image without an
 		// explicit block-level display) — the inline-formatting input that makes a
 		// plain block flow its children as a row (LayoutNodePass::
@@ -503,6 +592,12 @@ void rootScrollImageHoldTick();
 		static bool isGroup(int node);
 		static std::vector<int> collectChildren(int node, bool groupRoot = true, bool includePositioned = true);
 	};
+
+	// True when everything `node`'s box paints is a plain background colour: no
+	// border, radius, image, gradient, text clip, shadow or transform. Such a
+	// background can be painted per line fragment when the node's text wraps
+	// across its paragraph's lines (TextRenderer::record).
+	bool paintsOnlyBackgroundColor(const Node &node);
 
 	class ViewRenderer
 	{
@@ -578,6 +673,8 @@ void rootScrollImageHoldTick();
 		static int measureWidth(const char *text, int fontId, int fontSize, int textTransform = 0);
 		static int firstUnbreakableWidth(const Node &node);
 		static int minContentWidth(const Node &node, int *pendingWord = nullptr);
+		// The run laid out on one line (no soft wraps): CSS max-content width.
+		static int maxContentWidth(const Node &node);
 		static int measureHeight(const char *text, int fontId, int fontSize, int textTransform = 0, int lineHeight = 0);
 		// In-place box re-measure for a rebound text node on refresh paths that
 		// skip the layout pass (root-scroll fast path): record() wraps and clips
@@ -585,7 +682,7 @@ void rootScrollImageHoldTick();
 		// Returns true when the box changed. Anchoring is left to the caller.
 		// keepBoxWidth re-wraps within the current layout.width (a cross-
 		// stretched block's box) and only updates the height.
-		static bool remeasureContentBox(int id, bool keepBoxWidth = false);
+		static bool remeasureContentBox(int id, bool keepBoxWidth = false, int maxContentWidth = -1);
 		// Flex layout resized this text item's main (inline) size: re-wrap the
 		// run within the new layout.width and update layout.height. Returns the
 		// widest wrapped line's border-box width — larger than layout.width only
@@ -628,6 +725,30 @@ void rootScrollImageHoldTick();
 	public:
 		static void record(const Node &node);
 		static void positionNativeOverlay(const Node &node, CameraSurfaceProvider *provider);
+		// Whether the node's retained surface already exists at the node's size
+		// in framebuffer mode: a new frame then changes only those pixels, and
+		// the node can repaint like a redrawn <canvas> (pixels-only).
+		static bool hasRetainedSurface(const Node &node);
+	};
+
+	// Plays a <lottie> leaf: loads its compiled program from `src`, advances it
+	// each frame and draws the current frame scaled to fit the node's box.
+	// Implemented in lottie_element.cpp.
+	class LottieRenderer
+	{
+	public:
+		static void configureAttribute(int node, const char *name, const char *value);
+		static void layout(int node);
+		static void record(const Node &node);
+		static void paint(const DisplayCommand &command, bool allowSplit);
+		// Advances every playing animation and dispatches the events it raised;
+		// true when a node needs repainting.
+		static bool tick(int timestampMs);
+		// The node-local pixels (inclusive) the last frame change touched:
+		// the old and new bounds of changed paint operations. Consumed.
+		static bool damage(int node, int &x0, int &y0, int &x1, int &y1);
+		static void releaseNode(int node);
+		static void clearAll();
 	};
 
 	// A <virtual-list> windows a small pool of real child slot nodes over a
@@ -643,6 +764,16 @@ void rootScrollImageHoldTick();
 		static void configureAttribute(int node, const char *name, const char *value);
 		static int itemCount(int node);
 		static int virtualContentHeight(int node, int rowHeight);
+		static void updateWindow(int node, bool overscanOnly = false);
+#if GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH
+		static bool supportsBands(const Node &n, int width, int height)
+		{
+			const auto &box = n.layout;
+			return n.type == NodeType::VirtualList && box.x == 0 && box.width == width &&
+			       height <= GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH && box.y >= 0 &&
+			       box.y < height && box.height == height - box.y;
+		}
+#endif
 		// Last measured row height (first slot child's rendered CSS layout height),
 		// cached by virtualContentHeight(). Surfaced to the app as the element's
 		// `rowHeight` property so it positions slots from one source of truth.
@@ -650,7 +781,7 @@ void rootScrollImageHoldTick();
 		static int scrollTop(int node);
 		static int previousScrollTop(int node);
 		static int scrollMaxY(int node);
-		static bool setScrollTop(int node, int scrollTop);
+		static bool setScrollTop(int node, int scrollTop, bool momentum = false);
 		static void captureSnapshot(int node);
 	};
 

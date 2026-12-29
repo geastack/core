@@ -1,6 +1,7 @@
 // Test harness for bouncing-balls-jsx compiled via:
 // gea IR backend -> geatsc -> native retained UI.
 
+#include "ui/signal.h"
 #include <algorithm>
 #include <cerrno>
 #include <csignal>
@@ -436,6 +437,7 @@ void dump_tree() {
 void pump_frame(double timestamp_ms) {
   gea::framework::app::generated::drainMicrotasks();
   gea::host::runAnimationFrameCallbacks(timestamp_ms);
+  gea::embedded::ui::flushDeferredSubscribers();
   gea::embedded::ui::Document::instance().frame(static_cast<int>(timestamp_ms));
   gea::embedded::ui::Document::instance().refreshMountedIfDirty();
 }
@@ -711,6 +713,11 @@ bool gea::platform::display::Display::streamRect(int, int, int, int, DisplayStre
 }
 
 namespace gea::host {
+// <lottie> reads its program through the host's asset lookup; this app has none.
+bool programAssetLookup(const char *, const unsigned char **, unsigned long *) {
+  return false;
+}
+
 // Audio facade stubs: domNodeValue() (always compiled) builds an HTMLAudioElement
 // from <audio> nodes, so these must resolve even though this app plays no audio.
 struct HTMLAudioElement::State {
@@ -738,6 +745,7 @@ int main() {
   gDisplayCanvas.bindPixels(gDisplayPixels.data(), 720, 1440);
   __gea_top_level();
   gea::framework::app::generated::drainMicrotasks();
+  gea::embedded::ui::flushDeferredSubscribers();
   gea::embedded::ui::Document::instance().refreshMountedIfDirty();
 
   auto text = root_text_content();

@@ -1,6 +1,6 @@
 {
   "name": "@geastack/elements",
-  "version": "0.1.6",
+  "version": "0.1.11",
   "description": "Non-core GeaStack JSX elements and native element backends.",
   "license": "Apache-2.0",
   "repository": {
@@ -26,10 +26,6 @@
       "types": "./components/CameraView.d.ts",
       "default": "./components/CameraView.tsx"
     },
-    "./components/VirtualList": {
-      "types": "./components/VirtualList.d.ts",
-      "default": "./components/VirtualList.tsx"
-    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -41,6 +37,6 @@
   },
   "sideEffects": false,
   "dependencies": {
-    "@geastack/core": "^0.1.40"
+    "@geastack/core": "^0.1.96"
   }
 }

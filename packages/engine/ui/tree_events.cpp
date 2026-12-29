@@ -6,14 +6,19 @@
 #include "internal.h"
 #include "tree_internal.h"
 #include "tree_state.h"
+#include "svg_element.h"
 #include <stdexcept>
+#include <cstring>
+#include <optional>
 
 #include <algorithm>
+#include <cmath>
 #include <new>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -33,6 +38,11 @@ void copyBounded(char *dest, int capacity, const char *value)
 bool sameName(const char *a, const char *b)
 {
 	return a && b && std::strcmp(a, b) == 0;
+}
+
+bool isImageDimensionAttribute(const Node &node, const char *name)
+{
+	return node.type == NodeType::Image && (sameName(name, "width") || sameName(name, "height"));
 }
 
 bool audioBooleanAttributeEnabled(const char *value)
@@ -61,33 +71,38 @@ void applyAudioAttribute(Tree &tree, int node, const char *name, const char *val
 // Index order mirrors NodeEventListeners' slots and is kept in sync by
 // setEventListener (on the empty->set transition) and NodeEventListeners::clear()
 // (which every removal path calls).
-constexpr int kEventTypeCount = 12;
+constexpr int kEventTypeCount = 24;
 #if GEA_UI_NODE_LISTENERS
 int g_listenerTypeCounts[kEventTypeCount] = {};
 EventListenerId g_nextEventListenerId = 1;
 #endif
 
+struct NativeListenerName {
+	const char *name;
+	int nodeSlot;
+	bool document;
+};
+// Pointer aliases share the corresponding touch slot. Dispatch still
+// projects the subscriber's requested spelling inside its callback.
+constexpr NativeListenerName kNativeListenerNames[] = {
+#define GEA_DOM_NODE_EVENT(name, slot) {#name, slot, true},
+#define GEA_DOM_DOCUMENT_EVENT(name) {#name, -1, true},
+#define GEA_DOM_WINDOW_EVENT(name) {#name, -1, false},
+#include "dom_event_catalog.def"
+#undef GEA_DOM_NODE_EVENT
+#undef GEA_DOM_DOCUMENT_EVENT
+#undef GEA_DOM_WINDOW_EVENT
+};
+const NativeListenerName *nativeListenerName(const char *type)
+{
+	for (const auto &event : kNativeListenerNames)
+		if (sameName(type, event.name)) return &event;
+	return nullptr;
+}
 int eventTypeIndex(const char *type)
 {
-	if (sameName(type, "click")) return 0;
-	// Pointer events are the cross-platform input API (the web build binds the
-	// same onPointerDown/Move/Up handlers, where the browser raises them for both
-	// mouse and touch). On device the controller only synthesizes touch*, so a
-	// pointer* listener shares its touch* sibling's slot and is fired by the same
-	// touch dispatch — otherwise addEventListener() would drop it as an unknown
-	// type and the handler would never run (maps' pan/zoom did exactly that).
-	if (sameName(type, "touchstart") || sameName(type, "pointerdown")) return 1;
-	if (sameName(type, "touchmove") || sameName(type, "pointermove")) return 2;
-	if (sameName(type, "touchend") || sameName(type, "pointerup")) return 3;
-	if (sameName(type, "input")) return 4;
-	if (sameName(type, "change")) return 9;
- if (sameName(type,"focusin")) return 10;
- if (sameName(type,"focusout")) return 11;
-	if (sameName(type, "keydown")) return 5;
-	if (sameName(type, "scroll")) return 6;
-	if (sameName(type, "keyup")) return 7;
-	if (sameName(type, "pointercancel") || sameName(type, "touchcancel")) return 8;
-	return -1;
+	const auto *event = nativeListenerName(type);
+	return event ? event->nodeSlot : -1;
 }
 
 }  // namespace
@@ -147,9 +162,6 @@ bool staleListenerRealm() { return g_activeListenerRealm != 0 && g_activeListene
 std::vector<WindowListenerEntry> g_documentListeners;
 std::uint64_t g_nextDocumentListenerId = 1;
 bool g_resettingDocumentListeners = false;
-bool supportedDocumentType(const char *type) {
- return eventTypeIndex(type) >= 0 || sameName(type, "rotary");
-}
 std::vector<WindowListenerEntry> g_windowListeners;
 std::uint64_t g_nextWindowListenerId = 1;
 bool g_resettingWindowListeners = false;
@@ -159,16 +171,21 @@ std::string windowTypeKey(const char *type) {
 }
 std::vector<gea::framework::events::EventTarget> captureEventPath(Tree &tree, int target) {
  std::vector<gea::framework::events::EventTarget> path;
- for (int node = target, left = tree.nodeCount(); left > 0 && node >= 0 && node < tree.nodeCount(); --left) {
+ const auto count = tree.nodeCount();
+ if (target < 0 || target >= count) return path;
+ // One allocation for a typical capture path. Deeper trees can grow.
+ path.reserve(std::min(count, 12));
+ const auto *nodes = tree.nodes();
+ for (int node = target, left = count; left > 0 && node >= 0 && node < count; --left) {
   gea::framework::events::EventTarget owner(node);
   if (!owner.valid()) break;
   path.push_back(owner);
-  node = tree.node(node).parent;
+  node = nodes[node].parent;
  }
  return path;
 }
 bool supportedWindowType(const char *type) {
- return eventTypeIndex(type) >= 0 || sameName(type, "rotary") || sameName(type, "blur") || sameName(type, "resize");
+ return nativeListenerName(type) != nullptr;
 }
 }
 
@@ -205,7 +222,7 @@ void resetWindowEventListeners() {
  g_resettingWindowListeners = false;
 }
 bool dispatchWindowEvent(gea::framework::events::PointerEvent &event, bool capture) {
- if (g_nativeEventRealmRetired || staleListenerRealm()) return false;
+ if (g_windowListeners.empty() || g_nativeEventRealmRetired || staleListenerRealm()) return false;
  const auto maximum = g_nextWindowListenerId - 1;
  const auto dispatchRealm = g_rootEventRealm;
  std::uint64_t cursor = 0;
@@ -243,10 +260,15 @@ bool dispatchWindowEvent(gea::framework::events::PointerEvent &event, bool captu
  return dispatched;
 }
 
+bool documentEventTypeIsSupported(const char *type) {
+ const auto *event = nativeListenerName(type);
+ return event && event->document;
+}
+
 bool addDocumentEventListener(const char *type, const void *identity,
                            gea::framework::events::EventListener listener,
                            bool capture, bool once) {
- if (g_nativeEventRealmRetired || g_resettingDocumentListeners || staleListenerRealm() || !supportedDocumentType(type) || !identity || !listener) return false;
+ if (g_nativeEventRealmRetired || g_resettingDocumentListeners || staleListenerRealm() || !documentEventTypeIsSupported(type) || !identity || !listener) return false;
  const std::string key(type);
  for (const auto &entry : g_documentListeners)
   if (entry.type == key && entry.identity == identity && entry.capture == capture) return true;
@@ -276,7 +298,7 @@ void resetDocumentEventListeners() {
  g_resettingDocumentListeners = false;
 }
 bool dispatchDocumentEvent(gea::framework::events::PointerEvent &event, bool capture) {
- if (g_nativeEventRealmRetired || staleListenerRealm()) return false;
+ if (g_documentListeners.empty() || g_nativeEventRealmRetired || staleListenerRealm()) return false;
  const auto maximum = g_nextDocumentListenerId - 1;
  const auto dispatchRealm = g_rootEventRealm;
  std::uint64_t cursor = 0;
@@ -314,9 +336,12 @@ bool dispatchDocumentEvent(gea::framework::events::PointerEvent &event, bool cap
  return dispatched;
 }
 
+std::unordered_map<int, gea::framework::events::EventTarget> g_pointerCaptures;
+
 void resetRootEventListeners() noexcept {
  if (g_resettingDocumentListeners || g_resettingWindowListeners) return;
  g_resettingDocumentListeners = g_resettingWindowListeners = true;
+ g_pointerCaptures.clear();
  if (++g_rootEventRealm == 0) std::abort();
  {
   std::vector<WindowListenerEntry> document, window;
@@ -366,7 +391,15 @@ bool dispatchRootKeyEvent(gea::framework::events::PointerEvent &event, bool lega
  using gea::framework::events::PointerEventType;
  if (event.type != PointerEventType::KeyDown && event.type != PointerEventType::KeyUp) return false;
  auto &tree = Tree::instance();
- if (event.targetId < 0) event.targetId = tree.mountedRoot();
+ // With no focused input a hardware key belongs to the app: target its top
+ // element (the mount container's first child), so the event bubbles through
+ // the app root -- where apps bind onKeyDown -- and then the container. Aiming
+ // at the container itself skipped every app-level key handler.
+ if (event.targetId < 0) {
+  const int root = tree.mountedRoot();
+  const int app = tree.firstChildOf(root);
+  event.targetId = app >= 0 ? app : root;
+ }
  event.target = gea::framework::events::EventTarget(event.targetId);
  const auto path = captureEventPath(tree, event.targetId);
  bool dispatched = dispatchWindowEvent(event, true);
@@ -663,7 +696,13 @@ void NodeEventListeners::clear()
 
 EventListenerId Tree::setEventListener(int node, const char *type, gea::framework::events::EventListener listener)
 {
- if (g_nativeEventRealmRetired) return kInvalidEventListenerId;
+	return setOwnedEventListener(node, type, std::move(listener), nullptr, false, false);
+}
+
+EventListenerId Tree::setOwnedEventListener(
+    int node, const char *type, gea::framework::events::EventListener listener, const void *identity, bool capture, bool once)
+{
+	if (g_nativeEventRealmRetired || (identity && staleListenerRealm())) return kInvalidEventListenerId;
 #if GEA_UI_NODE_LISTENERS
 	auto &state = treeState();
 	if (node < 0 || node >= state.nodeCount) return kInvalidEventListenerId;
@@ -673,6 +712,12 @@ EventListenerId Tree::setEventListener(int node, const char *type, gea::framewor
 	if (eventTypeIndex(type) < 0) return kInvalidEventListenerId;
 	auto &list = ensureRareData(node).listeners;
 	const int typeIndex = eventTypeIndex(type);
+	if (identity) {
+		for (const auto &entry : list.entries) {
+			if (entry.type == typeIndex && entry.subscribedType == type && entry.identity == identity && entry.capture == capture)
+				return entry.id;
+		}
+	}
 	if (!list.hasType(typeIndex)) {
 		++g_listenerTypeCounts[typeIndex];
 		list.types |= 1u << typeIndex;
@@ -681,12 +726,27 @@ EventListenerId Tree::setEventListener(int node, const char *type, gea::framewor
 	if (id == kInvalidEventListenerId) id = g_nextEventListenerId++;
 	list.entries.push_back(NodeEventListenerEntry{
 		id, static_cast<std::uint8_t>(typeIndex), std::string(type),
-		std::make_shared<gea::framework::events::EventListener>(std::move(listener))});
+		std::make_shared<gea::framework::events::EventListener>(std::move(listener)),
+		identity, capture, once});
 	return id;
 #else
 	if (node >= 0 && node < treeState().nodeCount && listener && eventTypeIndex(type) >= 0) std::abort();
 	return kInvalidEventListenerId;
 #endif
+}
+
+bool Tree::removeOwnedEventListener(int node, const char *type, const void *identity, bool capture)
+{
+#if GEA_UI_NODE_LISTENERS
+	if (g_nativeEventRealmRetired || staleListenerRealm() || !identity || !type) return false;
+	const auto *record = rareDataFor(node);
+	if (!record) return false;
+	for (const auto &entry : record->listeners.entries) {
+		if (entry.subscribedType == type && entry.identity == identity && entry.capture == capture)
+			return removeEventListener(node, type, entry.id);
+	}
+#endif
+	return false;
 }
 
 bool Tree::removeEventListener(int node, const char *type, EventListenerId listenerId)
@@ -727,6 +787,27 @@ bool Tree::hasEventListener(int node) const
 	return rd && rd->listeners.hasAny();
 }
 
+void Tree::noteDelegatedListener(int node, const char *type)
+{
+	const auto &state = treeState();
+	if (node < 0 || node >= state.nodeCount || !type) return;
+	static constexpr const char *kPointer[] = {"click", "dblclick", "press", "pointerdown", "pointerup",
+	                                           "mousedown", "mouseup", "touchstart", "touchend"};
+	for (const char *name : kPointer)
+		if (std::strcmp(type, name) == 0) {
+			ensureRareData(node).delegatedPointerListener = true;
+			return;
+		}
+}
+
+bool Tree::handlesPointerEvents(int node) const
+{
+	const auto &state = treeState();
+	if (node < 0 || node >= state.nodeCount) return false;
+	const NodeRareData *rd = rareDataFor(node);
+	return rd && (rd->listeners.hasAny() || rd->delegatedPointerListener);
+}
+
 bool Tree::hasListenersForType(const char *type) const
 {
  if (g_nativeEventRealmRetired) return false;
@@ -740,9 +821,78 @@ bool Tree::hasListenersForType(const char *type) const
 #endif
 }
 
+void toCssPixels(gea::framework::events::PointerEvent &event)
+{
+	if (event.cssPixels) return;
+	event.cssPixels = true;
+	const double ratio = devicePixelRatio();
+	if (ratio == 1.0 || ratio <= 0) return;
+	// Integer division plus the signed remainder implements lround(x/2)
+	// exactly, including negative ties and the limits of int. This avoids
+	// 24 software double divisions per event on a DPR 2 display.
+	const auto css = [ratio](int &value) {
+		if (ratio == 2.0) value = value / 2 + value % 2;
+		else value = static_cast<int>(std::lround(value / ratio));
+	};
+	css(event.clientX);
+	css(event.clientY);
+	css(event.pageX);
+	css(event.pageY);
+	css(event.screenX);
+	css(event.screenY);
+	if (event.type == gea::framework::events::PointerEventType::Wheel) {
+		event.deltaX /= ratio;
+		event.deltaY /= ratio;
+		event.deltaZ /= ratio;
+	}
+	for (auto *points : {event.touches, event.targetTouches, event.changedTouches}) {
+		css(points[0].clientX);
+		css(points[0].clientY);
+		css(points[0].pageX);
+		css(points[0].pageY);
+		css(points[0].screenX);
+		css(points[0].screenY);
+	}
+}
+
+void Tree::setPointerCapture(int node, int pointerId)
+{
+	if (g_nativeEventRealmRetired) return;
+	const auto &state = treeState();
+	if (node < 0 || node >= state.nodeCount || !state.nodeActive[node]) return;
+	g_pointerCaptures[pointerId] = gea::framework::events::EventTarget(node);
+}
+
+void Tree::releasePointerCapture(int node, int pointerId)
+{
+	auto it = g_pointerCaptures.find(pointerId);
+	if (it == g_pointerCaptures.end()) return;
+	if (!it->second.valid() || it->second.id() == node) {
+		g_pointerCaptures.erase(it);
+	}
+}
+
 bool Tree::dispatchEvent(gea::framework::events::PointerEvent &event)
 {
  if (g_nativeEventRealmRetired) return false;
+ using gea::framework::events::PointerEventType;
+ if (event.type == PointerEventType::TouchMove ||
+     event.type == PointerEventType::TouchEnd ||
+     event.type == PointerEventType::PointerCancel) {
+  auto it = g_pointerCaptures.find(event.pointerId);
+  if (it != g_pointerCaptures.end()) {
+   const auto &state = treeState();
+   const int capturedId = it->second.valid() ? it->second.id() : -1;
+   const bool alive = capturedId >= 0 && capturedId < state.nodeCount && state.nodeActive[capturedId] &&
+                      (capturedId == state.mountedRoot || state.nodes[capturedId].parent >= 0);
+   if (alive) {
+    event.targetId = capturedId;
+   }
+   if (!alive || event.type == PointerEventType::TouchEnd || event.type == PointerEventType::PointerCancel) {
+    g_pointerCaptures.erase(it);
+   }
+  }
+ }
  return dispatchEventAlongPath(event, captureEventPath(*this, event.targetId));
 }
 
@@ -753,6 +903,7 @@ bool Tree::dispatchEventAlongPath(gea::framework::events::PointerEvent &event,
 #if GEA_UI_NODE_LISTENERS
 	auto &state = treeState();
 	if (event.targetId < 0 || event.targetId >= state.nodeCount) return false;
+ toCssPixels(event);
 
  if (path.empty() || !path.front().valid() || path.front().id() != event.targetId) return false;
  struct RestoreCurrentTarget {
@@ -776,57 +927,67 @@ bool Tree::dispatchEventAlongPath(gea::framework::events::PointerEvent &event,
  if (event.propagationStopped || !event.target.valid()) return dispatched;
  if (windowPhases) dispatched = dispatchDocumentEvent(event, true) || dispatched;
  if (event.propagationStopped || !event.target.valid()) return dispatched;
-	for (const auto &owner : path) {
-  if (g_nativeEventRealmRetired) break;
-  if (!owner.valid()) continue;
-  const int node = owner.id();
-		if (!event.bubbles && node != event.targetId) break;
-		NodeRareData *rd = rareDataFor(node);
-		if (!rd) continue;
+	using gea::framework::events::EventPhase;
+	const auto dispatchRealm = g_rootEventRealm;
+	const auto runNodePhase = [&](const gea::framework::events::EventTarget &owner, bool capture, EventPhase phase) {
+		if (!owner.valid() || g_nativeEventRealmRetired || dispatchRealm != g_rootEventRealm) return;
+		const int node = owner.id();
+		auto *record = rareDataFor(node);
+		if (!record || record->listeners.entries.empty()) return;
 		const int typeIndex = eventTypeIndex(event.typeName());
-		if (!rd->listeners.hasType(typeIndex)) continue;
-
+		if (!record->listeners.hasType(typeIndex)) return;
 		event.currentTargetId = node;
 		event.currentTarget = owner;
-		event.eventPhase = node == event.targetId ? gea::framework::events::EventPhase::AtTarget
-		                                           : gea::framework::events::EventPhase::Bubbling;
-		// pressId/pressValue ride on the event from the first ancestor that has one
-		// (the listener-bearing node here, `rd`), else the original target's. Both
-		// now live in the rare-data block, so read them through it.
-		const int currentPressId = rd->attributes.pressId;
-		const int currentPressValue = rd->attributes.pressValue;
-		event.pressId = currentPressId >= 0 ? currentPressId : targetPressId;
-		event.pressValue = currentPressValue >= 0 ? currentPressValue : targetPressValue;
-		// A delegated handler may dispose its own conditional branch, removing
-		// listeners from this same body list during dispatch. The shared callback
-		// keeps the in-flight function alive after its entry is erased. Reacquire the
-		// list after every callback and advance by monotonic listener id; listeners
-		// added during this dispatch are above maxId and do not receive this event.
-		const EventListenerId maxId = rd->listeners.entries.back().id;
+		event.eventPhase = phase;
+		const int pressId = record->attributes.pressId;
+		const int pressValue = record->attributes.pressValue;
+		event.pressId = pressId >= 0 ? pressId : targetPressId;
+		event.pressValue = pressValue >= 0 ? pressValue : targetPressValue;
+
+		// Reacquire the list after each callback. Removed handlers disappear
+		// immediately, and newly registered handlers have IDs above this phase's bound.
+		const EventListenerId maxId = record->listeners.entries.back().id;
 		EventListenerId cursor = kInvalidEventListenerId;
 		for (;;) {
-   if (g_nativeEventRealmRetired || !owner.valid()) break;
-			rd = rareDataFor(node);
-			if (!rd) break;
-			if (!rd->listeners.hasType(typeIndex)) break;
-			EventListenerId nextId = kInvalidEventListenerId;
+			if (!owner.valid() || g_nativeEventRealmRetired || dispatchRealm != g_rootEventRealm) return;
+			record = rareDataFor(node);
+			if (!record || !record->listeners.hasType(typeIndex)) return;
+			std::optional<ListenerRealmScope> realm;
 			std::shared_ptr<gea::framework::events::EventListener> callback;
-   std::string subscribedType;
-			for (const auto &entry : rd->listeners.entries) {
-				if (entry.type != typeIndex) continue;
-				if (entry.id <= cursor || entry.id > maxId) continue;
-				nextId = entry.id;
+			std::string subscribedType;
+			bool once = false;
+			bool owned = false;
+			for (const auto &entry : record->listeners.entries) {
+				if (entry.type != typeIndex || entry.capture != capture || entry.id <= cursor || entry.id > maxId) continue;
+				cursor = entry.id;
 				callback = entry.listener;
-    subscribedType = entry.subscribedType;
+				subscribedType = entry.subscribedType;
+				once = entry.once;
+				owned = entry.identity != nullptr;
 				break;
 			}
-			if (!callback) break;
-			cursor = nextId;
-   SubscriberTypeScope projection(event, subscribedType);
+			if (!callback) return;
+			// The callback's own destruction may reenter after a Tree clear.
+			// Retain the old realm until its last in-flight owner is released.
+			if (owned) realm.emplace(dispatchRealm);
+			// A once callback must already be absent in any reentrant dispatch.
+			if (once) removeEventListener(node, subscribedType.c_str(), cursor);
+			SubscriberTypeScope projection(event, subscribedType);
 			(*callback)(event);
 			dispatched = true;
 		}
-		if (event.propagationStopped || !event.bubbles) break;
+	};
+	for (std::size_t index = path.size(); index > 1; --index) {
+		runNodePhase(path[index - 1], true, EventPhase::Capturing);
+		if (event.propagationStopped || !event.target.valid()) return dispatched;
+	}
+	runNodePhase(path.front(), true, EventPhase::AtTarget);
+	if (!event.propagationStopped) runNodePhase(path.front(), false, EventPhase::AtTarget);
+	if (event.bubbles && !event.propagationStopped) {
+		for (std::size_t index = 1; index < path.size(); ++index) {
+			runNodePhase(path[index], false, EventPhase::Bubbling);
+			if (event.propagationStopped) break;
+		}
 	}
  if (windowPhases && event.bubbles && !event.propagationStopped)
   dispatched = dispatchDocumentEvent(event, false) || dispatched;
@@ -884,6 +1045,25 @@ bool attributeAffectsRendering(const Node &node, const char *attrName)
 	return false;
 }
 
+// A cell's colspan or rowspan decides where its table's grid layout places it
+// and every cell after it (placeTableCells in layout.cpp), so a change lays out
+// the cell, the contents boxes it sits in and the table again.
+void noteTableSpanAttribute(int node, const char *attrName)
+{
+	if (!sameName(attrName, "colspan") && !sameName(attrName, "rowspan")) return;
+	auto &state = treeState();
+	for (int n = node; n >= 0; n = state.nodes[n].parent) {
+		Node &target = state.nodes[n];
+		target.render.dirty = 1;
+		target.render.layout_dirty = 1;
+#if GEA_CSS_SCROLLING
+		target.render.non_scroll_dirty = 1;
+#endif
+		if (n != node && target.computedStyle().display != kDisplayContents) break;
+	}
+	state.displayListDirty = true;
+}
+
 int imageFitAttributeValue(const char *value)
 {
 	if (!value) return 0;
@@ -905,10 +1085,12 @@ void Tree::setAttribute(int node, const char *name, const char *value)
 		return;
 	}
 	ensureRareData(node).attributes.set(name, value);
+#if GEA_UI_SVG
+	// SVG geometry/paint attributes keep their full value (path data easily
+	// exceeds the generic store's bound) and repaint the owning <svg>.
+	if (svg::noteAttribute(node, name, value ? value : "")) return;
+#endif
 	if (state.nodes[node].type == NodeType::Image && sameName(name, "src")) {
-		const auto &style = state.nodes[node].computedStyle();
-		const bool fixedBox = (style.width != kUnset || style.width_percent != kUnset) &&
-		                      (style.height != kUnset || style.height_percent != kUnset);
 		bool hadBlit = false;
 		for (int i = 0; i < DisplayList::instance().nodeCommandCount(node); ++i) {
 			const auto *command = DisplayList::instance().nodeCommandAt(node, i);
@@ -920,9 +1102,10 @@ void Tree::setAttribute(int node, const char *name, const char *value)
 		bool owned = false;
 		const int imageId = static_cast<int>(gea_host_image_acquire_asset_path(value ? value : "", &owned));
 		{
+			const bool stableSize = LayoutEngine::imageSwapKeepsLayout(state.nodes[node], imageId);
 			setStyleFromClass(node, Property::ImageId, imageId);
 			if (owned) gea::framework::graphics::ImageStore::instance().release(imageId);
-			if (fixedBox) {
+			if (stableSize) {
 				// ImageId already owns fixed-box paint invalidation. Replacing
 				// an existing blit changes this image, not the scene's structure.
 				// A previously empty range needs a fresh recording, but still
@@ -941,6 +1124,7 @@ void Tree::setAttribute(int node, const char *name, const char *value)
 			// for this case so newly loaded images and displaced siblings paint.
 			markDisplayListDirty();
 			state.nodes[node].render.dirty = 1;
+			state.nodes[node].render.layout_dirty = 1;
 #if GEA_CSS_SCROLLING
 			state.nodes[node].render.non_scroll_dirty = 1;
 #endif
@@ -949,8 +1133,13 @@ void Tree::setAttribute(int node, const char *name, const char *value)
 	if (state.nodes[node].type == NodeType::Image && sameName(name, "fit")) {
 		Style(node).imageFit(imageFitAttributeValue(value));
 	}
+	if (isImageDimensionAttribute(state.nodes[node], name)) {
+		StyleSheet::instance().recomputeSubtree(node);
+	}
 	applyAudioAttribute(*this, node, name, value ? value : "");
+	noteTableSpanAttribute(node, name);
 	if (state.nodes[node].type == NodeType::VirtualList) VirtualListRenderer::configureAttribute(node, name, value);
+	if (state.nodes[node].type == NodeType::Lottie) LottieRenderer::configureAttribute(node, name, value);
 	// Tree::setText marks render.dirty + non_scroll_dirty so the
 	// dirty-region tracker pushes the new pixels to the panel. We do
 	// the same here for the small set of attributes that drive
@@ -977,13 +1166,24 @@ void Tree::removeAttribute(int node, const char *name)
 		setClassName(node, "");
 		return;
 	}
+#if GEA_UI_SVG
+	svg::noteAttribute(node, name, nullptr);
+#endif
 	NodeRareData *rd = rareDataFor(node);
 	if (!rd) return;  // no rare-data block → no attributes to remove
 	const bool hadAttribute = rd->attributes.remove(name);
 	if (!hadAttribute) return;
+	if (state.nodes[node].type == NodeType::Lottie) LottieRenderer::configureAttribute(node, name, nullptr);
+	noteTableSpanAttribute(node, name);
+	if (isImageDimensionAttribute(state.nodes[node], name)) {
+		StyleSheet::instance().recomputeSubtree(node);
+	}
 	if (state.nodes[node].type == NodeType::Image && sameName(name, "src")) {
 		setStyleFromClass(node, Property::ImageId, -1);
 		markDisplayListDirty();
+		// Losing its image can resize an intrinsic-size box.
+		state.nodes[node].render.dirty = 1;
+		state.nodes[node].render.layout_dirty = 1;
 	}
 #if GEA_UI_NODE_ATTRIBUTES
 	if (sameName(name, "data-press-id")) rd->attributes.pressId = -1;
@@ -1025,6 +1225,9 @@ const char *Tree::getAttribute(int node, const char *name) const
 		classBuf = className(node);
 		return classBuf.c_str();
 	}
+#if GEA_UI_SVG
+	if (const char *full = svg::attribute(node, name)) return full;
+#endif
 	const NodeRareData *rd = rareDataFor(node);
 	return rd ? rd->attributes.get(name) : "";
 }
@@ -1034,6 +1237,9 @@ bool Tree::hasAttribute(int node, const char *name) const
 	const auto &state = treeState();
 	if (node < 0 || node >= state.nodeCount) return false;
 	if (sameName(name, "class")) return !className(node).empty();
+#if GEA_UI_SVG
+	if (svg::attribute(node, name)) return true;
+#endif
 	const NodeRareData *rd = rareDataFor(node);
 	return rd && rd->attributes.has(name);
 }
@@ -1081,3 +1287,8 @@ int Tree::pressValue(int node) const
 }
 
 }  // namespace gea::embedded::ui
+
+extern "C" void gea_ui_note_delegated_listener(int node, const char *type)
+{
+	gea::embedded::ui::Tree::instance().noteDelegatedListener(node, type);
+}

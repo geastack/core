@@ -1,4 +1,5 @@
 #include "host/worker.h"
+#include "host/event_loop.h"
 #include "host/websocket.h"
 #include "host/timers.h"
 
@@ -12,6 +13,7 @@ using namespace gea::host;
 using namespace gea::host::workers;
 using namespace std::chrono_literals;
 
+static std::atomic<int> wakes{0};
 static std::atomic<int> realmEntries{0};
 static const bool registeredBeforeMain = [] {
   registerModule("static-worker.js", [] {});
@@ -33,6 +35,34 @@ struct CloseOnRelease {
 };
 int main() {
   assert(registeredBeforeMain);
+  applicationWake = [] { ++wakes; };
+  {
+    MessageChannel channel;
+    unsigned delivered = 0;
+    channel.port1.setOnMessage([&](MessageEvent &event) {
+      switch (delivered++) {
+      case 0:
+        assert(std::holds_alternative<std::nullptr_t>(event.data.value));
+        assert(event.data.byteSize() == 0);
+        break;
+      case 1:
+        assert(std::get<std::string>(event.data.value) == "value");
+        break;
+      case 2:
+        assert(std::get<MessageData::Bytes>(event.data.value) == MessageData::Bytes({7, 42}));
+        break;
+      default:
+        assert(false);
+      }
+    });
+    channel.port2.postMessage(nullptr);
+    channel.port2.postMessage("value");
+    channel.port2.postMessage(MessageData::Bytes({7, 42}));
+    assert(delivered == 0);
+    assert(wakes > 0);
+    runEventLoopTasks(nullptr);
+    assert(delivered == 3);
+  }
   auto staticWorker = Worker::create("static-worker.js");
   staticWorker.terminate();
   for (bool replace : {false, true}) {

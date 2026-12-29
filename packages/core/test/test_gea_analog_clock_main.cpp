@@ -10,6 +10,7 @@
 #include "display.h"
 #include "host/timers.h"
 #include "ui/internal.h"
+#include "ui/signal.h"
 #include "ui/tree_internal.h"
 
 extern void __gea_top_level();
@@ -136,6 +137,9 @@ int main()
 	gea::framework::app::generated::drainMicrotasks();
 	gea::host::runAnimationFrameCallbacks(8500);
 	gea::framework::app::generated::drainMicrotasks();
+	// Match the frame loop before inspecting dirty commands. Painting the
+	// frame here would consume the dirty flags this test needs to inspect.
+	gea::embedded::ui::flushDeferredSubscribers();
 	if (tree.displayListRebuildRequired()) {
 		std::fprintf(stderr,
 		             "[%s] expected hand transform updates to stay local, but display list rebuild was requested\n",

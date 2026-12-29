@@ -117,4 +117,21 @@ void CameraRenderer::record(const Node &node)
 	cmd->blit.dy = static_cast<int16_t>(y);
 }
 
+bool CameraRenderer::hasRetainedSurface(const Node &node)
+{
+	CameraSurfaceProvider *provider = CameraSurface::provider();
+	if (!provider || !provider->isStreaming()) return false;
+	if (provider->previewMode() == CameraPreviewMode::NativeOverlay) return false;
+
+	Tree &tree = Tree::instance();
+	const int id = static_cast<int>(&node - tree.nodes());
+	const int w = node.layout.width;
+	const int h = node.layout.height;
+	if (w <= 0 || h <= 0) return false;
+	// A missing or differently sized surface means a new buffer, and with it
+	// a new blit command, which a full record() makes.
+	const gea::framework::graphics::Canvas *existing = tree.canvas(id);
+	return existing && existing->width() == w && existing->height() == h;
+}
+
 }  // namespace gea::embedded::ui

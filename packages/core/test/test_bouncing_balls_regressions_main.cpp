@@ -721,24 +721,28 @@ static void layoutMemoLifetime()
     NodeHandle(id).style().setProperty("display", "flex");
     tree.mount(r, 120, 80);
     require(engine.memoStorageBytes() == 0, "mount must release its layout scratch before returning");
-    require(engine.memoPeakHeapBytes() >= 10 * tree.nodeCount(), "memo peak must count the complete scratch array");
+    require(engine.memoPeakHeapBytes() >= engine.memoEntryBytes() * tree.nodeCount(), "memo peak must count the complete scratch array");
     {
         LayoutEngine::Pass pass;
-        require(engine.memoStorageBytes() == 10 * tree.nodeCount(), "layout pass must own its scratch array");
+        require(engine.memoStorageBytes() == engine.memoEntryBytes() * tree.nodeCount(), "layout pass must own its scratch array");
         engine.layoutNode(id, 100, 100); engine.layoutNode(id, 120, 100);
         const auto calls = refreshPerfStatsRead().treeLayoutNodeCalls;
         const auto hits = refreshPerfStatsRead().treeLayoutMemoHits;
         for (int i = 0; i < 32; ++i) engine.layoutNode(id, i % 2 ? 120 : 100, 100);
         requirePerf(refreshPerfStatsRead().treeLayoutNodeCalls == calls && refreshPerfStatsRead().treeLayoutMemoHits == hits + 32,
-                "both memo slots must survive repeated promotion during flex measurement");
+                "memo slots must survive alternating boxes during flex measurement");
+        // A box resized since it was measured (a stretch, a flex grow) gets its
+        // measured size back from the memo; its children stay laid out for the
+        // box they were laid out for, and repositionChildren re-lays them only
+        // if the parent gives it a different box.
         tree.nodes()[id].layout.width = 99;
         engine.layoutNode(id, 100, 100);
         require(tree.node(id).layout.width == 20, "layout dimensions must remain correct with profiling disabled");
-        requirePerf(refreshPerfStatsRead().treeLayoutNodeCalls == calls + 1,
-                "external resize must invalidate memoized results");
+        requirePerf(refreshPerfStatsRead().treeLayoutNodeCalls == calls,
+                "a resized box must get its measured size back without laying its subtree out again");
         engine.invalidateMemo(id);
         engine.layoutNode(id, 120, 100);
-        requirePerf(refreshPerfStatsRead().treeLayoutNodeCalls == calls + 2, "explicit invalidation must clear the secondary slot too");
+        requirePerf(refreshPerfStatsRead().treeLayoutNodeCalls == calls + 1, "explicit invalidation must clear every memo slot");
         const auto scratchBytes = engine.memoStorageBytes();
         const int added = tree.createView();
         NodeHandle(added).style().width(37); NodeHandle(added).style().height(9);
@@ -749,15 +753,15 @@ static void layoutMemoLifetime()
         engine.layoutNode(id, 120, 100);
         requirePerf(refreshPerfStatsRead().treeLayoutNodeCalls == afterGrowth, "node growth must preserve existing memo entries");
         tree.removeNode(added);
-        // An out-of-range measurement cannot be memoized, but may leave the
-        // earlier valid measurement in slot two. Promoting it must restore
-        // the persistent available box used by the scoped pass below.
+        // An out-of-range measurement cannot be memoized, but must leave the
+        // earlier valid measurement in its slot. Hitting it must restore the
+        // persistent available box used by the scoped pass below.
         engine.layoutNode(id, 100, 100);
         engine.layoutNode(id, 40000, 100);
         const auto beforePromotion = refreshPerfStatsRead().treeLayoutNodeCalls;
         engine.layoutNode(id, 100, 100);
         requirePerf(refreshPerfStatsRead().treeLayoutNodeCalls == beforePromotion,
-                "an uncacheable measurement must preserve the previous secondary memo hit");
+                "an uncacheable measurement must preserve the earlier memo slots");
     }
     require(engine.memoStorageBytes() == 0, "layout scope must release its allocation");
     // The available box remains inline after scratch is freed, so a scoped
@@ -790,7 +794,7 @@ static void layoutMemoLifetime()
     engine.layoutNode(reused, 100, 100);
     require(tree.node(reused).layout.width == 25, "layout dimensions must remain correct with profiling disabled");
         requirePerf(refreshPerfStatsRead().treeLayoutNodeCalls == beforeReuse + 1,
-            "reused node slots must not inherit either memo entry");
+            "reused node slots must not inherit any memo entry");
     engine.endLayoutPass();
     tree.nodes()[reused].mutableStyle().width = 35;
     engine.layoutNode(reused, 100, 100);

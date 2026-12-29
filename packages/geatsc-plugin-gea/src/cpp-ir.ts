@@ -1471,13 +1471,9 @@ export interface CanvasInteropOptions {
 }
 
 // `ctx.createImageData565(w, h)` / `ctx.putImageData(img, x, y)`: an app-owned
-// RGB565 pixel buffer (`img.data16`, plain RGB565 whatever the panel wants)
-// drawn with one blit. The buffer is registered with the image store once, so
-// `putImageData` is an ordinary `drawImage` of that slot. Where the target's
-// native pixel already IS plain RGB565 the store reads `data16`'s own memory
-// (no copy); otherwise (a byte-swapped panel, a 24/32-bit or grayscale
-// framebuffer) a native staging buffer owned by the store is filled from
-// `data16` on each put.
+// RGB565 buffer registered once in the display's word order. All RGB565
+// targets consume data16 directly. Only a different pixel format requires
+// conversion to store-owned staging. Panel acquisition remains independent.
 //
 // These helpers sit in `gea_ir`, which is emitted BEFORE gea_runtime.h, where
 // `gea::TypedArray` is only a name. So the record is a class template whose
@@ -1487,12 +1483,23 @@ const imageData565InteropSource: string[] = [
   "}  // namespace gea_ir",
   '#include "image.h"',
   '#include "memory.h"',
+  "#include <cstdint>",
   "#include <memory>",
   "namespace gea {",
   "template <typename T> class TypedArray;",
+  "struct ClampedUint8;",
+  "namespace host { [[noreturn]] inline void throwRuntimeError(const char*,const std::string&); }",
+  "namespace detail { template<class T> T typedArrayElement(double); }",
+  "class ArrayBuffer;",
   "template <typename T> struct Ref;",
   "template <typename T, typename... Arguments> inline Ref<T> makeRef(Arguments&&... arguments);",
   "}  // namespace gea",
+  "// A display whose swap buffers an app may render into in place defines these",
+  "// (see rgb_panel.cpp); elsewhere they are absent and the panel helpers below",
+  "// report no buffers.",
+  'extern "C" int gea_display_panel_buffer_count(int *width, int *height) __attribute__((weak));',
+  'extern "C" std::uint16_t *gea_display_panel_buffer(int index) __attribute__((weak));',
+  'extern "C" int gea_display_acquire_panel_buffer() __attribute__((weak));',
   "namespace gea_ir {",
   "",
   "template <typename D = void>",
@@ -1504,11 +1511,23 @@ const imageData565InteropSource: string[] = [
   "  pixels_type data16;",
   "  int id = -1;",
   "  gea::framework::graphics::pixel::native_t *staging = nullptr;",
+  "  // Owns the image-store slot: the last copy to go disposes it (and with it a",
+  "  // staging buffer the store owns). Declared after data16 so the slot goes",
+  "  // first and never points at freed zero-copy pixels.",
+  "  std::shared_ptr<void> slot;",
   "};",
   "using ImageData565 = ImageData565T<>;",
   "",
+  "inline std::shared_ptr<void> imageData565Slot(int id) {",
+  "  if (id < 0) return {};",
+  "  // The id rides in the pointer (offset by one so slot 0 is not null).",
+  "  return std::shared_ptr<void>(reinterpret_cast<void *>(static_cast<std::intptr_t>(id) + 1), [](void *handle) {",
+  "    gea::framework::graphics::ImageStore::instance().dispose(static_cast<int>(reinterpret_cast<std::intptr_t>(handle) - 1));",
+  "  });",
+  "}",
+  "",
   "inline constexpr bool imageData565ZeroCopy =",
-  "    std::is_same_v<gea::framework::graphics::pixel::native_t, std::uint16_t> && !GEA_EMBEDDED_PIXEL_PANEL_ENDIAN;",
+  "    std::is_same_v<gea::framework::graphics::pixel::native_t, std::uint16_t>;",
   "",
   "template <typename W, typename H>",
   "inline ImageData565T<std::conditional_t<true, void, W>> canvasCreateImageData565(gea::embedded::ui::CanvasRenderingContext2D &, const W &w, const H &h) {",
@@ -1523,6 +1542,7 @@ const imageData565InteropSource: string[] = [
   "  auto &store = gea::framework::graphics::ImageStore::instance();",
   "  if constexpr (imageData565ZeroCopy) {",
   "    out.id = store.registerBuffer(reinterpret_cast<gea::framework::graphics::pixel::native_t *>((*out.data16).data()), width, height);",
+  "    out.slot = imageData565Slot(out.id);",
   "  } else {",
   "    const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);",
   "    out.staging = static_cast<gea::framework::graphics::pixel::native_t *>(",
@@ -1534,9 +1554,69 @@ const imageData565InteropSource: string[] = [
   "        gea::framework::memory::Allocator::free(out.staging);",
   "        out.staging = nullptr;",
   "      }",
+  "      out.slot = imageData565Slot(out.id);",
   "    }",
   "  }",
   "  return out;",
+  "}",
+  "",
+  "// `ctx.panelBufferCount()`: how many display buffers an app can render a whole",
+  "// frame into in place (0 where it cannot -- no swap buffers, a",
+  "// non-RGB565 panel, a scroll region laid out as a ring).",
+  "inline double canvasPanelBufferCount(gea::embedded::ui::CanvasRenderingContext2D &) {",
+  "  if constexpr (!imageData565ZeroCopy) {",
+  "    return 0;",
+  "  } else {",
+  "    if (!gea_display_panel_buffer_count) return 0;",
+  "    int width = 0;",
+  "    int height = 0;",
+  "    return gea_display_panel_buffer_count(&width, &height);",
+  "  }",
+  "}",
+  "",
+  "// `ctx.createPanelImageData565(index)`: an `ImageData565` whose `data16` IS",
+  "// display buffer `index`, so writing it draws the frame and `putImageData` of",
+  "// it copies nothing. Empty (width 0) when there is no such buffer.",
+  "template <typename I>",
+  "inline ImageData565T<std::conditional_t<true, void, I>> canvasCreatePanelImageData565(gea::embedded::ui::CanvasRenderingContext2D &, const I &index) {",
+  "  ImageData565T<std::conditional_t<true, void, I>> out;",
+  "  using __gea_image_t = decltype(out);",
+  "  using __gea_array_t = typename __gea_image_t::array_type;",
+  "  // Dependent on `I` so it is looked up where the runtime is complete.",
+  "  using __gea_buffer_t = std::conditional_t<sizeof(I) != 0, gea::ArrayBuffer, void>;",
+  "  if constexpr (imageData565ZeroCopy) {",
+  "    int width = 0;",
+  "    int height = 0;",
+  "    const int count = gea_display_panel_buffer_count ? gea_display_panel_buffer_count(&width, &height) : 0;",
+  "    const int slot = canvasInt(index);",
+  "    std::uint16_t *pixels = slot >= 0 && slot < count && gea_display_panel_buffer ? gea_display_panel_buffer(slot) : nullptr;",
+  "    if (pixels && width > 0 && height > 0) {",
+  "      const std::size_t length = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);",
+  "      auto bytes = gea::makeRef<__gea_buffer_t>(typename __gea_buffer_t::Borrowed{}, reinterpret_cast<std::uint8_t *>(pixels), length * sizeof(std::uint16_t));",
+  "      out.data16 = gea::makeRef<__gea_array_t>(__gea_array_t::fromBuffer(std::move(bytes), 0, length));",
+  "      out.width = width;",
+  "      out.height = height;",
+  "      // Spelled as the native pixel type: this branch is discarded where that is",
+  "      // not 16-bit (iOS, tvOS, macOS), but its non-dependent code is still checked.",
+  "      out.id = gea::framework::graphics::ImageStore::instance().registerBuffer(",
+  "          reinterpret_cast<gea::framework::graphics::pixel::native_t *>(pixels), width, height);",
+  "      out.slot = imageData565Slot(out.id);",
+  "      return out;",
+  "    }",
+  "  }",
+  "  out.data16 = gea::makeRef<__gea_array_t>(std::size_t{0});",
+  "  return out;",
+  "}",
+  "",
+  "// `ctx.acquirePanelBuffer()`: waits for the display to release the buffer the",
+  "// next frame draws into and returns its index, or -1 (then draw into an",
+  "// ordinary `ImageData565`). The frame must repaint every pixel of it.",
+  "inline double canvasAcquirePanelBuffer(gea::embedded::ui::CanvasRenderingContext2D &) {",
+  "  if constexpr (!imageData565ZeroCopy) {",
+  "    return -1;",
+  "  } else {",
+  "    return gea_display_acquire_panel_buffer ? gea_display_acquire_panel_buffer() : -1;",
+  "  }",
   "}",
   "",
   "template <typename D, typename X, typename Y>",
@@ -1547,15 +1627,41 @@ const imageData565InteropSource: string[] = [
   "    const std::uint16_t *src = (*image.data16).data();",
   "    const std::size_t count = (*image.data16).size();",
   "    gea::framework::graphics::pixel::native_t *dst = image.staging;",
-  "    // `toNative` is a format conversion only; the panel byte-swap of a 16-bit",
-  "    // framebuffer is `fromRgb565`'s.",
-  "    if constexpr (std::is_same_v<gea::framework::graphics::pixel::native_t, std::uint16_t>) {",
-  "      for (std::size_t i = 0; i < count; ++i) dst[i] = gea::framework::graphics::pixel::fromRgb565(src[i]);",
-  "    } else {",
-  "      for (std::size_t i = 0; i < count; ++i) dst[i] = gea::framework::graphics::pixel::toNative(src[i]);",
-  "    }",
+  "    for (std::size_t i = 0; i < count; ++i) dst[i] = gea::framework::graphics::pixel::toNative(src[i]);",
   "  }",
   "  ctx.putImage(image.id, canvasInt(x), canvasInt(y));",
+  "}",
+  "",
+  "// `ctx.drawRows(paint)`: `paint(pixels, y, rows)` fills the canvas a strip of",
+  "// rows at a time. `pixels` views the strip itself -- a display's transfer",
+  "// buffer where it can be one -- so it is good for that call alone. `changed`,",
+  "// where given, is an Int32Array of pairs of rows.",
+  "template <typename P, typename... Changed>",
+  "inline void canvasDrawRows(gea::embedded::ui::CanvasRenderingContext2D &ctx, P paint, const Changed &...changed) {",
+  "  // Dependent on `P` so they are looked up where the runtime is complete.",
+  "  using __gea_array_t = gea::TypedArray<std::conditional_t<sizeof(P) != 0, std::uint16_t, void>>;",
+  "  using __gea_buffer_t = std::conditional_t<sizeof(P) != 0, gea::ArrayBuffer, void>;",
+  "  ctx.drawRows([paint = std::move(paint)](std::uint16_t *pixels, int width, int y, int rows) mutable {",
+  "    const std::size_t length = static_cast<std::size_t>(width) * static_cast<std::size_t>(rows);",
+  "    auto bytes = gea::makeRef<__gea_buffer_t>(typename __gea_buffer_t::Borrowed{}, reinterpret_cast<std::uint8_t *>(pixels), length * sizeof(std::uint16_t));",
+  "    paint(gea::makeRef<__gea_array_t>(__gea_array_t::fromBuffer(std::move(bytes), 0, length)), y, rows);",
+  "  }, changed.data()..., changed.size()...);",
+  "}",
+  "",
+  "// `ctx.drawImageData(image, dx, dy, width, height)`: the whole image scaled",
+  "// into the box, opaque like putImageData (the display may scale in hardware).",
+  "template <typename D, typename X, typename Y, typename W, typename H>",
+  "inline void canvasDrawImageData(gea::embedded::ui::CanvasRenderingContext2D &ctx, const ImageData565T<D> &image, const X &x, const Y &y,",
+  "                                const W &w, const H &h, bool bilinearBlocks = false) {",
+  "  if (image.id < 0) return;",
+  "  if constexpr (!imageData565ZeroCopy) {",
+  "    if (!image.staging) return;",
+  "    const std::uint16_t *src = (*image.data16).data();",
+  "    const std::size_t count = (*image.data16).size();",
+  "    gea::framework::graphics::pixel::native_t *dst = image.staging;",
+  "    for (std::size_t i = 0; i < count; ++i) dst[i] = gea::framework::graphics::pixel::toNative(src[i]);",
+  "  }",
+  "  ctx.putImage(image.id, canvasInt(x), canvasInt(y), canvasInt(w), canvasInt(h), bilinearBlocks);",
   "}",
   "",
   "// `putImageData(image, dx, dy, dirtyX, dirtyY, dirtyWidth, dirtyHeight)`: only",
@@ -1594,16 +1700,188 @@ const imageData565InteropSource: string[] = [
   "    for (int row = ry; row < ry + rh; ++row) {",
   "      const std::size_t start = static_cast<std::size_t>(row) * static_cast<std::size_t>(width) + static_cast<std::size_t>(rx);",
   "      gea::framework::graphics::pixel::native_t *dst = image.staging + start;",
-  "      if constexpr (std::is_same_v<gea::framework::graphics::pixel::native_t, std::uint16_t>) {",
-  "        for (int i = 0; i < rw; ++i) dst[i] = gea::framework::graphics::pixel::fromRgb565(src[start + i]);",
-  "      } else {",
-  "        for (int i = 0; i < rw; ++i) dst[i] = gea::framework::graphics::pixel::toNative(src[start + i]);",
-  "      }",
+  "      for (int i = 0; i < rw; ++i) dst[i] = gea::framework::graphics::pixel::toNative(src[start + i]);",
   "    }",
   "    rows = image.staging;",
   "  }",
   "  rows += static_cast<std::size_t>(ry) * static_cast<std::size_t>(width) + static_cast<std::size_t>(rx);",
   "  ctx.drawPixelRows(rows, width, rw, rh, canvasInt(x) + rx, canvasInt(y) + ry);",
+  "}",
+  "",
+  ...`inline const bool canvasErrorsInstalled = [] {
+  gea::embedded::ui::canvasErrorHandler = [](const char *name) {
+    gea::host::throwRuntimeError(name, std::string("Canvas 2D ") + name);
+  };
+  return true;
+}();
+
+// Canvas image coordinates use Web IDL long conversion, not the
+// nearest-pixel rounding used by the legacy drawing wrappers.
+template<class T> inline int canvasImageLong(T value) {
+  const double v = canvasNumber(value);
+  const double n = std::trunc(v);
+  if (!std::isfinite(n) || n < -2147483648. || n >= 2147483648.) gea::embedded::ui::canvasError("TypeError");
+  return static_cast<int>(n);
+}
+
+// A regular ImageData keeps observable RGBA bytes. Only the compiler can
+// request a packed image after proving there are no byte readers or aliases.
+template<class D = void> struct CanvasImageDataT {
+  std::string colorSpace="srgb",pixelFormat="rgba-unorm8";
+  using byte = std::conditional_t<std::is_void_v<D>, gea::ClampedUint8, gea::ClampedUint8>;
+  using array_type = gea::TypedArray<byte>;
+  double width = 0, height = 0;
+  std::size_t count = 0;
+  gea::Ref<array_type> data;
+  gea::framework::graphics::pixel::native_t *pixels = nullptr;
+  int id = -1;
+  std::shared_ptr<void> slot;
+};
+using CanvasImageData = CanvasImageDataT<>;
+
+template<class W, class H>
+inline auto canvasCreateImageData(gea::embedded::ui::CanvasRenderingContext2D &, W w, H h, bool packed = false) {
+  using namespace gea::framework::graphics;
+  CanvasImageDataT<std::conditional_t<true, void, W>> out;
+  const auto width = std::abs(static_cast<std::int64_t>(canvasImageLong(w)));
+  const auto height = std::abs(static_cast<std::int64_t>(canvasImageLong(h)));
+  if (!width || !height) gea::embedded::ui::canvasError("IndexSizeError");
+  if (width * height > 0x1fffffff) gea::embedded::ui::canvasError("RangeError");
+  const auto count = static_cast<std::size_t>(width * height);
+  out.width = width;
+  out.height = height;
+  if (!packed) out.data = gea::makeRef<typename decltype(out)::array_type>(count * 4);
+  auto *pixels = static_cast<pixel::native_t *>(gea::framework::memory::Allocator::allocatePreferSpiram(count * sizeof(pixel::native_t), 128));
+  if (!pixels) return out;
+  std::fill_n(pixels, count, pixel::native_t{});
+  out.id = ImageStore::instance().registerBuffer(pixels, width, height, -1, true);
+  if (out.id < 0) { gea::framework::memory::Allocator::free(pixels); return out; }
+  out.count = count;
+  out.pixels = pixels;
+  out.slot = imageData565Slot(out.id);
+  return out;
+}
+
+template<class X, class Y, class W, class H>
+inline auto canvasGetImageData(gea::embedded::ui::CanvasRenderingContext2D &ctx, X x, Y y, W w, H h) {
+  const int width = canvasImageLong(w), height = canvasImageLong(h);
+  auto image = canvasCreateImageData(ctx, static_cast<W>(width), height);
+  if (image.data) {
+    static_assert(sizeof(typename decltype(image)::byte) == 1);
+    ctx.readImageData(canvasImageLong(x), canvasImageLong(y), width, height,
+                      reinterpret_cast<std::uint8_t *>((*image.data).data()));
+  }
+  return image;
+}
+
+template<class D>
+inline auto canvasCreateImageData(gea::embedded::ui::CanvasRenderingContext2D &ctx,const CanvasImageDataT<D> &source) {
+  auto out=canvasCreateImageData(ctx,source.width,source.height);
+  out.colorSpace=source.colorSpace;
+  return out;
+}
+template<class S> inline bool canvasSettingIs(const S &v,const char *name) {
+  if constexpr (requires { v.has_value(); }) return v.has_value() && *v==name;
+  else return v==name;
+}
+// sRGB and Display P3 use the same transfer function and D65 white point.
+inline void canvasConvertColor(std::uint8_t *rgb,bool toP3) {
+  auto linear=[](double c){c/=255.;return c<=.04045?c/12.92:std::pow((c+.055)/1.055,2.4);};
+  double r=linear(rgb[0]),g=linear(rgb[1]),b=linear(rgb[2]);
+  auto encode=[](double c){
+    c=std::clamp(c,0.,1.);
+    return std::uint8_t(std::round(255*(c<=.0031308?12.92*c:1.055*std::pow(c,1./2.4)-.055)));
+  };
+  rgb[0]=encode(toP3?.822462*r+.177538*g:1.22494*r-.22494*g);
+  rgb[1]=encode(toP3?.033194*r+.966806*g:-.042057*r+1.042057*g);
+  rgb[2]=encode(toP3?.017083*r+.072397*g+.91052*b:-.019638*r-.078636*g+1.098274*b);
+}
+template<class Settings> inline bool checkCanvasSettings(const Settings &settings) {
+  if constexpr(requires { settings->pixelFormat; }) {
+    if(canvasSettingIs(settings->pixelFormat,"rgba-float16")) gea::embedded::ui::canvasError("NotSupportedError");
+  }
+  if constexpr(requires { settings->colorSpace; }) {
+    return canvasSettingIs(settings->colorSpace,"display-p3");
+  }
+  return false;
+}
+template<class W,class H,class Settings> requires (!std::is_same_v<Settings,bool>)
+inline auto canvasCreateImageData(gea::embedded::ui::CanvasRenderingContext2D &ctx,W w,H h,const Settings &settings) {
+  const bool p3=checkCanvasSettings(settings);
+  auto image=canvasCreateImageData(ctx,w,h);
+  if(p3)image.colorSpace="display-p3";
+  return image;
+}
+template<class X,class Y,class W,class H,class Settings>
+inline auto canvasGetImageData(gea::embedded::ui::CanvasRenderingContext2D &ctx,X x,Y y,W w,H h,const Settings &settings) {
+  const bool p3=checkCanvasSettings(settings);
+  auto image=canvasGetImageData(ctx,x,y,w,h);
+  if(p3){
+    image.colorSpace="display-p3";
+    if(image.data)for(std::size_t i=0;i<image.count;i++)
+      canvasConvertColor(reinterpret_cast<std::uint8_t*>((*image.data).data())+i*4,true);
+  }
+  return image;
+}
+template<class D, class I, class R, class G, class B>
+inline void canvasStoreOpaque(gea::embedded::ui::CanvasRenderingContext2D &, const CanvasImageDataT<D>& image, I i, R r, G g, B b) {
+  using Byte = typename CanvasImageDataT<D>::byte;
+  if (!(i >= 0 && i < image.count)) return;
+  const auto clamp = [](auto x) -> std::uint32_t {
+    if constexpr (std::is_integral_v<decltype(x)>) return x <= 0 ? 0 : x >= 255 ? 255 : x;
+    return gea::detail::typedArrayElement<Byte>(x).bits;
+  };
+  image.pixels[static_cast<std::size_t>(i)] = gea::framework::graphics::pixel::nativeFromRgba8888(
+      clamp(r) | (clamp(g) << 8) | (clamp(b) << 16) | 0xff000000u);
+}
+
+template<class D>
+inline void canvasUploadPixels(const CanvasImageDataT<D>& image, int x, int y, int w, int h) {
+  using namespace gea::framework::graphics;
+  if (!image.data || !image.pixels) return;
+  const auto *src = (*image.data).data();
+  const auto stride = static_cast<std::size_t>(image.width);
+  for (int row = y; row < y+h; ++row) {
+    auto i = row * stride + x;
+    for (int col = 0; col < w; ++col, ++i) {
+      const auto *p = src + i*4;
+      std::uint8_t rgb[]{p[0].bits,p[1].bits,p[2].bits};
+      if(image.colorSpace=="display-p3") canvasConvertColor(rgb,false);
+      image.pixels[i] = pixel::nativeFromRgba8888(rgb[0] | (rgb[1] << 8) | (rgb[2] << 16) | (std::uint32_t(p[3].bits) << 24));
+    }
+  }
+}
+
+template<class D, class X, class Y>
+inline void canvasPutImageData(gea::embedded::ui::CanvasRenderingContext2D &ctx, const CanvasImageDataT<D>& image, X x, Y y) {
+  if (image.id < 0) return;
+  canvasUploadPixels(image, 0, 0, image.width, image.height);
+  ctx.putPixels(image.pixels, image.width, image.height, canvasImageLong(x), canvasImageLong(y), 0, 0, image.width, image.height);
+}
+
+template<class D, class X, class Y, class RX, class RY, class RW, class RH>
+inline void canvasPutImageData(gea::embedded::ui::CanvasRenderingContext2D &ctx, const CanvasImageDataT<D>& image,
+                               X x, Y y, RX rx, RY ry, RW rw, RH rh) {
+  if (image.id < 0) return;
+  const std::int64_t a = canvasImageLong(rx), b = canvasImageLong(ry), c = a + canvasImageLong(rw), d = b + canvasImageLong(rh);
+  const auto left = std::max<std::int64_t>(0, std::min(a,c)), top = std::max<std::int64_t>(0, std::min(b,d));
+  const auto right = std::min<std::int64_t>(image.width, std::max(a,c)), bottom = std::min<std::int64_t>(image.height, std::max(b,d));
+  if (left >= right || top >= bottom) return;
+  canvasUploadPixels(image, left, top, right-left, bottom-top);
+  ctx.putPixels(image.pixels, image.width, image.height, canvasImageLong(x), canvasImageLong(y), left, top, right-left, bottom-top);
+}
+
+template<class D, class X, class Y, class W, class H>
+inline void canvasDrawPixels(gea::embedded::ui::CanvasRenderingContext2D &ctx, const CanvasImageDataT<D>& image, X x, Y y, W w, H h) {
+  if (image.id < 0) return;
+  canvasUploadPixels(image, 0, 0, image.width, image.height);
+  ctx.putImage(image.id, canvasInt(x), canvasInt(y), canvasInt(w), canvasInt(h), true);
+}`.split("\n"),
+];
+
+const domTextContentSetterSource = [
+  "inline void domSetTextContent(gea::embedded::ui::NodeHandle node, const std::string &value) {",
+  "  node.setDomTextContent(value.c_str());",
   "}",
   "",
 ];
@@ -1636,6 +1914,7 @@ export function directCanvasInteropSource(
           "  return child;",
           "}",
           "",
+          ...domTextContentSetterSource,
         ]),
     "inline gea::embedded::ui::CanvasRenderingContext2D getCanvasContext(gea::embedded::ui::NodeHandle node, const std::string &kind) {",
     '  if (kind != "2d") return gea::embedded::ui::CanvasRenderingContext2D();',
@@ -1745,17 +2024,17 @@ export function directCanvasInteropSource(
     "",
     "template <typename X, typename Y, typename W, typename H>",
     "inline void canvasClearRect(gea::embedded::ui::CanvasRenderingContext2D &ctx, const X &x, const Y &y, const W &w, const H &h) {",
-    "  ctx.clearRect(canvasInt(x), canvasInt(y), canvasInt(w), canvasInt(h));",
+    "  ctx.clearRect(canvasNumber(x), canvasNumber(y), canvasNumber(w), canvasNumber(h));",
     "}",
     "",
     "template <typename X, typename Y, typename W, typename H>",
     "inline void canvasFillRect(gea::embedded::ui::CanvasRenderingContext2D &ctx, const X &x, const Y &y, const W &w, const H &h) {",
-    "  ctx.fillRect(canvasInt(x), canvasInt(y), canvasInt(w), canvasInt(h));",
+    "  ctx.fillRect(canvasNumber(x), canvasNumber(y), canvasNumber(w), canvasNumber(h));",
     "}",
     "",
     "template <typename X, typename Y, typename W, typename H>",
     "inline void canvasStrokeRect(gea::embedded::ui::CanvasRenderingContext2D &ctx, const X &x, const Y &y, const W &w, const H &h) {",
-    "  ctx.strokeRect(canvasInt(x), canvasInt(y), canvasInt(w), canvasInt(h));",
+    "  ctx.strokeRect(canvasNumber(x), canvasNumber(y), canvasNumber(w), canvasNumber(h));",
     "}",
     "",
     "template <typename X, typename Y, typename R, typename Fill>",
@@ -1855,19 +2134,40 @@ export function directCanvasInteropSource(
     "  ctx.stroke();",
     "}",
     "",
+    "template<class Image,class Repeat>",
+    "inline auto canvasCreatePattern(gea::embedded::ui::CanvasRenderingContext2D &ctx,const Image &image,const Repeat &repeat) {",
+    "  if constexpr (std::is_same_v<std::decay_t<Image>, gea::embedded::ui::NodeHandle>) return ctx.createPattern(image,canvasString(repeat));",
+    "  else return ctx.createPattern(canvasImageId(image),canvasString(repeat));",
+    "}",
+    "template<class Text,class X,class Y,class... Width>",
+    "inline void canvasStrokeText(gea::embedded::ui::CanvasRenderingContext2D &ctx,const Text &text,const X &x,const Y &y,const Width &...width) {",
+    "  ctx.strokeText(canvasString(text),canvasNumber(x),canvasNumber(y),canvasNumber(width)...);",
+    "}",
+    "template<class Text,class X,class Y,class W>",
+    "inline void canvasFillText(gea::embedded::ui::CanvasRenderingContext2D &ctx,const Text &text,const X &x,const Y &y,const W &w) {",
+    "  ctx.fillText(canvasString(text),canvasNumber(x),canvasNumber(y),canvasNumber(w));",
+    "}",
     "template <typename Text, typename X, typename Y>",
     "inline void canvasFillText(gea::embedded::ui::CanvasRenderingContext2D &ctx, const Text &text, const X &x, const Y &y) {",
-    "  ctx.fillText(canvasString(text), canvasInt(x), canvasInt(y));",
+    "  ctx.fillText(canvasString(text), canvasNumber(x), canvasNumber(y));",
     "}",
     "",
     "template <typename Image, typename X, typename Y>",
     "inline void canvasDrawImage(gea::embedded::ui::CanvasRenderingContext2D &ctx, const Image &image, const X &x, const Y &y) {",
-    "  ctx.drawImage(canvasImageId(image), canvasInt(x), canvasInt(y));",
+    "  if constexpr (std::is_same_v<std::decay_t<Image>, gea::embedded::ui::NodeHandle>) ctx.drawImage(image, canvasNumber(x), canvasNumber(y));",
+    "  else ctx.drawImage(canvasImageId(image), canvasNumber(x), canvasNumber(y));",
     "}",
     "",
     "template <typename Image, typename X, typename Y, typename W, typename H>",
     "inline void canvasDrawImage(gea::embedded::ui::CanvasRenderingContext2D &ctx, const Image &image, const X &x, const Y &y, const W &w, const H &h) {",
-    "  ctx.drawImage(canvasImageId(image), canvasInt(x), canvasInt(y), canvasInt(w), canvasInt(h));",
+    "  if constexpr (std::is_same_v<std::decay_t<Image>, gea::embedded::ui::NodeHandle>) ctx.drawImage(image, canvasNumber(x), canvasNumber(y), canvasNumber(w), canvasNumber(h));",
+    "  else ctx.drawImage(canvasImageId(image), canvasNumber(x), canvasNumber(y), canvasNumber(w), canvasNumber(h));",
+    "}",
+    "",
+    "template <typename Image, typename SX, typename SY, typename SW, typename SH, typename DX, typename DY, typename DW, typename DH>",
+    "inline void canvasDrawImage(gea::embedded::ui::CanvasRenderingContext2D &ctx, const Image &image, const SX &sx, const SY &sy, const SW &sw, const SH &sh, const DX &dx, const DY &dy, const DW &dw, const DH &dh) {",
+    "  if constexpr (std::is_same_v<std::decay_t<Image>, gea::embedded::ui::NodeHandle>) ctx.drawImage(image, canvasNumber(sx), canvasNumber(sy), canvasNumber(sw), canvasNumber(sh), canvasNumber(dx), canvasNumber(dy), canvasNumber(dw), canvasNumber(dh));",
+    "  else ctx.drawImage(canvasImageId(image), canvasNumber(sx), canvasNumber(sy), canvasNumber(sw), canvasNumber(sh), canvasNumber(dx), canvasNumber(dy), canvasNumber(dw), canvasNumber(dh));",
     "}",
     "",
     "template <typename Text>",
@@ -1876,7 +2176,7 @@ export function directCanvasInteropSource(
     "}",
     "",
     "template <typename Text>",
-    "inline double canvasMeasureText(gea::embedded::ui::CanvasRenderingContext2D &ctx, const Text &text) {",
+    "inline gea::embedded::ui::CanvasTextMetrics canvasMeasureText(gea::embedded::ui::CanvasRenderingContext2D &ctx, const Text &text) {",
     "  return ctx.measureText(canvasString(text));",
     "}",
     "",
@@ -1896,6 +2196,25 @@ export function directCanvasInteropSource(
     "}",
     "",
     ...imageData565InteropSource,
+    "template <typename X, typename Y, typename W, typename H>",
+    "inline void canvasPushClip(gea::embedded::ui::CanvasRenderingContext2D &ctx, const X &x, const Y &y, const W &w, const H &h) {",
+    "  ctx.pushClip(canvasInt(x), canvasInt(y), canvasInt(w), canvasInt(h));",
+    "}",
+    "",
+    "inline void canvasPopClip(gea::embedded::ui::CanvasRenderingContext2D &ctx) {",
+    "  ctx.popClip();",
+    "}",
+    "",
+    "template <typename X, typename Y, typename W, typename H>",
+    "inline void canvasStoreBackground(gea::embedded::ui::CanvasRenderingContext2D &ctx, const X &x, const Y &y, const W &w, const H &h) {",
+    "  ctx.storeBackground(canvasInt(x), canvasInt(y), canvasInt(w), canvasInt(h));",
+    "}",
+    "",
+    "template <typename X, typename Y, typename W, typename H>",
+    "inline void canvasRestoreBackground(gea::embedded::ui::CanvasRenderingContext2D &ctx, const X &x, const Y &y, const W &w, const H &h) {",
+    "  ctx.restoreBackground(canvasInt(x), canvasInt(y), canvasInt(w), canvasInt(h));",
+    "}",
+    "",
     "inline void canvasFlush(gea::embedded::ui::CanvasRenderingContext2D &ctx) {",
     "  ctx.flush();",
     "}",
@@ -1910,7 +2229,8 @@ export function directCanvasInteropSource(
     "",
     "template <typename Value>",
     "inline const Value &canvasSetFillStyle(gea::embedded::ui::CanvasRenderingContext2D &ctx, const Value &value) {",
-    "  if constexpr (canvasColorValue<Value>) ctx.setFillStyleRgb565(canvasRgb565(value));",
+    "  if constexpr (std::is_same_v<Value, gea::embedded::ui::CanvasGradient> || std::is_same_v<Value, gea::embedded::ui::CanvasPattern>) ctx.setFillStyle(value);",
+    "  else if constexpr (canvasColorValue<Value>) ctx.setFillStyleRgb565(canvasRgb565(value));",
     "  else ctx.setFillStyle(canvasString(value));",
     "  return value;",
     "}",
@@ -1922,7 +2242,8 @@ export function directCanvasInteropSource(
     "",
     "template <typename Value>",
     "inline const Value &canvasSetStrokeStyle(gea::embedded::ui::CanvasRenderingContext2D &ctx, const Value &value) {",
-    "  if constexpr (canvasColorValue<Value>) ctx.setStrokeStyleRgb565(canvasRgb565(value));",
+    "  if constexpr (std::is_same_v<Value, gea::embedded::ui::CanvasGradient> || std::is_same_v<Value, gea::embedded::ui::CanvasPattern>) ctx.setStrokeStyle(value);",
+    "  else if constexpr (canvasColorValue<Value>) ctx.setStrokeStyleRgb565(canvasRgb565(value));",
     "  else ctx.setStrokeStyle(canvasString(value));",
     "  return value;",
     "}",
@@ -2069,7 +2390,16 @@ function canvasInteropSource(usesCanvas: boolean, directCanvas: boolean): string
     "      static_cast<std::uintptr_t>(node.id() + 1),",
     "      [node](const std::string &key) -> gea_cpp_value {",
     '        if (key == "__gea_node_id") return gea_cpp_value(static_cast<double>(node.id()));',
-    '        if (key == "nodeType") return gea_cpp_value(1.0);',
+    '        if (key == "nodeType") return gea_cpp_value(static_cast<double>(static_cast<int>(node.nodeType)));',
+    '        if (key == "nodeName") return gea_cpp_value(node.domNodeName());',
+    '        if (static_cast<int>(node.nodeType) == 1) {',
+    '          if (key == "tagName") return gea_cpp_value(node.domNodeName());',
+    '          if (key == "localName") return gea_cpp_value(std::string(node.tagName()));',
+    '          if (key == "namespaceURI" || key == "prefix") {',
+    '            const auto *value = key == "namespaceURI" ? node.namespaceURI() : node.namespacePrefix();',
+    '            return value ? gea_cpp_value(*value) : gea_cpp_value::null_v();',
+    '          }',
+    '        }',
     '        if (key == "classList") return nodeClassListValue(node);',
     '        if (key == "className") return gea_cpp_value(node.classList().value());',
     '        if (key == "style") return nodeStyleValue(node);',
@@ -2196,10 +2526,7 @@ function canvasInteropSource(usesCanvas: boolean, directCanvas: boolean): string
     "  gea::runtime::host::domSetInnerHtml(node, value);",
     "}",
     "",
-    "inline void domSetTextContent(gea::embedded::ui::NodeHandle node, const std::string &value) {",
-    "  if (node) node.setText(value.c_str());",
-    "}",
-    "",
+    ...domTextContentSetterSource,
     "// Same accessors for a value-bridged node. The binding matches DOM interface",
     "// names too, so a node typed `Element`/`Node` but stored as gea_cpp_value (a",
     "// value-bridged handle) routes here; recover the tree id and forward.",
@@ -2258,14 +2585,6 @@ function canvasInteropSource(usesCanvas: boolean, directCanvas: boolean): string
     "inline gea_cpp_value domFirstChild(const gea_cpp_value &node) {",
     "  const auto child = domFirstChild(gea::embedded::ui::NodeHandle(nodeIdFromValue(node)));",
     "  return child.valid() ? nodeValue(child) : gea_cpp_value::null_v();",
-    "}",
-    "",
-    "// `node.nextSibling`: typed NodeHandle (not boxed) so the compiled-component",
-    "// keyed-list reconciler's `NodeHandle ref = entry.element.nextSibling` copy-init",
-    "// and the following `container.insertBefore(ref, ...)` both stay native. An",
-    "// invalid handle (no next sibling) is the DOM `null` reference insertBefore wants.",
-    "inline gea::embedded::ui::NodeHandle domNextSibling(gea::embedded::ui::NodeHandle node) {",
-    "  return node.nextSiblingHandle();",
     "}",
     "",
     "inline gea::embedded::ui::NodeHandle domNextSibling(const gea_cpp_value &node) {",
@@ -2470,17 +2789,17 @@ function canvasInteropSource(usesCanvas: boolean, directCanvas: boolean): string
           "",
           "template <typename X, typename Y, typename W, typename H>",
           "inline void canvasClearRect(gea::embedded::ui::CanvasRenderingContext2D &ctx, const X &x, const Y &y, const W &w, const H &h) {",
-          "  ctx.clearRect(canvasInt(x), canvasInt(y), canvasInt(w), canvasInt(h));",
+          "  ctx.clearRect(canvasNumber(x), canvasNumber(y), canvasNumber(w), canvasNumber(h));",
           "}",
           "",
           "template <typename X, typename Y, typename W, typename H>",
           "inline void canvasFillRect(gea::embedded::ui::CanvasRenderingContext2D &ctx, const X &x, const Y &y, const W &w, const H &h) {",
-          "  ctx.fillRect(canvasInt(x), canvasInt(y), canvasInt(w), canvasInt(h));",
+          "  ctx.fillRect(canvasNumber(x), canvasNumber(y), canvasNumber(w), canvasNumber(h));",
           "}",
           "",
           "template <typename X, typename Y, typename W, typename H>",
           "inline void canvasStrokeRect(gea::embedded::ui::CanvasRenderingContext2D &ctx, const X &x, const Y &y, const W &w, const H &h) {",
-          "  ctx.strokeRect(canvasInt(x), canvasInt(y), canvasInt(w), canvasInt(h));",
+          "  ctx.strokeRect(canvasNumber(x), canvasNumber(y), canvasNumber(w), canvasNumber(h));",
           "}",
           "",
           "template <typename X, typename Y, typename R, typename Fill>",
@@ -2595,19 +2914,40 @@ function canvasInteropSource(usesCanvas: boolean, directCanvas: boolean): string
           "  ctx.stroke();",
           "}",
           "",
+          "template<class Image,class Repeat>",
+          "inline auto canvasCreatePattern(gea::embedded::ui::CanvasRenderingContext2D &ctx,const Image &image,const Repeat &repeat) {",
+          "  if constexpr (std::is_same_v<std::decay_t<Image>, gea::embedded::ui::NodeHandle>) return ctx.createPattern(image,canvasString(repeat));",
+          "  else return ctx.createPattern(canvasImageId(image),canvasString(repeat));",
+          "}",
+          "template<class Text,class X,class Y,class... Width>",
+          "inline void canvasStrokeText(gea::embedded::ui::CanvasRenderingContext2D &ctx,const Text &text,const X &x,const Y &y,const Width &...width) {",
+          "  ctx.strokeText(canvasString(text),canvasNumber(x),canvasNumber(y),canvasNumber(width)...);",
+          "}",
+          "template<class Text,class X,class Y,class W>",
+          "inline void canvasFillText(gea::embedded::ui::CanvasRenderingContext2D &ctx,const Text &text,const X &x,const Y &y,const W &w) {",
+          "  ctx.fillText(canvasString(text),canvasNumber(x),canvasNumber(y),canvasNumber(w));",
+          "}",
           "template <typename Text, typename X, typename Y>",
           "inline void canvasFillText(gea::embedded::ui::CanvasRenderingContext2D &ctx, const Text &text, const X &x, const Y &y) {",
-          "  ctx.fillText(canvasString(text), canvasInt(x), canvasInt(y));",
+          "  ctx.fillText(canvasString(text), canvasNumber(x), canvasNumber(y));",
           "}",
           "",
           "template <typename Image, typename X, typename Y>",
           "inline void canvasDrawImage(gea::embedded::ui::CanvasRenderingContext2D &ctx, const Image &image, const X &x, const Y &y) {",
-          "  ctx.drawImage(canvasImageId(image), canvasInt(x), canvasInt(y));",
+          "  if constexpr (std::is_same_v<std::decay_t<Image>, gea::embedded::ui::NodeHandle>) ctx.drawImage(image, canvasNumber(x), canvasNumber(y));",
+          "  else ctx.drawImage(canvasImageId(image), canvasNumber(x), canvasNumber(y));",
           "}",
           "",
           "template <typename Image, typename X, typename Y, typename W, typename H>",
           "inline void canvasDrawImage(gea::embedded::ui::CanvasRenderingContext2D &ctx, const Image &image, const X &x, const Y &y, const W &w, const H &h) {",
-          "  ctx.drawImage(canvasImageId(image), canvasInt(x), canvasInt(y), canvasInt(w), canvasInt(h));",
+          "  if constexpr (std::is_same_v<std::decay_t<Image>, gea::embedded::ui::NodeHandle>) ctx.drawImage(image, canvasNumber(x), canvasNumber(y), canvasNumber(w), canvasNumber(h));",
+          "  else ctx.drawImage(canvasImageId(image), canvasNumber(x), canvasNumber(y), canvasNumber(w), canvasNumber(h));",
+          "}",
+          "",
+          "template <typename Image, typename SX, typename SY, typename SW, typename SH, typename DX, typename DY, typename DW, typename DH>",
+          "inline void canvasDrawImage(gea::embedded::ui::CanvasRenderingContext2D &ctx, const Image &image, const SX &sx, const SY &sy, const SW &sw, const SH &sh, const DX &dx, const DY &dy, const DW &dw, const DH &dh) {",
+          "  if constexpr (std::is_same_v<std::decay_t<Image>, gea::embedded::ui::NodeHandle>) ctx.drawImage(image, canvasNumber(sx), canvasNumber(sy), canvasNumber(sw), canvasNumber(sh), canvasNumber(dx), canvasNumber(dy), canvasNumber(dw), canvasNumber(dh));",
+          "  else ctx.drawImage(canvasImageId(image), canvasNumber(sx), canvasNumber(sy), canvasNumber(sw), canvasNumber(sh), canvasNumber(dx), canvasNumber(dy), canvasNumber(dw), canvasNumber(dh));",
           "}",
           "",
           "template <typename Text>",
@@ -2616,7 +2956,7 @@ function canvasInteropSource(usesCanvas: boolean, directCanvas: boolean): string
           "}",
           "",
           "template <typename Text>",
-          "inline double canvasMeasureText(gea::embedded::ui::CanvasRenderingContext2D &ctx, const Text &text) {",
+          "inline gea::embedded::ui::CanvasTextMetrics canvasMeasureText(gea::embedded::ui::CanvasRenderingContext2D &ctx, const Text &text) {",
           "  return ctx.measureText(canvasString(text));",
           "}",
           "",
@@ -2636,6 +2976,25 @@ function canvasInteropSource(usesCanvas: boolean, directCanvas: boolean): string
           "}",
           "",
           ...imageData565InteropSource,
+          "template <typename X, typename Y, typename W, typename H>",
+          "inline void canvasPushClip(gea::embedded::ui::CanvasRenderingContext2D &ctx, const X &x, const Y &y, const W &w, const H &h) {",
+          "  ctx.pushClip(canvasInt(x), canvasInt(y), canvasInt(w), canvasInt(h));",
+          "}",
+          "",
+          "inline void canvasPopClip(gea::embedded::ui::CanvasRenderingContext2D &ctx) {",
+          "  ctx.popClip();",
+          "}",
+          "",
+          "template <typename X, typename Y, typename W, typename H>",
+          "inline void canvasStoreBackground(gea::embedded::ui::CanvasRenderingContext2D &ctx, const X &x, const Y &y, const W &w, const H &h) {",
+          "  ctx.storeBackground(canvasInt(x), canvasInt(y), canvasInt(w), canvasInt(h));",
+          "}",
+          "",
+          "template <typename X, typename Y, typename W, typename H>",
+          "inline void canvasRestoreBackground(gea::embedded::ui::CanvasRenderingContext2D &ctx, const X &x, const Y &y, const W &w, const H &h) {",
+          "  ctx.restoreBackground(canvasInt(x), canvasInt(y), canvasInt(w), canvasInt(h));",
+          "}",
+          "",
           "inline void canvasFlush(gea::embedded::ui::CanvasRenderingContext2D &ctx) {",
           "  ctx.flush();",
           "}",
@@ -2650,7 +3009,8 @@ function canvasInteropSource(usesCanvas: boolean, directCanvas: boolean): string
           "",
           "template <typename Value>",
           "inline gea_cpp_value canvasSetFillStyle(gea::embedded::ui::CanvasRenderingContext2D &ctx, const Value &value) {",
-          "  if constexpr (canvasColorValue<Value>) ctx.setFillStyleRgb565(canvasRgb565(value));",
+          "  if constexpr (std::is_same_v<Value, gea::embedded::ui::CanvasGradient> || std::is_same_v<Value, gea::embedded::ui::CanvasPattern>) ctx.setFillStyle(value);",
+          "  else if constexpr (canvasColorValue<Value>) ctx.setFillStyleRgb565(canvasRgb565(value));",
           "  else ctx.setFillStyle(canvasString(value));",
           "  return canvasAssignedValue(value);",
           "}",
@@ -2668,7 +3028,8 @@ function canvasInteropSource(usesCanvas: boolean, directCanvas: boolean): string
           "",
           "template <typename Value>",
           "inline gea_cpp_value canvasSetStrokeStyle(gea::embedded::ui::CanvasRenderingContext2D &ctx, const Value &value) {",
-          "  if constexpr (canvasColorValue<Value>) ctx.setStrokeStyleRgb565(canvasRgb565(value));",
+          "  if constexpr (std::is_same_v<Value, gea::embedded::ui::CanvasGradient> || std::is_same_v<Value, gea::embedded::ui::CanvasPattern>) ctx.setStrokeStyle(value);",
+          "  else if constexpr (canvasColorValue<Value>) ctx.setStrokeStyleRgb565(canvasRgb565(value));",
           "  else ctx.setStrokeStyle(canvasString(value));",
           "  return canvasAssignedValue(value);",
           "}",

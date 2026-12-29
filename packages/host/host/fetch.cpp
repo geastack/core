@@ -23,6 +23,7 @@
 
 #include "gea/embedded-host.h"
 #include "memory.h"
+#include "ethernet.h"
 #include "wifi.h"
 
 #include "esp_http_client.h"
@@ -145,8 +146,8 @@ class FetchResponseBuilder {
     // the TCP/IP stack is up triggers an lwip "Invalid mbox" assert that panics
     // and reboots the whole device. Bail with a normal failed response instead,
     // matching browser semantics where fetch rejects on network failure.
-    if (!gea::framework::network::wifi().connected()) {
-      ESP_LOGW(logTag(), "fetch(%s) skipped: WiFi not connected", url_.c_str());
+    if (!gea::framework::network::online()) {
+      ESP_LOGW(logTag(), "fetch(%s) skipped: no network connection", url_.c_str());
       return result;
     }
 
@@ -449,8 +450,8 @@ class UploadStreamer {
     gea::host::FetchResponse result{};
     result.ok = false;
     result.status = 0;
-    if (!gea::framework::network::wifi().connected()) {
-      ESP_LOGW("gea::host::fetch", "uploadFile(%s) skipped: WiFi not connected", url.c_str());
+    if (!gea::framework::network::online()) {
+      ESP_LOGW("gea::host::fetch", "uploadFile(%s) skipped: no network connection", url.c_str());
       result.status = -10;  // WiFi link down (e.g. dropped during a prior upload)
       return result;
     }
@@ -644,8 +645,8 @@ gea::host::FetchResponse gea::host::downloadFile(const std::string &url, const s
   gea::host::FetchResponse result{};
   result.ok = false;
   result.status = 0;
-  if (!gea::framework::network::wifi().connected()) {
-    ESP_LOGW("gea::host::fetch", "downloadFile(%s) skipped: WiFi not connected", url.c_str());
+  if (!gea::framework::network::online()) {
+    ESP_LOGW("gea::host::fetch", "downloadFile(%s) skipped: no network connection", url.c_str());
     return result;
   }
 
@@ -728,8 +729,11 @@ gea::host::FetchResponse gea::host::downloadFile(const std::string &url, const s
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
-#include <sstream>
+
+#include "platform/file_cache.h"
+#include "text_lines.h"
 #ifndef __EMSCRIPTEN__
 #include <thread>
 #endif
@@ -838,9 +842,9 @@ class BrowserFetchBridge {
   }
 
   static void parseHeaders(const std::string &header_block, gea::host::FetchResponse &result) {
-    std::istringstream stream(header_block);
+    gea::host::LineReader stream(header_block);
     std::string line;
-    while (std::getline(stream, line)) {
+    while (stream.next(line)) {
       trimTrailingCarriageReturn(line);
       const std::size_t colon = line.find(':');
       if (colon == std::string::npos) continue;
@@ -912,18 +916,60 @@ gea::host::FetchResponse gea::host::fetch(const std::string &url, const FetchReq
   return gea::framework::host::FetchHost::fetch(url, init);
 }
 
-// Off-device (browser/sim/tests): no streaming upload from a device file path.
+#ifdef __EMSCRIPTEN__
+// The browser has no device files to stream.
 gea::host::FetchResponse gea::host::uploadFile(const std::string &, const std::string &,
                                                const std::string &, const std::string &,
                                                const std::string &, const std::string &) {
   return gea::host::FetchResponse{};
 }
 
-// Off-device: no streaming download to a device file path.
 gea::host::FetchResponse gea::host::downloadFile(const std::string &, const std::string &,
                                                  const std::string &) {
   return gea::host::FetchResponse{};
 }
+#else
+// A desktop host has the memory to hold the file, so both go through the
+// ordinary fetch backend; the path is resolved like every other file path.
+gea::host::FetchResponse gea::host::uploadFile(const std::string &url, const std::string &authorization,
+                                               const std::string &contentType, const std::string &prefix,
+                                               const std::string &filePath, const std::string &suffix) {
+  gea::host::FetchResponse result{};
+  std::FILE *file = std::fopen(gea::platform::storage::hostPath(filePath).c_str(), "rb");
+  if (!file) {
+    result.status = -11;  // same code as a board that cannot open the file
+    return result;
+  }
+  gea::host::FetchRequestInit init;
+  init.method = "POST";
+  init.headers["Accept"] = "*/*";
+  if (!authorization.empty()) init.headers["Authorization"] = authorization;
+  if (!contentType.empty()) init.headers["Content-Type"] = contentType;
+  init.body = prefix;
+  char chunk[64 * 1024];
+  std::size_t got = 0;
+  while ((got = std::fread(chunk, 1, sizeof(chunk), file)) > 0) init.body.append(chunk, got);
+  std::fclose(file);
+  init.body += suffix;
+  return gea::host::fetch(url, init);
+}
+
+gea::host::FetchResponse gea::host::downloadFile(const std::string &url, const std::string &authorization,
+                                                 const std::string &destPath) {
+  gea::host::FetchRequestInit init;
+  init.headers["Accept"] = "*/*";
+  if (!authorization.empty()) init.headers["Authorization"] = authorization;
+  gea::host::FetchResponse result = gea::host::fetch(url, init);
+  if (!result.ok) return result;
+  gea::host::FetchResponse written = result;
+  written.body.clear();
+  std::FILE *file = std::fopen(gea::platform::storage::hostPath(destPath).c_str(), "wb");
+  const bool saved = file && std::fwrite(result.body.data(), 1, result.body.size(), file) == result.body.size();
+  if (file) std::fclose(file);
+  if (!saved) written.ok = false;
+  return written;
+}
+#endif
 
 #endif  // ESP_PLATFORM && network capability
 

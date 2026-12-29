@@ -112,6 +112,8 @@ int main() {
     return 1;
   }
 
+  assert(tree.pointerDown(45, 45) == buttonId);
+  tree.pointerUp();
   if (tree.hitTestNode(95, 95) == buttonId) {
     std::fprintf(
         stderr, "[test_input_transformed_hit_test] expected untransformed "
@@ -172,5 +174,50 @@ int main() {
     return 1;
   }
 
+  // A node created before the app mounts (a detached probe, an Image) takes
+  // id 0 and the mounted root a later id. Pointer input walks from the mounted
+  // root: walking from node 0 found that detached node and nothing on screen,
+  // so every tap in such an app went nowhere.
+  tree.clear();
+  const int detachedId = tree.createView();
+  const int laterRootId = tree.createView();
+  const int laterButtonId = tree.createButton();
+  NodeHandle(laterRootId).appendChild(NodeHandle(laterButtonId));
+  tree.mount(laterRootId, 120, 120);
+  assert(detachedId == 0 && tree.mountedRoot() == laterRootId);
+  Node &laterButton = tree.node(laterButtonId);
+  laterButton.layout.x = 10;
+  laterButton.layout.y = 10;
+  laterButton.layout.width = 40;
+  laterButton.layout.height = 40;
+  if (tree.hitTestNode(20, 20) != laterButtonId) {
+    std::fprintf(stderr,
+                 "[test_input_transformed_hit_test] expected a hit inside a "
+                 "root mounted after a detached node, got %d\n",
+                 tree.hitTestNode(20, 20));
+    return 1;
+  }
+
+  assert(tree.pointerDown(20, 20) == laterButtonId);
+  tree.pointerUp();
+
+#if GEA_CSS_SCROLLING
+  // The press belongs to the button. Scroll ownership must still be found
+  // afterwards, and a transparent-to-input ancestor only suppresses hits.
+  NodeHandle(laterRootId).style().setProperty("overflow-y", "scroll");
+  tree.node(laterRootId).layout.width = 120;
+  tree.node(laterRootId).layout.height = 120;
+  tree.node(laterRootId).layout.scroll_content_height = 260;
+  assert(tree.pointerDown(20, 40) == laterButtonId);
+  tree.pointerMove(20, 15);
+  assert(tree.scrollTop(laterRootId) > 0);
+  tree.pointerUp();
+  NodeHandle(laterRootId).style().setProperty("pointer-events", "none");
+  const int before = tree.scrollTop(laterRootId);
+  assert(tree.pointerDown(20, 40) == -1);
+  tree.pointerMove(20, 15);
+  assert(tree.scrollTop(laterRootId) > before);
+  tree.pointerUp();
+#endif
   return 0;
 }

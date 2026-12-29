@@ -524,4 +524,32 @@ bool Query::matches(const Tree &t, int node, int scope) const {
   remainingWork_ = work.left;
   return result;
 }
+int Query::firstMatch(const Tree &t, int scope, bool includeScope) const {
+  requireValid();
+  if (!live(t, scope))
+    return -1;
+  if (includeScope && matches(t, scope, scope))
+    return scope;
+  // Document order, as querySelectorAll; stops at the first match instead of
+  // collecting every match in the subtree.
+  int n = t.node(scope).first_child;
+  for (int left = t.nodeCount(); left > 0 && n >= 0; --left) {
+    // A node that is not live is skipped with its subtree, as querySelectorAll does.
+    if (n >= t.nodeCount())
+      return -1;
+    const bool alive = live(t, n);
+    if (alive && matches(t, n, scope))
+      return n;
+    if (alive && t.node(n).first_child >= 0) {
+      n = t.node(n).first_child;
+      continue;
+    }
+    while (n >= 0 && n != scope && t.node(n).next_sibling < 0)
+      n = t.node(n).parent;
+    if (n < 0 || n == scope)
+      return -1;
+    n = t.node(n).next_sibling;
+  }
+  return -1;
+}
 } // namespace gea::embedded::ui::selector

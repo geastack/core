@@ -38,7 +38,25 @@ int main(int argc,char**argv) {
  assert(argc==2);alarm(6);const std::string mode=argv[1];using namespace gea::host;
  runAnimationFrameCallbacks(0); // deterministic scheduler clock, independent of uptime
  Counts counts;
- if(mode=="reset") {
+ if(mode=="events") {
+  static int checkpoints=0;
+  double cancelled=0;
+  requestAnimationFrame([&](int){++counts.frame;});
+  setTimeout([&]{
+   assert(checkpoints==1);
+   ++counts.fired;
+   clearTimeout(cancelled);
+   setTimeout([&]{++counts.fired;},0);
+  },0);
+  cancelled=setTimeout([]{assert(false);},0);
+  setTimeout([&]{assert(checkpoints==2);++counts.fired;},0);
+  runEventLoopTasks([]{++checkpoints;});
+  assert(checkpoints==3&&counts.fired==2&&counts.frame==-1);
+  runEventLoopTasks(nullptr);
+  assert(counts.fired==3&&counts.frame==-1);
+  runAnimationFrameCallbacks(1);
+  assert(counts.frame==0);
+ } else if(mode=="reset") {
   timerOwner(counts);resetScheduledTimers();
   assert(counts.destroyed==1&&counts.timer==0&&counts.frame==0);
   frameOwner(counts);resetAnimationFrameCallbacks();

@@ -604,8 +604,40 @@ static void numericBatchBenchmark()
 				oldUs, retainedUs, retainedUs / oldUs);
 }
 
+// Grouped rectangles must keep their order and own their geometry after
+// recording, including negative origins and overlap across strip boundaries.
+static void verticalRunReplay()
+{
+	using namespace gea::framework::display_present;
+	using namespace gea::platform::display;
+	const auto color = pixel::nativeColor(243, 158, 33);
+	DisplayVerticalRun runs[] = {{4, 5, 12}, {0, 7, 3}, {63, 63, 4}};
+	DisplayPresentCommand batch{};
+	batch.type = DisplayPresentCommandType::FillRectRgb565;
+	batch.fillRectRgb565 = {4, -1, 1, 12, color, 127, runs, 3};
+	Frame frame;
+	assert(extractFrame(&batch, 1, frame, false, true));
+	assert(!frameHasOpaqueBase(frame, 64, 64));
+	Pixels expected{}, actual{};
+	gea::framework::graphics::Canvas canvas;
+	canvas.bindPixels(expected.data(), 64, 64);
+	canvas.setGlobalAlpha(127);
+	canvas.fillRect(4, -1, 1, 12, color);
+	for (auto &run : runs) {
+		canvas.fillRect(run.x, run.y, 1, run.height, color);
+		run = {};
+	}
+	for (int y = 0; y < 64; y += 8) {
+		auto *strip = actual.data() + y * 64;
+		canvas.bindPixels(strip, 64, 8);
+		rasterCommandRows(canvas, strip, 0, 64, y, 8, 64, frame.commands.front());
+	}
+	assert(actual == expected);
+}
+
 int main()
 {
+	verticalRunReplay();
 	concurrentTriangleRatios();
 	triangleEdges();
 	numericBatchBenchmark();

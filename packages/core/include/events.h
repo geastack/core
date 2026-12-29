@@ -30,7 +30,12 @@ enum class PointerEventType {
 	WindowResize,
 	Change,
 	FocusIn,
-	FocusOut
+	FocusOut,
+	Wheel,
+	// A `<window>` the user asked to close (title bar close button, Cmd-W).
+	Close,
+	// A second click on the same element within the double-click interval.
+	DblClick
 };
 
 enum class EventPhase {
@@ -128,12 +133,36 @@ struct PointerEvent {
 	bool repeat = false;
 	bool isComposing = false;
 	int delta = 0;
+	// `wheel` payload (WheelEvent). Deltas follow the web's sign convention
+	// (positive deltaY scrolls content up / reveals what is below, positive
+	// deltaX reveals what is to the right) and are in layout px until dispatch
+	// converts them to CSS px alongside clientX/clientY; deltaMode is always 0
+	// (DOM_DELTA_PIXEL). `wheelPhase` / `momentumPhase` are the non-standard
+	// gesture phases a trackpad host reports: "mayBegin" | "began" | "changed"
+	// | "ended" | "cancelled", or "" when the event is not in that stream (a
+	// notched mouse wheel has neither; a momentum event has an empty
+	// wheelPhase).
+	double deltaX = 0;
+	double deltaY = 0;
+	double deltaZ = 0;
+	int deltaMode = 0;
+	std::string wheelPhase;
+	std::string momentumPhase;
+	// `<lottie>` event payload (LottieFrameEvent / LottieEvent in index.d.ts):
+	// the frame on screen, and the marker name or error message.
+	double currentFrame = 0;
+	std::string detail;
+	// client/page/screen coordinates are in CSS px (layout px ÷ device pixel
+	// ratio) once dispatch has converted them; x/y stay in layout px.
+	bool cssPixels = false;
 	bool primary = true;
 	bool bubbles = true;
 	bool cancelable = true;
 	EventControlFlag defaultPrevented;
 	EventControlFlag propagationStopped;
 	identity::Occurrence occurrenceIdentity;
+	std::uint32_t timeStamp = 0;
+	explicit constexpr operator bool() const noexcept { return true; }
 	const void *identity() const { return occurrenceIdentity.identity(); }
 	std::shared_ptr<const void> weakIdentityOwner() const { return occurrenceIdentity.owner(); }
 	EventPhase eventPhase = EventPhase::None;
@@ -155,6 +184,7 @@ struct PointerEvent {
 // storage. Explicit ADL-traceable callbacks instead own a concrete copy: a
 // shared erased model would report one physical capture once for every copy.
 class EventListener {
+ inline static thread_local const PointerEvent *currentEvent_ = nullptr;
  struct Model {
   virtual ~Model() = default;
   virtual std::unique_ptr<Model> clone() const = 0;
@@ -190,7 +220,15 @@ public:
  EventListener& operator=(std::nullptr_t) noexcept { ordinary_=nullptr; traced_.reset(); return *this; }
  void swap(EventListener& other) noexcept { ordinary_.swap(other.ordinary_); traced_.swap(other.traced_); }
  explicit operator bool() const noexcept { return bool(traced_) || bool(ordinary_); }
- void operator()(PointerEvent& event) const { if(traced_) traced_->invoke(event); else ordinary_(event); }
+ static const PointerEvent *currentEvent() noexcept { return currentEvent_; }
+ void operator()(PointerEvent& event) const {
+  struct RestoreEvent {
+   const PointerEvent *previous;
+   ~RestoreEvent() { currentEvent_ = previous; }
+  } restore{std::exchange(currentEvent_, &event)};
+  if (traced_) traced_->invoke(event);
+  else ordinary_(event);
+ }
  friend void geaTraceRefs(const EventListener& value, gea::detail::RefVisitor& visitor) {
   if(value.traced_) value.traced_->trace(visitor);
  }
@@ -244,6 +282,14 @@ public:
 	// event after each frame. Goes false on a static hold so there's no busy-render.
 	static bool gestureActiveWithin(int nowMs, int windowMs);
 	static void resetGestureState();
+	// Sees every primary touch before the app does, in logical coordinates:
+	// returning true takes the event from the app, and *changed says whether
+	// that may have changed what is on screen. One filter; null removes it.
+	using InputFilter = bool (*)(const Event &event, int x, int y, bool *changed);
+	static void setInputFilter(InputFilter filter);
+	// Takes the primary touch in progress from the app: its target gets a
+	// pointercancel and a scroll or press it started is dropped.
+	static void cancelPrimary();
 };
 
 }  // namespace gea::framework::events

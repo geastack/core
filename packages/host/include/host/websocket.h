@@ -81,6 +81,8 @@ class WebSocket {
   double readyState() const;
   double bufferedAmount() const;
   void send(const std::string &data) const;
+  // Binary frame: a Uint8Array / ArrayBuffer argument lowers to the byte vector.
+  void send(const std::vector<std::uint8_t> &data) const;
   void close() const;
   void close(double code) const;
   void close(double code, const std::string &reason) const;

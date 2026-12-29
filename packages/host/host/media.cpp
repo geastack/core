@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "platform/file_cache.h"
+#include "platform/internal_stack.h"
 
 #ifdef ESP_PLATFORM
 #include "esp_log.h"
@@ -241,12 +242,13 @@ bool patchWavHeader(FILE *file, std::uint32_t dataBytes) {
   return std::fflush(file) == 0;
 }
 
-double writeWavFile(const std::string &path, const std::vector<std::int16_t> &samples, int sampleRate, int channels) {
+double writeWavFileOnInternalStack(const std::string &path, const std::vector<std::int16_t> &samples, int sampleRate, int channels) {
   if (path.empty()) return 0.0;
   gea::platform::storage::ensureMounted();
-  makeParentDirs(path);
+  const std::string host = gea::platform::storage::hostPath(path);
+  makeParentDirs(host);
 
-  FILE *file = std::fopen(path.c_str(), "wb");
+  FILE *file = std::fopen(host.c_str(), "wb");
   if (!file) {
 #ifdef ESP_PLATFORM
     ESP_LOGE(kMediaLogTag, "failed to open WAV for write path=%s errno=%d", path.c_str(), errno);
@@ -286,6 +288,13 @@ double writeWavFile(const std::string &path, const std::vector<std::int16_t> &sa
   return static_cast<double>(44u + actualDataBytes);
 }
 
+double writeWavFile(const std::string &path, const std::vector<std::int16_t> &samples, int sampleRate, int channels) {
+  double result{};
+  gea::platform::onInternalStack([&] { result = writeWavFileOnInternalStack(path, samples, sampleRate, channels); });
+  return result;
+}
+
+
 bool recordingPathAssigned(const std::string &path) {
   for (const auto &entry : recorderTable()) {
     if (entry.second.path == path) return true;
@@ -306,7 +315,7 @@ std::string nextDefaultRecordingPath(NativeMediaRecorderHandle handle) {
     if (recordingPathAssigned(buf)) continue;
 
     struct stat info;
-    if (stat(buf, &info) != 0 && errno == ENOENT) return buf;
+    if (stat(gea::platform::storage::hostPath(buf).c_str(), &info) != 0 && errno == ENOENT) return buf;
   }
   return {};
 }
@@ -314,10 +323,10 @@ std::string nextDefaultRecordingPath(NativeMediaRecorderHandle handle) {
 // A default name is claimed by creating the file ("x" fails if it exists), so it never replaces a file that
 // appeared after the name was picked, or this recorder's previous recording; it moves on to the next name.
 std::FILE *openRecorderOutput(RecorderState &recorder, NativeMediaRecorderHandle handle) {
-  if (!recorder.defaultPath) return std::fopen(recorder.path.c_str(), "wb");
+  if (!recorder.defaultPath) return std::fopen(gea::platform::storage::hostPath(recorder.path).c_str(), "wb");
 
   for (;;) {
-    std::FILE *file = std::fopen(recorder.path.c_str(), "wbx");
+    std::FILE *file = std::fopen(gea::platform::storage::hostPath(recorder.path).c_str(), "wbx");
     if (file || errno != EEXIST) return file;
 
     recorder.path = nextDefaultRecordingPath(handle);
@@ -325,10 +334,10 @@ std::FILE *openRecorderOutput(RecorderState &recorder, NativeMediaRecorderHandle
   }
 }
 
-bool openRecorderFile(RecorderState &recorder, NativeMediaRecorderHandle handle) {
+bool openRecorderFileOnInternalStack(RecorderState &recorder, NativeMediaRecorderHandle handle) {
   if (recorder.path.empty()) return false;
   gea::platform::storage::ensureMounted();
-  makeParentDirs(recorder.path);
+  makeParentDirs(gea::platform::storage::hostPath(recorder.path));
   recorder.file = openRecorderOutput(recorder, handle);
   recorder.samplesWritten = 0;
   recorder.writeFailed = false;
@@ -343,13 +352,25 @@ bool openRecorderFile(RecorderState &recorder, NativeMediaRecorderHandle handle)
   return true;
 }
 
-void closeRecorderFile(RecorderState &recorder) {
+bool openRecorderFile(RecorderState &recorder, NativeMediaRecorderHandle handle) {
+  bool result{};
+  gea::platform::onInternalStack([&] { result = openRecorderFileOnInternalStack(recorder, handle); });
+  return result;
+}
+
+
+void closeRecorderFileOnInternalStack(RecorderState &recorder) {
   if (!recorder.file) return;
   std::fclose(recorder.file);
   recorder.file = nullptr;
 }
 
-bool flushRecorderPcm(RecorderState &recorder) {
+void closeRecorderFile(RecorderState &recorder) {
+  gea::platform::onInternalStack([&] { closeRecorderFileOnInternalStack(recorder); });
+}
+
+
+bool flushRecorderPcmOnInternalStack(RecorderState &recorder) {
   if (!recorder.file || recorder.pcm.empty() || recorder.writeFailed) return !recorder.writeFailed;
   std::size_t writtenSamples = 0;
   while (writtenSamples < recorder.pcm.size()) {
@@ -376,13 +397,20 @@ bool flushRecorderPcm(RecorderState &recorder) {
   return true;
 }
 
+bool flushRecorderPcm(RecorderState &recorder) {
+  bool result{};
+  gea::platform::onInternalStack([&] { result = flushRecorderPcmOnInternalStack(recorder); });
+  return result;
+}
+
+
 void appendRecorderPcm(RecorderState &recorder, const std::int16_t *samples, std::size_t count) {
   if (!recorder.file || recorder.writeFailed || !samples || count == 0) return;
   recorder.pcm.insert(recorder.pcm.end(), samples, samples + count);
   if (recorder.pcm.size() >= kRecorderFlushSamples) flushRecorderPcm(recorder);
 }
 
-double finalizeRecorderFile(RecorderState &recorder) {
+double finalizeRecorderFileOnInternalStack(RecorderState &recorder) {
   flushRecorderPcm(recorder);
   std::vector<std::int16_t>().swap(recorder.pcm);  // the entry outlives the recording; free its staging
   if (!recorder.file) return 0.0;
@@ -405,10 +433,17 @@ double finalizeRecorderFile(RecorderState &recorder) {
   return static_cast<double>(44u + dataBytes);
 }
 
-std::vector<std::uint8_t> readFileBytes(const std::string &path) {
+double finalizeRecorderFile(RecorderState &recorder) {
+  double result{};
+  gea::platform::onInternalStack([&] { result = finalizeRecorderFileOnInternalStack(recorder); });
+  return result;
+}
+
+
+std::vector<std::uint8_t> readFileBytesOnInternalStack(const std::string &path) {
   if (path.empty()) return {};
   gea::platform::storage::ensureMounted();
-  FILE *file = std::fopen(path.c_str(), "rb");
+  FILE *file = std::fopen(gea::platform::storage::hostPath(path).c_str(), "rb");
   if (!file) return {};
   std::fseek(file, 0, SEEK_END);
   const long size = std::ftell(file);
@@ -423,6 +458,13 @@ std::vector<std::uint8_t> readFileBytes(const std::string &path) {
   out.resize(read);
   return out;
 }
+
+std::vector<std::uint8_t> readFileBytes(const std::string &path) {
+  std::vector<std::uint8_t> result{};
+  gea::platform::onInternalStack([&] { result = readFileBytesOnInternalStack(path); });
+  return result;
+}
+
 
 }  // namespace
 
@@ -537,6 +579,31 @@ void destroy_stream(NativeMediaStreamHandle handle) {
     streamTable().erase(it);
   }
   if (trackHandle && capture) platform_detach_track(trackHandle);
+}
+
+// A program switch ends every stream, track and recorder: they belong to the
+// program going out, and nothing else would stop its capture or free their PCM
+// buffers (a ring buffer is up to 64 KB) until the next reboot. Handles are
+// never reused, so a stale handle the program's teardown still holds finds
+// nothing and does nothing.
+void release_all() {
+  std::vector<NativeMediaTrackHandle> detach;
+  {
+    std::lock_guard<std::mutex> lock(mediaMutex());
+    for (auto &entry : recorderTable()) {
+      if (entry.second.state == "recording") finalizeRecorderFile(entry.second);
+      closeRecorderFile(entry.second);
+    }
+    for (const auto &entry : trackTable()) {
+      const auto &track = entry.second;
+      if (track.capture && track.enabled && track.readyState != "ended") detach.push_back(entry.first);
+    }
+    recorderTable().clear();
+    trackTable().clear();
+    streamTable().clear();
+  }
+  // Outside the media lock: the capture task injects PCM under that lock.
+  for (auto handle : detach) platform_detach_track(handle);
 }
 
 void track_inject_pcm(NativeMediaTrackHandle handle, const std::int16_t *samples, std::size_t count) {
@@ -655,6 +722,69 @@ void TrackPcmReader::beginDrain() {
   if (cursor == it->second.readers.end() || cursor->second.end) return;
   // Snapshot once: an RTP track keeps delivering silence between replies.
   cursor->second.end = it->second.bufferStart + it->second.ringBuffer.size();
+}
+
+namespace {
+std::mutex &inputDeviceMutex() {
+  static std::mutex mutex;
+  return mutex;
+}
+
+std::string &inputDevice() {
+  static std::string device;
+  return device;
+}
+
+int &inputChannel() {
+  static int channel = -1;
+  return channel;
+}
+}  // namespace
+
+#ifndef ESP_PLATFORM
+__attribute__((weak)) std::vector<MediaDeviceInfo> platform_input_devices() { return {}; }
+__attribute__((weak)) void platform_input_device_changed() {}
+#else
+std::vector<MediaDeviceInfo> platform_input_devices() { return {}; }
+void platform_input_device_changed() {}
+#endif
+
+std::vector<MediaDeviceInfo> enumerate_devices() {
+  auto inputs = platform_input_devices();
+  if (inputs.empty()) return inputs;
+  std::vector<MediaDeviceInfo> out;
+  out.reserve(inputs.size() + 1);
+  // As in a browser, the system default comes first under its own id; its label names the device it is now.
+  out.push_back(MediaDeviceInfo{"default", "audioinput", inputs.front().label, inputs.front().groupId,
+                                inputs.front().channelCount});
+  for (auto &input : inputs) out.push_back(std::move(input));
+  return out;
+}
+
+std::string requested_input_device() {
+  std::lock_guard<std::mutex> lock(inputDeviceMutex());
+  return inputDevice();
+}
+
+int requested_input_channel() {
+  std::lock_guard<std::mutex> lock(inputDeviceMutex());
+  return inputChannel();
+}
+
+NativeMediaStreamHandle get_user_media_audio(const std::string &deviceId) { return get_user_media_audio(deviceId, -1); }
+
+NativeMediaStreamHandle get_user_media_audio(const std::string &deviceId, int channel) {
+  const std::string next = deviceId == "default" ? std::string() : deviceId;
+  const int nextChannel = channel < 0 ? -1 : channel;
+  bool changed = false;
+  {
+    std::lock_guard<std::mutex> lock(inputDeviceMutex());
+    changed = inputDevice() != next || inputChannel() != nextChannel;
+    inputDevice() = next;
+    inputChannel() = nextChannel;
+  }
+  if (changed) platform_input_device_changed();
+  return get_user_media_audio();
 }
 
 NativeMediaStreamHandle get_user_media_audio() {
@@ -908,3 +1038,8 @@ void MediaStream::removeTrack(MediaStreamTrack track) const {
 }
 
 }  // namespace gea::host
+
+// Called by the program host when a program is switched out (weak there, so a
+// host without media links without it).
+extern "C" void gea_host_media_release_program() { gea::host::media::release_all(); }
+

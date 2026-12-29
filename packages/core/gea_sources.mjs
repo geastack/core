@@ -1,10 +1,14 @@
 #!/usr/bin/env node
 // Shared geastack framework source manifest — the SINGLE SOURCE OF TRUTH for the
 // always-linked framework C/C++ source set and include roots. Target builds
-// (simulator build-web.sh, and the esp32/geaos CMake) read this instead of
-// hardcoding source lists. As files move between the new packages
-// (core/host/engine/elements/geaos) during the decomposition, ONLY this file
-// changes and every target follows. See docs/package-architecture-plan.md.
+// (simulator build-web.sh, the ESP32 CMake, the desktop and mobile builds)
+// read this instead of hardcoding source lists. As files move between the
+// packages (core/host/engine/elements) ONLY this file changes and every target
+// follows. See docs/package-architecture-plan.md.
+//
+// A system shell that runs more than one app (a launcher with installed apps)
+// is not part of this set. It brings its own sources into the app that uses it
+// and plugs into host/system.h, which every build compiles.
 //
 // This is Node rather than shell because CMake has to read it on Windows too,
 // where there is no bash: `execute_process(COMMAND bash -c ...)` failed
@@ -31,23 +35,23 @@ import { fileURLToPath } from 'node:url'
 // keeps the emitted strings byte-identical to what the shell manifest produced.
 const join = (...parts) => parts.join('/')
 
+function read(env, name) {
+  const value = env[name]
+  if (!value) throw new Error(`${name} unset`)
+  return value
+}
+
 function packageDirs(env) {
-  const read = (name) => {
-    const value = env[name]
-    if (!value) throw new Error(`${name} unset`)
-    return value
-  }
   return {
-    core: read('GEA_CORE'),
-    host: read('GEA_HOST_DIR'),
-    engine: read('GEA_ENGINE_DIR'),
-    elements: read('GEA_ELEMENTS_DIR'),
-    geaos: read('GEA_GEAOS_PACKAGE_DIR')
+    core: read(env, 'GEA_CORE'),
+    host: read(env, 'GEA_HOST_DIR'),
+    engine: read(env, 'GEA_ENGINE_DIR'),
+    elements: read(env, 'GEA_ELEMENTS_DIR')
   }
 }
 
 export function includeFlags(env = process.env) {
-  const { core, host, engine, elements, geaos } = packageDirs(env)
+  const { core, host, engine, elements } = packageDirs(env)
   return [
     join(core, 'include'),
     core,
@@ -57,7 +61,6 @@ export function includeFlags(env = process.env) {
     join(engine, 'ui'),
     elements,
     join(elements, 'ui'),
-    geaos,
     join(engine, 'vendor/stb'),
     join(engine, 'vendor/AnimatedGIF'),
     ...(env.GEA_COMPILER_RUNTIME ? [env.GEA_COMPILER_RUNTIME] : [])
@@ -70,7 +73,7 @@ export function cSources(env = process.env) {
 }
 
 export function cxxSources(env = process.env) {
-  const { core, host, engine, elements, geaos } = packageDirs(env)
+  const { core, host, engine, elements } = packageDirs(env)
   const cpp = (dir, names) => names.map((name) => join(dir, `${name}.cpp`))
   return [
     // @geastack/engine — machinery + intrinsics + text-input/keyboard runtime
@@ -80,9 +83,9 @@ export function cxxSources(env = process.env) {
       'node', 'view_element', 'text_element', 'image_element', 'style', 'css_atom',
       'document', 'selector', 'core', 'tree_nodes', 'tree_style', 'tree_scroll_mirror', 'tree_render',
       'view', 'text', 'image_node', 'layout', 'render', 'input', 'input_render',
-      'virtual_keyboard', 'canvas_element', 'canvas_store', 'tree_events'
+      'virtual_keyboard', 'canvas_element', 'canvas_store', 'tree_events', 'lottie_element'
     ]),
-    ...cpp(engine, ['canvas', 'image_store', 'bitmap_font', 'rasterized_font', 'touch_runtime']),
+    ...cpp(engine, ['canvas', 'image_store', 'bitmap_font', 'rasterized_font', 'touch_runtime', 'lottie_player']),
     // @geastack/elements — optional rich elements (engine still dispatches via NodeType until the behavior-table lands)
     ...cpp(join(elements, 'ui'), ['camera_element', 'virtual_list']),
     // @geastack/host — platform layer + services
@@ -91,8 +94,10 @@ export function cxxSources(env = process.env) {
     ...(env.GEA_DESKTOP_WEBSOCKET_CURL === '1' ? [join(host, 'host/websocket_curl.cpp')] : []),
     ...cpp(join(host, 'host'), [
       'timers', 'worker', 'input', 'device', 'display', 'fetch', 'media', 'rtc', 'websocket', 'http', 'wifi',
-      'ble', 'apps', 'audio', 'audio_worklet', 'audio_buffer_runtime', 'video', 'mjpeg', 'image', 'touch', 'imu', 'memory', 'camera', 'geolocation',
-      'tile_loader'
+      'ble', 'audio', 'audio_worklet', 'audio_buffer_runtime', 'video', 'mjpeg', 'image', 'touch', 'imu', 'memory', 'camera', 'geolocation',
+      'tile_loader', 'crypto', 'opus', 'files', 'menu', 'menu_bar', 'background', 'apps', 'system',
+      // The no-GPIO backend; empty on ESP32, which builds host/gpio.cpp.
+      'gpio_unavailable'
     ]),
     // framework services (built on the platform abstraction — no target-specific deps)
     ...cpp(join(host, 'services'), [
@@ -101,9 +106,7 @@ export function cxxSources(env = process.env) {
       'runtime_log'
     ]),
     // @geastack/core — single-app shell: frame loop + perf + event dispatch
-    ...cpp(core, ['app_frame_perf', 'runtime', 'events']),
-    // geaos — installed-application platform integration
-    ...cpp(geaos, ['app_manager', 'installed_apps'])
+    ...cpp(core, ['app_frame_perf', 'runtime', 'events', 'program'])
   ]
 }
 
@@ -111,7 +114,15 @@ export function cxxSources(env = process.env) {
 // framework transport provider at the same source authority as C/C++ inputs.
 export function objcxxSources(env = process.env) {
   const { host } = packageDirs(env)
-  return [join(host, 'host/websocket_apple.mm')]
+  return [
+    join(host, 'host/websocket_apple.mm'),
+    // CoreBluetooth central, Security P-256, AudioToolbox Opus, the app's data
+    // directory and (macOS only) menus and menu bar mode. Each file links its
+    // own system framework through a Mach-O linker option.
+    ...['bluetooth_central_apple', 'crypto_apple', 'opus_apple', 'files_apple', 'menu_apple', 'menu_bar_apple'].map((name) =>
+      join(host, `host/${name}.mm`)
+    )
+  ]
 }
 
 const queries = {

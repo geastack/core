@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 
 namespace gea::framework::app::generated {
 void drainMicrotasks() {}
@@ -1073,10 +1074,13 @@ bool expect_temperature_dial_ticks_replay_quickly()
 		ViewRenderer::recordBox(node);
 	}
 
-	const auto start = std::chrono::steady_clock::now();
+	// CPU time, not wall time: the release suite runs this beside a dozen other
+	// lanes, and a preempted 1ms replay read 4ms on the wall clock. A
+	// regression to a per-pixel full-canvas pass still costs far more CPU.
+	const std::clock_t start = std::clock();
 	DisplayList::instance().replay();
-	const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-	    std::chrono::steady_clock::now() - start).count();
+	const auto elapsed = static_cast<long long>(
+	    (std::clock() - start) * 1000 / CLOCKS_PER_SEC);
 	if (elapsed > 3) {
 		std::fprintf(stderr,
 		             "[%s] 56 tiny transformed rounded ticks replayed too slowly: %lldms\n",

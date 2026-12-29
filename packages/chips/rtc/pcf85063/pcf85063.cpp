@@ -15,6 +15,7 @@ constexpr std::uint8_t kControl1SoftwareReset = 0x10;
 constexpr std::uint8_t kControl2AlarmInterruptEnable = 0x80;
 constexpr std::uint8_t kControl2AlarmFlag = 0x40;
 constexpr std::uint8_t kAlarmDisable = 0x80;
+constexpr std::uint8_t kSecondsOscillatorStopped = 0x80;
 
 int clamp(int value, int minValue, int maxValue) {
 	if (value < minValue) return minValue;
@@ -67,8 +68,14 @@ bool RealTimeClock::setDateTime(const DateTime &time) {
 }
 
 bool RealTimeClock::readDateTime(DateTime &time) {
+	bool valid = false;
+	return readDateTime(time, valid);
+}
+
+bool RealTimeClock::readDateTime(DateTime &time, bool &valid) {
 	std::uint8_t data[7]{};
 	if (!bus_.readRegisters(kSeconds, data, sizeof(data))) return false;
+	valid = (data[0] & kSecondsOscillatorStopped) == 0;
 
 	time.second = bcdToDec(data[0] & 0x7F);
 	time.minute = bcdToDec(data[1] & 0x7F);

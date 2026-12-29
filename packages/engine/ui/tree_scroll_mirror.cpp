@@ -114,6 +114,7 @@ void Mirror::setScrollY(int node, int scroll_y) const
 	if (scroll_y == n->layout.scroll_y) return;
 
 	n->layout.scroll_y = scroll_y;
+	if (n->type == NodeType::VirtualList) VirtualListRenderer::updateWindow(node);
 	n->render.dirty = 1;
 	n->render.layout_dirty = 1;
 	n->render.scroll_dirty = 1;

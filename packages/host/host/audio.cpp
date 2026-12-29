@@ -4,10 +4,12 @@
 #include "host/audio_level.h"
 #include "host/pcm_stream.h"
 #include "host/websocket.h"
+#include <algorithm>
 #include <deque>
 #include <mutex>
 #include <chrono>
 #include "gea/embedded-host.h"
+#include "platform/file_cache.h"
 #include "ui/document.h"  // host/audio.cpp HTMLAudioElement bridge (entangled — moves to elements)
 
 #include <atomic>
@@ -27,11 +29,40 @@
 // Platforms without the streaming output engine reject attachment. The ESP
 // audio runtime supplies the strong definitions through its existing task.
 namespace gea::platform::audio {
+// Backends with their own asynchronous one-shot player keep using it.
+// A failed mixer submission must never retry through a blocking device path.
+__attribute__((weak)) std::uint64_t AudioSystem::playPcmClip(const std::int16_t* data, std::size_t count, int rate, int channels) {
+  return playPcm(data, count, rate, channels) ? UINT64_MAX : 0;
+}
 __attribute__((weak)) std::uint64_t AudioSystem::playPcmStream(std::function<std::size_t(std::int16_t*, std::size_t)>) { return 0; }
+// A platform with only the mono stream plays a stereo source folded to mono.
+__attribute__((weak)) std::uint64_t AudioSystem::playPcmStream(std::function<std::size_t(std::int16_t*, std::size_t)> pull, int channels) {
+  if (channels == 1) return playPcmStream(std::move(pull));
+  if (channels != 2 || !pull) return 0;
+  return playPcmStream([pull = std::move(pull)](std::int16_t* out, std::size_t frames) {
+    std::int16_t stereo[512];
+    std::size_t done = 0;
+    while (done < frames) {
+      const auto want = std::min<std::size_t>(frames - done, 256);
+      const auto got = std::min(want, pull(stereo, want));
+      for (std::size_t i = 0; i < got; ++i) out[done + i] = static_cast<std::int16_t>((stereo[2 * i] + stereo[2 * i + 1]) / 2);
+      done += got;
+      if (got < want) break;
+    }
+    return done;
+  });
+}
 __attribute__((weak)) void AudioSystem::stopPcmStream(std::uint64_t) {}
 __attribute__((weak)) bool AudioSystem::pcmStreamSettled(std::uint64_t) { return false; }
+__attribute__((weak)) bool AudioSystem::hasOutput() { return false; }
 __attribute__((weak)) double AudioSystem::processingLatency() { return 0; }
 __attribute__((weak)) double AudioSystem::outputLatency() { return 0; }
+// Backends without a seekable file player: play from the start, report no
+// position, an unknown length and no end.
+__attribute__((weak)) bool AudioSystem::playFileFrom(const std::string &path, double) { return playFile(path); }
+__attribute__((weak)) double AudioSystem::playbackPosition() { return 0; }
+__attribute__((weak)) double AudioSystem::playbackDuration(const std::string &) { return std::numeric_limits<double>::quiet_NaN(); }
+__attribute__((weak)) bool AudioSystem::playbackFinished() { return false; }
 }
 
 namespace gea::framework::host {
@@ -250,13 +281,17 @@ void AudioBufferSourceNode::start(double when) const {
   const auto &samples = buffer.pcmSamples();
   if (samples.empty())
     return;
-  gea::platform::audio::AudioSystem::playPcm(
+  clip_ = gea::platform::audio::AudioSystem::playPcmClip(
       samples.data(), samples.size(), buffer.sampleRate, buffer.channels);
 }
 
 void AudioBufferSourceNode::stop(double when) const {
   (void)when;
-  gea::platform::audio::AudioSystem::stopPlayback();
+  if (clip_ == UINT64_MAX)
+    gea::platform::audio::AudioSystem::stopPlayback();
+  else if (clip_)
+    gea::platform::audio::AudioSystem::stopPcmStream(clip_);
+  clip_ = 0;
 }
 
 OscillatorNode AudioContext::createOscillator() const {
@@ -286,7 +321,70 @@ struct HTMLAudioElement::State {
   std::shared_ptr<media::TrackPcmReader> reader;
   std::shared_ptr<AudioLevelMeter> level = std::make_shared<AudioLevelMeter>();
   bool autoplay = false, paused = true, freshSource = true, draining = false;
-  ~State() { if (output) gea::platform::audio::AudioSystem::stopPcmStream(output); }
+  // File playback (`src`). The platform plays one file at a time, so the
+  // element that started it last owns the live position; every other element
+  // reads its held `position`.
+  double position = 0;
+  bool ended = false;
+  std::string fileSrc;
+  bool lengthKnown = false;
+  double length = std::numeric_limits<double>::quiet_NaN();
+
+  static State*& fileOwner() {
+    static State* owner = nullptr;
+    return owner;
+  }
+  bool playingFile() const { return !paused && !output && !source.nativeHandle && fileOwner() == this; }
+  double fileLength() {
+    if (fileSrc.empty()) return std::numeric_limits<double>::quiet_NaN();
+    if (!lengthKnown) {
+      length = gea::platform::audio::AudioSystem::playbackDuration(gea::platform::storage::hostPath(fileSrc));
+      lengthKnown = true;
+    }
+    return length;
+  }
+  double clampToLength(double seconds) {
+    if (!(seconds > 0)) return 0;
+    const double total = fileLength();
+    return std::isfinite(total) && seconds > total ? total : seconds;
+  }
+  // The platform's file finished: this element ends where the file does.
+  void syncFile() {
+    if (!playingFile() || !gea::platform::audio::AudioSystem::playbackFinished()) return;
+    position = clampToLength(gea::platform::audio::AudioSystem::playbackPosition());
+    const double total = fileLength();
+    if (std::isfinite(total)) position = total;
+    paused = true;
+    ended = true;
+    fileOwner() = nullptr;
+  }
+  // Hold the live position and give up the platform player, stopping it
+  // only when asked (another element taking it over replaces it instead).
+  void releaseFile(bool stop) {
+    if (fileOwner() != this) return;
+    syncFile();
+    if (playingFile()) {
+      position = clampToLength(gea::platform::audio::AudioSystem::playbackPosition());
+      if (stop) gea::platform::audio::AudioSystem::stopPlayback();
+      paused = true;
+    }
+    fileOwner() = nullptr;
+  }
+  // A new src starts over: no position, no end, length unread.
+  void observeSrc(const std::string& current) {
+    if (current == fileSrc) return;
+    releaseFile(true);
+    fileSrc = current;
+    position = 0;
+    ended = false;
+    lengthKnown = false;
+  }
+  ~State() {
+    if (output) gea::platform::audio::AudioSystem::stopPcmStream(output);
+    // A dropped element keeps sounding (`new Audio(src).play()` is a common
+    // fire-and-forget); it only stops owning the position.
+    if (fileOwner() == this) fileOwner() = nullptr;
+  }
 };
 
 HTMLAudioElement HTMLAudioElement::create() {
@@ -321,6 +419,7 @@ void HTMLAudioElement::setSrc(const std::string &src) {
   if (!state_) throw std::logic_error("null HTMLAudioElement");
   if (state_->nodeId >= 0) gea::embedded::ui::NodeHandle(state_->nodeId).setAttribute("src", src.c_str());
   state_->src = src;
+  state_->observeSrc(src);
 }
 
 bool HTMLAudioElement::play() const {
@@ -346,8 +445,20 @@ bool HTMLAudioElement::play() const {
     state_->paused = false;
     return true;
   }
-  const bool ok = gea::platform::audio::AudioSystem::playFile(src());
+  state_->observeSrc(src());
+  state_->syncFile();
+  if (state_->playingFile()) return true;
+  if (state_->ended) {
+    state_->position = 0;
+    state_->ended = false;
+  }
+  if (auto* owner = State::fileOwner(); owner && owner != state_.get()) owner->releaseFile(false);
+  // Re-read the length on the next query: the file may have been rewritten.
+  state_->lengthKnown = false;
+  const bool ok = gea::platform::audio::AudioSystem::playFileFrom(
+      gea::platform::storage::hostPath(state_->fileSrc), state_->position);
   state_->paused = !ok;
+  if (ok) State::fileOwner() = state_.get();
   return ok;
 }
 
@@ -362,7 +473,7 @@ void HTMLAudioElement::pause() const {
 #endif
     gea::platform::audio::AudioSystem::stopPcmStream(state_->output);
     state_->output = 0;
-  } else if (!state_->paused && !state_->source.nativeHandle) gea::platform::audio::AudioSystem::stopPlayback();
+  } else if (!state_->source.nativeHandle) state_->releaseFile(true);
   // Discard the cancelled reply at the interruption boundary, not when
   // play() later resumes: new RTP can precede its SCTP response event.
   if (state_->reader) state_->reader->discardBuffered();
@@ -407,7 +518,52 @@ void HTMLAudioElement::setSrcObject(MediaStream stream) const {
   if (stream.nativeHandle && resume) (void)play();
 }
 bool HTMLAudioElement::autoplay() const { return state_ && state_->autoplay; }
-bool HTMLAudioElement::paused() const { return !state_ || state_->paused; }
+bool HTMLAudioElement::paused() const {
+  if (!state_) return true;
+  state_->syncFile();
+  return state_->paused;
+}
+double HTMLAudioElement::currentTime() const {
+  if (!state_ || state_->source.nativeHandle) return 0;
+  state_->observeSrc(src());
+  state_->syncFile();
+  if (state_->playingFile())
+    return state_->clampToLength(gea::platform::audio::AudioSystem::playbackPosition());
+  return state_->position;
+}
+void HTMLAudioElement::setCurrentTime(double seconds) const {
+  if (!state_) throw std::logic_error("null HTMLAudioElement");
+  if (std::isnan(seconds) || state_->source.nativeHandle) return;
+  state_->observeSrc(src());
+  state_->syncFile();
+  const double target = state_->clampToLength(seconds);
+  const double total = state_->fileLength();
+  const bool atEnd = std::isfinite(total) && target >= total;
+  state_->position = target;
+  state_->ended = atEnd;
+  if (!state_->playingFile()) return;
+  if (atEnd) {
+    gea::platform::audio::AudioSystem::stopPlayback();
+    state_->paused = true;
+    State::fileOwner() = nullptr;
+  } else if (!gea::platform::audio::AudioSystem::playFileFrom(
+                 gea::platform::storage::hostPath(state_->fileSrc), target)) {
+    state_->paused = true;
+    State::fileOwner() = nullptr;
+  }
+}
+double HTMLAudioElement::duration() const {
+  if (!state_) return std::numeric_limits<double>::quiet_NaN();
+  if (state_->source.nativeHandle) return std::numeric_limits<double>::infinity();
+  state_->observeSrc(src());
+  return state_->fileLength();
+}
+bool HTMLAudioElement::ended() const {
+  if (!state_) return false;
+  state_->observeSrc(src());
+  state_->syncFile();
+  return state_->ended;
+}
 void HTMLAudioElement::setAutoplay(bool enabled) const {
   if (!state_) throw std::logic_error("null HTMLAudioElement");
   state_->autoplay = enabled;

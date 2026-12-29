@@ -1475,8 +1475,10 @@ function spanCollapsesToTextNode(children: TemplateChild[]): boolean {
 
 function uiCreateNodeExpression(root: HtmlRoot | TemplateElement): string | null {
   const normalized = root.tag.toLowerCase()
+  if (normalized === 'iframe') return 'gea::embedded::ui::Document::instance().createIFrame()'
   if (normalized === 'canvas') return 'gea::embedded::ui::Document::instance().createCanvas()'
   if (normalized === 'camera') return 'gea::embedded::ui::Document::instance().createCamera()'
+  if (normalized === 'lottie') return 'gea::embedded::ui::Document::instance().createLottie()'
   if (normalized === 'audio') return 'gea::embedded::ui::Document::instance().createAudio()'
   if (normalized === 'img') return 'gea::embedded::ui::Document::instance().createImage()'
   if (normalized === 'virtual-list') return 'gea::embedded::ui::Document::instance().createVirtualList()'

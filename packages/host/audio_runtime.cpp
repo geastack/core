@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <climits>
+#include <limits>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -22,6 +23,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "platform/file_cache.h"
+#include "program.h"
 
 // Optional build-embedded asset registry supplied by the native app pipeline.
 extern "C" bool gea_embedded_asset_lookup(const char*, const unsigned char**, unsigned long*)
@@ -175,9 +177,24 @@ public:
     }
   }
 
+  // A file played at the mixer rate already configured the codec. Transfer
+  // it to the worker before leaving exclusive mode, including at startup.
+  void finishFileOutput(int rate) {
+    if (rate == kSampleRate && audio::OutputSession::active() && ensureTask()) {
+      driverOpen_.store(true, std::memory_order_release);
+      return;
+    }
+    audio::OutputDriver::close();
+  }
+
   void endExclusivePlayback() {
     clearTones();
     exclusivePlayback_.store(false, std::memory_order_release);
+    if (toneQueue_ && driverOpen_.load(std::memory_order_acquire)) {
+      Tone wake;
+      wake.wakeOnly = true;
+      xQueueSend(toneQueue_, &wake, 0);
+    }
   }
 
   void stopPlayback() {
@@ -187,7 +204,21 @@ public:
     audio::OutputDriver::close();
   }
 
-  std::uint64_t playPcmStream(audio::PcmStreamMixer::Pull pull) {
+  std::uint64_t playPcmClip(const std::int16_t* samples, std::size_t count, int rate, int channels) {
+#if GEA_EMBEDDED_AUDIO_DISABLED
+    return 0;
+#else
+    if (!ensureTask()) return 0;
+    const auto handle = streams_.addClip(samples, count, channels, rate, kSampleRate);
+    if (!handle) return 0;
+    Tone wake;
+    wake.wakeOnly = true;
+    xQueueSend(toneQueue_, &wake, 0);
+    return handle;
+#endif
+  }
+
+  std::uint64_t playPcmStream(audio::PcmStreamMixer::Pull pull, int channels = 1) {
 #if GEA_EMBEDDED_AUDIO_DISABLED
     return 0;
 #else
@@ -195,7 +226,7 @@ public:
     // Half-duplex capture can close the speaker between replies. Revalidate
     // its hardware state when the first playback source attaches again.
     if (!streams_.active()) driverOpen_.store(false, std::memory_order_release);
-    auto handle = streams_.add(std::move(pull));
+    auto handle = streams_.add(std::move(pull), channels);
     // Wake a task waiting for a tone without manufacturing an audible note.
     Tone wake;
     wake.wakeOnly = true;
@@ -453,14 +484,16 @@ private:
           addActiveTone(tone);
           idleChunks = 0;
         } else {
-          idleChunks++;
-          if (idleChunks >= kCloseGraceChunks) {
+          if (idleChunks < kCloseGraceChunks) ++idleChunks;
+          if (idleChunks >= kCloseGraceChunks && !audio::OutputSession::active()) {
             audio::OutputDriver::close();
             driverOpen_.store(false, std::memory_order_release);
             idleChunks = 0;
           } else {
             std::memset(pcm, 0, sizeof(pcm));
-            audio::OutputDriver::write(pcm, kChunkSamples * kChannels, kWriteTimeoutMs);
+            // Half-duplex capture may have reclaimed the output while idle.
+            if (!audio::OutputDriver::write(pcm, kChunkSamples * kChannels, kWriteTimeoutMs))
+              driverOpen_.store(false, std::memory_order_release);
           }
           continue;
         }
@@ -686,48 +719,32 @@ struct ExclusivePlaybackScope {
 };
 
 struct OutputCloseScope {
-  bool active = false;
+  int rate;
   ~OutputCloseScope()
   {
-    if (active) audio::OutputDriver::close();
+    AudioEngine::instance().finishFileOutput(rate);
   }
 };
 
-bool playPcmSync(const std::int16_t *samples, std::size_t sampleCount, int sampleRate, int channels)
-{
-  if (!samples || sampleCount == 0) return false;
-  if (sampleRate <= 0) sampleRate = kSampleRate;
-  if (channels <= 0) channels = 1;
-  ExclusivePlaybackScope playbackScope;
+// The last file started through AudioSystem::playFile/playFileFrom. Playback
+// here is synchronous (the call returns once the file has been written out),
+// so a file that played through is finished when the call returns.
+struct FilePlayback {
+  double position = 0;
+  bool finished = false;
+};
+FilePlayback filePlayback;
 
-  if (!audio::OutputDriver::open(sampleRate, 2, 16)) return false;
-  OutputCloseScope closeOutput{true};
-
-  std::vector<std::int16_t> stereo(kPlaybackChunkFrames * 2);
-  std::size_t frame = 0;
-  const std::size_t frameCount = sampleCount / static_cast<std::size_t>(channels);
-  while (frame < frameCount) {
-    const std::size_t frames = std::min<std::size_t>(kPlaybackChunkFrames, frameCount - frame);
-    if (channels == 2) {
-      const std::size_t src = frame * 2;
-      std::copy_n(samples + src, frames * 2, stereo.data());
-      if (!audio::OutputDriver::write(stereo.data(), frames * 2, kPlaybackWriteTimeoutMs)) return false;
-    } else {
-      for (std::size_t i = 0; i < frames; ++i) {
-        const std::size_t src = (frame + i) * static_cast<std::size_t>(channels);
-        stereo[i * 2] = samples[src];
-        stereo[i * 2 + 1] = channels == 1 ? samples[src] : samples[src + 1];
-      }
-      if (!audio::OutputDriver::write(stereo.data(), frames * 2, kPlaybackWriteTimeoutMs)) return false;
-    }
-    frame += frames;
-  }
-  return true;
-}
+struct EmbeddedWav {
+  unsigned channels = 0;
+  std::uint32_t rate = 0;
+  const unsigned char *pcm = nullptr;
+  std::size_t pcmBytes = 0;
+};
 
 // Play imported WAV assets without opening a filesystem path or writing into
 // read-only flash. Codec software volume may modify its input buffer.
-bool playEmbeddedWav(const unsigned char* bytes, std::size_t length) {
+bool parseEmbeddedWav(const unsigned char* bytes, std::size_t length, EmbeddedWav &wav) {
   if (length < 12 || std::memcmp(bytes, "RIFF", 4) || std::memcmp(bytes + 8, "WAVE", 4)) return false;
   const auto le16 = [](const unsigned char* p) { return unsigned(p[0]) | unsigned(p[1]) << 8; };
   const auto le32 = [](const unsigned char *p) {
@@ -759,14 +776,36 @@ bool playEmbeddedWav(const unsigned char* bytes, std::size_t length) {
 	  pcmBytes % (channels * 2)) {
 	  return false;
   }
+  wav.channels = channels;
+  wav.rate = rate;
+  wav.pcm = pcm;
+  wav.pcmBytes = pcmBytes;
+  return true;
+}
+
+double embeddedWavSeconds(const unsigned char* bytes, std::size_t length) {
+  EmbeddedWav wav;
+  if (!parseEmbeddedWav(bytes, length, wav)) return std::numeric_limits<double>::quiet_NaN();
+  return static_cast<double>(wav.pcmBytes / (wav.channels * 2)) / wav.rate;
+}
+
+bool playEmbeddedWav(const unsigned char* bytes, std::size_t length, double startSeconds = 0) {
+  EmbeddedWav wav;
+  if (!parseEmbeddedWav(bytes, length, wav)) return false;
+  const auto le16 = [](const unsigned char* p) { return unsigned(p[0]) | unsigned(p[1]) << 8; };
+  const unsigned channels = wav.channels;
+  const std::uint32_t rate = wav.rate;
+  const unsigned char *pcm = wav.pcm;
+  const std::size_t pcmBytes = wav.pcmBytes;
   ExclusivePlaybackScope playbackScope;
   if (!audio::OutputDriver::open(static_cast<int>(rate), 2, 16)) {
 	  return false;
   }
-  OutputCloseScope closeOutput{true};
+  OutputCloseScope closeOutput{static_cast<int>(rate)};
   std::vector<std::int16_t> stereo(kPlaybackChunkFrames * 2);
   const auto frameCount = pcmBytes / (channels * 2);
-  for (std::size_t frame = 0; frame < frameCount;) {
+  const auto skip = startSeconds > 0 ? static_cast<std::size_t>(std::llround(startSeconds * rate)) : std::size_t{0};
+  for (std::size_t frame = std::min<std::size_t>(skip, frameCount); frame < frameCount;) {
 	  const auto count = std::min<std::size_t>(kPlaybackChunkFrames, frameCount - frame);
 	  for (std::size_t index = 0; index < count; ++index) {
 		  const auto *source = pcm + (frame + index) * channels * 2;
@@ -788,23 +827,22 @@ bool playEmbeddedWav(const unsigned char* bytes, std::size_t length) {
 // which OOM-crashed on long recordings — a 20-minute 16 kHz mono clip is
 // ~38 MB, far past available PSRAM. Parses the header (must be PCM 16-bit),
 // then reads+plays the data chunk incrementally.
-bool streamPcm16File(const std::string &path) {
-	if (path.empty() || !gea::platform::storage::ensureMounted()) {
-		return false;
-	}
-	FILE *file = std::fopen(path.c_str(), "rb");
-	if (!file) {
-		return false;
-	}
+struct Pcm16WavLayout {
+	std::uint16_t channels = 1;
+	std::uint32_t sampleRate = 0;
+	long dataStart = -1;
+	std::uint32_t dataSize = 0;
+};
 
-	bool ok = false;
-	do {
+// Walk the RIFF chunks of a 16-bit PCM WAV up to its data chunk.
+bool readPcm16WavLayout(FILE *file, Pcm16WavLayout &layout) {
+	{
 		if (!readTag(file, "RIFF")) {
-			break;
+			return false;
 		}
 		(void)readLe32(file);
 		if (!readTag(file, "WAVE")) {
-			break;
+			return false;
 		}
 
 		std::uint16_t audioFormat = 0;
@@ -841,20 +879,57 @@ bool streamPcm16File(const std::string &path) {
 		}
 
 		if (audioFormat != 1 || bitsPerSample != 16 || dataStart < 0 || dataSize < 2)
+			return false;
+		layout.channels = channels == 0 ? 1 : channels;
+		layout.sampleRate = sampleRate == 0 ? kSampleRate : sampleRate;
+		layout.dataStart = dataStart;
+		layout.dataSize = dataSize;
+		return true;
+	}
+}
+
+double pcm16FileSeconds(const std::string &path) {
+	const double unknown = std::numeric_limits<double>::quiet_NaN();
+	if (path.empty() || !gea::platform::storage::ensureMounted()) return unknown;
+	FILE *file = std::fopen(gea::platform::storage::hostPath(path).c_str(), "rb");
+	if (!file) return unknown;
+	Pcm16WavLayout layout;
+	const bool ok = readPcm16WavLayout(file, layout);
+	std::fclose(file);
+	if (!ok) return unknown;
+	return static_cast<double>(layout.dataSize / (sizeof(std::int16_t) * layout.channels)) / layout.sampleRate;
+}
+
+bool streamPcm16File(const std::string &path, double startSeconds = 0) {
+	if (path.empty() || !gea::platform::storage::ensureMounted()) {
+		return false;
+	}
+	FILE *file = std::fopen(gea::platform::storage::hostPath(path).c_str(), "rb");
+	if (!file) {
+		return false;
+	}
+
+	bool ok = false;
+	do {
+		Pcm16WavLayout layout;
+		if (!readPcm16WavLayout(file, layout))
 			break;
-		if (channels == 0)
-			channels = 1;
-		const int outSampleRate = sampleRate == 0 ? kSampleRate : static_cast<int>(sampleRate);
-		if (std::fseek(file, dataStart, SEEK_SET) != 0)
+		const std::uint16_t channels = layout.channels;
+		const int outSampleRate = static_cast<int>(layout.sampleRate);
+		const std::size_t totalFrames = layout.dataSize / (sizeof(std::int16_t) * channels);
+		const std::size_t skip = std::min<std::size_t>(
+			totalFrames,
+			startSeconds > 0 ? static_cast<std::size_t>(std::llround(startSeconds * outSampleRate)) : 0);
+		if (std::fseek(file, layout.dataStart + static_cast<long>(skip * sizeof(std::int16_t) * channels), SEEK_SET) != 0)
 			break;
 
 		ExclusivePlaybackScope playbackScope;
 		if (!audio::OutputDriver::open(outSampleRate, 2, 16))
 			break;
-		OutputCloseScope closeOutput{true};
+		OutputCloseScope closeOutput{outSampleRate};
 
 		const std::size_t ch = static_cast<std::size_t>(channels);
-		std::size_t framesLeft = dataSize / (sizeof(std::int16_t) * ch);
+		std::size_t framesLeft = totalFrames - skip;
 		std::vector<std::int16_t> in(kPlaybackChunkFrames * ch);
 		std::vector<std::int16_t> stereo(kPlaybackChunkFrames * 2);
 		bool wrote = true;
@@ -957,6 +1032,7 @@ audio::OscillatorNode audio::AudioContext::createOscillator() const {
 // Drivers without a latency estimate retain the standard unknown value, zero.
 __attribute__((weak)) double audio::OutputDriver::outputLatency(int) { return 0; }
 __attribute__((weak)) bool audio::OutputDriver::flush() { return false; }
+__attribute__((weak)) bool audio::OutputDriver::present() { return true; }
 double audio::AudioSystem::processingLatency() { return double(kChunkSamples) / kSampleRate; }
 double audio::AudioSystem::outputLatency() { return audio::OutputDriver::outputLatency(kSampleRate); }
 
@@ -972,35 +1048,79 @@ void audio::AudioSystem::setVolume(int volumePercent) {
   AudioEngine::instance().setVolume(volumePercent);
 }
 
-bool audio::AudioSystem::playFile(const std::string &path) {
+bool audio::AudioSystem::hasOutput() {
+#if GEA_EMBEDDED_AUDIO_DISABLED
+  return false;
+#else
+  return audio::OutputDriver::present();
+#endif
+}
+
+namespace {
+bool lookupEmbeddedAsset(const std::string &path, const unsigned char *&bytes, unsigned long &length) {
+  const auto *loaded = gea::framework::program::loaded();
+  return loaded ? (loaded->assetLookup && loaded->assetLookup(path.c_str(), &bytes, &length))
+                : (gea_embedded_asset_lookup && gea_embedded_asset_lookup(path.c_str(), &bytes, &length));
+}
+}  // namespace
+
+bool audio::AudioSystem::playFile(const std::string &path) { return playFileFrom(path, 0); }
+
+// Synchronous: returns once the file has been written out from `seconds` on,
+// so a successful call leaves the file finished at its end.
+bool audio::AudioSystem::playFileFrom(const std::string &path, double seconds) {
+  filePlayback = FilePlayback{};
+  const double length = playbackDuration(path);
   // Stream from disk in bounded chunks — never load the whole file (a long
   // recording is tens of MB and would exhaust PSRAM).
   const unsigned char* embedded = nullptr;
   unsigned long embeddedBytes = 0;
-  if (gea_embedded_asset_lookup &&
-      gea_embedded_asset_lookup(path.c_str(), &embedded, &embeddedBytes)) {
-    return playEmbeddedWav(embedded, embeddedBytes);
+  bool ok = false;
+  if (lookupEmbeddedAsset(path, embedded, embeddedBytes)) {
+    ok = playEmbeddedWav(embedded, embeddedBytes, seconds);
+  } else {
+    ok = streamPcm16File(path, seconds);
+    if (!ok) ESP_LOGW("gea_audio", "Unable to play WAV file: %s", path.c_str());
   }
-  if (!streamPcm16File(path)) {
-    ESP_LOGW("gea_audio", "Unable to play WAV file: %s", path.c_str());
-    return false;
+  if (ok) {
+    filePlayback.finished = true;
+    filePlayback.position = std::isfinite(length) ? length : 0;
   }
-  return true;
+  return ok;
 }
 
+double audio::AudioSystem::playbackPosition() { return filePlayback.position; }
+
+double audio::AudioSystem::playbackDuration(const std::string &path) {
+  const unsigned char* embedded = nullptr;
+  unsigned long embeddedBytes = 0;
+  if (lookupEmbeddedAsset(path, embedded, embeddedBytes)) return embeddedWavSeconds(embedded, embeddedBytes);
+  return pcm16FileSeconds(path);
+}
+
+bool audio::AudioSystem::playbackFinished() { return filePlayback.finished; }
+
 bool audio::AudioSystem::playPcm(const std::int16_t *samples, std::size_t sampleCount, int sampleRate, int channels) {
-  return playPcmSync(samples, sampleCount, sampleRate, channels);
+  return playPcmClip(samples, sampleCount, sampleRate > 0 ? sampleRate : kSampleRate, channels > 0 ? channels : 1) != 0;
 }
 
 void audio::AudioSystem::stopPlayback() {
+  filePlayback.finished = false;
   AudioEngine::instance().stopPlayback();
 }
 void audio::AudioSystem::flushPlayback() {
   AudioEngine::instance().flushPlayback();
 }
 
+std::uint64_t audio::AudioSystem::playPcmClip(const std::int16_t* samples, std::size_t count, int rate, int channels) {
+  return AudioEngine::instance().playPcmClip(samples, count, rate, channels);
+}
+
 std::uint64_t audio::AudioSystem::playPcmStream(audio::PcmStreamMixer::Pull pull) {
   return AudioEngine::instance().playPcmStream(std::move(pull));
+}
+std::uint64_t audio::AudioSystem::playPcmStream(audio::PcmStreamMixer::Pull pull, int channels) {
+  return AudioEngine::instance().playPcmStream(std::move(pull), channels);
 }
 void audio::AudioSystem::stopPcmStream(std::uint64_t stream) {
   AudioEngine::instance().stopPcmStream(stream);

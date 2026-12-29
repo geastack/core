@@ -141,6 +141,8 @@ struct RefreshPerfStats {
 	int treeAbsModeRejectReason = 0;
 	int rootScrollCalls = 0;
 	int rootScrollAccepted = 0;
+	// Accepted frames that moved a long page lazily (DisplayList::beginLazyScroll).
+	int rootScrollLazyFrames = 0;
 	int rootScrollRejected = 0;
 	int rootScrollMovePx = 0;
 	int rootScrollViewportPx = 0;
@@ -177,6 +179,9 @@ struct RefreshPerfStats {
 };
 
 inline RefreshPerfStats gRefreshPerfStats;
+#if GEA_EMBEDDED_UI_REFRESH_PERF
+inline thread_local RefreshPerfStats *gWorkerRefreshStats = nullptr;
+#endif
 
 // Gate for the horizontal-pan fast path. Enabled by default. The fast path is
 // verified pixel-identical to the full-replay reference across full gameplay
@@ -217,6 +222,9 @@ inline std::int64_t refreshPerfNowUs()
 
 inline RefreshPerfStats &refreshPerfStatsMutable()
 {
+#if GEA_EMBEDDED_UI_REFRESH_PERF
+	if (gWorkerRefreshStats) return *gWorkerRefreshStats;
+#endif
 	return gRefreshPerfStats;
 }
 

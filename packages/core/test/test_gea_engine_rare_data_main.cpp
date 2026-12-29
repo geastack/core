@@ -39,6 +39,7 @@
 #include "ui/internal.h"
 #include "ui/node.h"
 #include "ui/tree_internal.h"
+#include "ui/debugger_listeners.h"
 
 #include <cstdio>
 #include <string>
@@ -145,6 +146,31 @@ int probe()
 	if (tree.hasEventListener(perChildId)) {
 		std::fprintf(stderr, "[%s] removed node still reports a listener (rare-data block leaked)\n", kTestName);
 		return 34;
+	}
+
+	// A delegated JSX pointer handler (registered on the body, named to the
+	// engine through GEA_JSX_NODE_LISTENER_HOOK) makes its node handle pointer
+	// events itself; a key handler does not, and the mark goes with the node.
+	{
+		auto host = document.createElement("div");
+		auto pressable = document.createElement("span");
+		host.appendChild(pressable);
+		const int pressableId = pressable.id();
+		gea_ui_note_delegated_listener(host.id(), "keydown");
+		if (tree.handlesPointerEvents(host.id())) {
+			std::fprintf(stderr, "[%s] a key handler marked its node as handling pointer events\n", kTestName);
+			return 41;
+		}
+		gea_ui_note_delegated_listener(pressableId, "click");
+		if (!tree.handlesPointerEvents(pressableId) || tree.handlesPointerEvents(host.id())) {
+			std::fprintf(stderr, "[%s] delegated click not recorded on its own node\n", kTestName);
+			return 42;
+		}
+		tree.removeNode(pressableId);
+		if (tree.handlesPointerEvents(pressableId)) {
+			std::fprintf(stderr, "[%s] removed node still handles pointer events (stale mark)\n", kTestName);
+			return 43;
+		}
 	}
 
 	// Attribute storage through the rare-data block: set/get/has/remove, the

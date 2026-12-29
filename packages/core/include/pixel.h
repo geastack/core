@@ -46,6 +46,12 @@
 // of SRAM. Like GRAY4 the pixel VALUE type is a byte (0..3); only the
 // framebuffer STORAGE is packed.
 #define GEA_PIXEL_GRAY2    4
+// GRAY1: black and white, ONE bit per pixel (8 px/byte), MSB first: the RAM
+// format of 1-bit panels such as the UC8179 7.5" boards, so the framebuffer goes
+// to the controller as is. An 800x480 framebuffer is 48 KB against 96 KB at
+// 2bpp, on parts with no PSRAM. The pixel value is a byte holding 0 (black) or
+// 1 (white).
+#define GEA_PIXEL_GRAY1    5
 #ifndef GEA_EMBEDDED_PIXEL_FORMAT
 #define GEA_EMBEDDED_PIXEL_FORMAT GEA_PIXEL_RGB565
 #endif
@@ -53,10 +59,11 @@
 	(GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGBA8888 || GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_ARGB8888)
 #define GEA_PIXEL_FORMAT_IS_GRAY4 (GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_GRAY4)
 #define GEA_PIXEL_FORMAT_IS_GRAY2 (GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_GRAY2)
+#define GEA_PIXEL_FORMAT_IS_GRAY1 (GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_GRAY1)
 // "A grayscale-level format" — the pixel value is a small integer level in a
 // single byte rather than packed colour channels. Everything that treats GRAY4
 // as "not an RGB565 pack and not an 8888" applies verbatim to GRAY2.
-#define GEA_PIXEL_FORMAT_IS_GRAY (GEA_PIXEL_FORMAT_IS_GRAY4 || GEA_PIXEL_FORMAT_IS_GRAY2)
+#define GEA_PIXEL_FORMAT_IS_GRAY (GEA_PIXEL_FORMAT_IS_GRAY4 || GEA_PIXEL_FORMAT_IS_GRAY2 || GEA_PIXEL_FORMAT_IS_GRAY1)
 // The grayscale formats store the framebuffer in the panel's own sub-byte
 // packing, so it goes straight to the controller with no per-frame repack. The
 // Canvas span/pixel primitives handle the read-modify-write; the pixel VALUE
@@ -72,6 +79,8 @@
 #define GEA_PIXEL_STORAGE_PACKED_BITS 4
 #elif GEA_PIXEL_FORMAT_IS_GRAY2
 #define GEA_PIXEL_STORAGE_PACKED_BITS 2
+#elif GEA_PIXEL_FORMAT_IS_GRAY1
+#define GEA_PIXEL_STORAGE_PACKED_BITS 1
 #else
 #define GEA_PIXEL_STORAGE_PACKED_BITS 0
 #endif
@@ -176,6 +185,30 @@ constexpr std::uint16_t toRgb565(std::uint16_t pixel)
 	return pixel;
 #endif
 }
+
+// ImageData565 keeps 16-bit words even on displays using a different format.
+// Convert a packed value at the producer, without exchanging adjacent pixels.
+constexpr std::int32_t native565(std::int32_t word)
+{
+#if GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565
+	return fromRgb565(static_cast<std::uint16_t>(word));
+#else
+	return static_cast<std::uint16_t>(word);
+#endif
+}
+
+constexpr std::int32_t standard565(std::int32_t word) { return native565(word); }
+
+constexpr std::int32_t native565Pair(std::uint32_t pair)
+{
+#if GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565 && GEA_EMBEDDED_PIXEL_PANEL_ENDIAN
+	return static_cast<std::int32_t>(((pair & 0x00ff00ffu) << 8) | ((pair >> 8) & 0x00ff00ffu));
+#else
+	return static_cast<std::int32_t>(pair);
+#endif
+}
+
+constexpr std::int32_t standard565Pair(std::uint32_t pair) { return native565Pair(pair); }
 
 constexpr std::uint16_t rgb565FromRgb888(int r, int g, int b)
 {
@@ -295,6 +328,30 @@ inline std::uint8_t gray2Blend(std::uint8_t fg, std::uint8_t bg, int alpha)
 	return static_cast<std::uint8_t>(((fg & 0x03) * a + (bg & 0x03) * (16 - a) + 8) >> 4);
 }
 
+// GRAY1 (black and white, 1 bit/pixel): 0 = black, 1 = white, split at mid luma.
+constexpr std::uint8_t gray1FromRgb888(int r, int g, int b)
+{
+	return static_cast<std::uint8_t>(grayLuma8(r, g, b) >= 128 ? 1 : 0);
+}
+constexpr std::uint8_t gray1FromRgb565(std::uint16_t pixel)
+{
+	const std::uint16_t rgb = fromRgb565(pixel);  // undo any panel byte-swap
+	const int r5 = (rgb >> 11) & 0x1F, g6 = (rgb >> 5) & 0x3F, b5 = rgb & 0x1F;
+	return gray1FromRgb888((r5 * 255 + 15) / 31, (g6 * 255 + 31) / 63, (b5 * 255 + 15) / 31);
+}
+constexpr int gray1Expand8(std::uint8_t v) { return (v & 0x01) ? 255 : 0; }
+constexpr std::uint16_t gray1ToRgb565(std::uint8_t v)
+{
+	const int y = gray1Expand8(v);
+	return packRgb565Components(quantize8To5(y), quantize8To6(y), quantize8To5(y));
+}
+inline std::uint8_t gray1Blend(std::uint8_t fg, std::uint8_t bg, int alpha)
+{
+	// gray2Blend's form at one bit: fg wins from half coverage up.
+	const int a = (alpha + 8) >> 4;  // 0..16
+	return static_cast<std::uint8_t>(((fg & 0x01) * a + (bg & 0x01) * (16 - a) + 8) >> 4);
+}
+
 namespace detail {
 // Compile-time lookup tables for the 5/6-bit<->8-bit conversions, exact copies of
 // expand5To8/expand6To8/quantize8To5/quantize8To6. The Xtensa LX7 has no integer
@@ -305,10 +362,20 @@ struct Lut5To8 { std::uint8_t v[32]; constexpr Lut5To8() : v{} { for (int i = 0;
 struct Lut6To8 { std::uint8_t v[64]; constexpr Lut6To8() : v{} { for (int i = 0; i < 64; i++) v[i] = static_cast<std::uint8_t>((i * 255 + 31) / 63); } };
 struct Lut8To5 { std::uint8_t v[256]; constexpr Lut8To5() : v{} { for (int i = 0; i < 256; i++) v[i] = static_cast<std::uint8_t>((i * 31 + 127) / 255); } };
 struct Lut8To6 { std::uint8_t v[256]; constexpr Lut8To6() : v{} { for (int i = 0; i < 256; i++) v[i] = static_cast<std::uint8_t>((i * 63 + 127) / 255); } };
-inline constexpr Lut5To8 kExp5{};
-inline constexpr Lut6To8 kExp6{};
-inline constexpr Lut8To5 kQuant5{};
-inline constexpr Lut8To6 kQuant6{};
+// On ESP32 targets the tables live in internal RAM, not flash rodata: every
+// blended pixel reads them, and a display upload streaming the framebuffer
+// through the data cache keeps evicting them, so from flash each blend could
+// wait on a flash cache refill (measured on the ESP32-S31: ~300 ns per
+// translucent sprite pixel while an async present streamed the frame).
+#if defined(ESP_PLATFORM)
+#define GEA_PIXEL_LUT_SECTION __attribute__((section(".dram1.gea_pixel_lut")))
+#else
+#define GEA_PIXEL_LUT_SECTION
+#endif
+GEA_PIXEL_LUT_SECTION inline constexpr Lut5To8 kExp5{};
+GEA_PIXEL_LUT_SECTION inline constexpr Lut6To8 kExp6{};
+GEA_PIXEL_LUT_SECTION inline constexpr Lut8To5 kQuant5{};
+GEA_PIXEL_LUT_SECTION inline constexpr Lut8To6 kQuant6{};
 }  // namespace detail
 
 // ---- RGBA8888 (32-bit) helpers ---------------------------------------------
@@ -367,6 +434,10 @@ inline void unpackArgb8888(std::uint32_t pixel, int *r, int *g, int *b, int *a)
 	*b = static_cast<int>(pixel & 0xFF);
 }
 
+// Only offscreen captures opt into straight-alpha composition. Opaque
+// displays still composite against their existing filled backdrop.
+inline thread_local bool preserveCaptureAlpha = false;
+
 // Alpha-composite fg over bg in full 8-bit per channel (no 565 re-quantization),
 // so gradients / translucent fills / anti-aliased edges stay smooth on iOS.
 inline std::uint32_t blend8888(std::uint32_t fg, std::uint32_t bg, int alpha)
@@ -380,6 +451,16 @@ inline std::uint32_t blend8888(std::uint32_t fg, std::uint32_t bg, int alpha)
 	const int br = static_cast<int>(bg & 0xFF);
 	const int bgc = static_cast<int>((bg >> 8) & 0xFF);
 	const int bb = static_cast<int>((bg >> 16) & 0xFF);
+	const int bgAlpha = static_cast<int>(bg >> 24);
+	if (bgAlpha != 255 && preserveCaptureAlpha) {
+		const int frontWeight = alpha * 255;
+		const int backWeight = bgAlpha * inv;
+		const int combined = frontWeight + backWeight;
+		const auto channel = [&](int front, int back) {
+			return (front * frontWeight + back * backWeight + combined / 2) / combined;
+		};
+		return packRgba8888(channel(fr, br), channel(fgc, bgc), channel(fb, bb), (combined + 127) / 255);
+	}
 	const int r = ((fr * alpha + br * inv) + 128) * 257 >> 16;
 	const int g = ((fgc * alpha + bgc * inv) + 128) * 257 >> 16;
 	const int b = ((fb * alpha + bb * inv) + 128) * 257 >> 16;
@@ -425,6 +506,122 @@ inline std::uint16_t blend(std::uint16_t fg, std::uint16_t bg, int alpha)
 		detail::kQuant5.v[b8]);
 }
 
+// blend(fg, bg, alpha) for ONE fg and alpha, as three per-channel tables. The
+// Device builds blend RGB565 pixels with a branch-free SWAR form instead of
+// blend()'s nine table lookups: the red and blue fields share one multiply
+// (6-bit weight; blue's product stays below red's field), green takes its own
+// (8-bit weight). Within 1 LSB per channel of blend() over every fg, bg and
+// alpha (checked exhaustively); alpha 0 gives bg and 255 gives fg exactly.
+// On the ESP32-S31 blend() compiled to ~62 instructions per pixel, ~67 cycles
+// on its in-order core; this is ~25. Host builds keep the exact blend, which
+// the pixel tests compare against.
+#ifndef GEA_PIXEL_FAST_BLEND
+#if defined(ESP_PLATFORM)
+#define GEA_PIXEL_FAST_BLEND 1
+#else
+#define GEA_PIXEL_FAST_BLEND 0
+#endif
+#endif
+
+inline std::uint16_t blendFast565(std::uint16_t fg, std::uint16_t bg, int alpha)
+{
+	const std::int32_t a = alpha + (alpha >> 7);  // 0..256
+	const std::int32_t bgRb = bg & 0xF81F;
+	const std::int32_t bgG = bg & 0x07E0;
+	const std::int32_t rb = bgRb + ((((fg & 0xF81F) - bgRb) * (a >> 2)) >> 6);
+	const std::int32_t g = bgG + ((((fg & 0x07E0) - bgG) * a) >> 8);
+	return static_cast<std::uint16_t>((rb & 0xF81F) | (g & 0x07E0));
+}
+
+// One colour at one alpha over many pixels. The colour's share is worked out
+// once, with half a step added, so every pixel rounds to the nearest step;
+// blendFast565 always rounds down, which leaves a dark fill visibly off colour.
+// Red moves clear of blue, so both take the full 8-bit weight in one multiply.
+struct SolidBlend565
+{
+	std::uint32_t inverse, redBlue, green;
+
+	SolidBlend565(std::uint16_t fgPixel, int alpha)
+	{
+		const std::uint32_t weight = static_cast<std::uint32_t>(alpha + (alpha >> 7));  // 0..256
+		const std::uint32_t front = toRgb565(fgPixel);
+		inverse = 256 - weight;
+		redBlue = redApart(front) * weight + 0x00800080u;
+		green = (front & 0x07E0) * weight + 0x1000u;
+	}
+
+	std::uint16_t apply(std::uint16_t bgPixel) const
+	{
+		const std::uint32_t back = toRgb565(bgPixel);
+		const std::uint32_t rb = (redApart(back) * inverse + redBlue) >> 8;
+		const std::uint32_t g = ((back & 0x07E0) * inverse + green) >> 8;
+		return fromRgb565(static_cast<std::uint16_t>(((rb >> 5) & 0xF800) | (rb & 0x001F) | (g & 0x07E0)));
+	}
+
+	static std::uint32_t redApart(std::uint32_t pixel) { return ((pixel & 0xF800) << 5) | (pixel & 0x001F); }
+};
+
+// RGB565 channels blend independently, so a table per channel indexed by the
+// background's channel value gives exactly the per-pixel result: three loads and
+// two ORs per pixel instead of six table lookups and six multiplies. A
+// translucent fill (glass, a halo disc, a span of one coverage) blends every
+// pixel at the same fg and alpha, so the 128 entries are built once per
+// colour/alpha change, not per pixel.
+struct ConstBlend565
+{
+	std::uint16_t r[32];
+	std::uint16_t g[64];
+	std::uint16_t b[32];
+	std::uint16_t fg = 0;
+	int alpha = -1;
+
+	void prepare(std::uint16_t fgPixel, int a)
+	{
+		if (fgPixel == fg && a == alpha) return;
+		fg = fgPixel;
+		alpha = a;
+#if GEA_PIXEL_FAST_BLEND
+		// The short spans of the same shape blend pixel by pixel. Rounding here
+		// any other way shows as a band across a translucent circle.
+		const std::uint16_t front = toRgb565(fgPixel);
+		const SolidBlend565 red(fromRgb565(front & 0xF800), a), blue(fromRgb565(front & 0x001F), a);
+		const SolidBlend565 middle(fromRgb565(front & 0x07E0), a);
+		for (int i = 0; i < 32; i++) {
+			r[i] = red.apply(fromRgb565(static_cast<std::uint16_t>(i << 11)));
+			b[i] = blue.apply(fromRgb565(static_cast<std::uint16_t>(i)));
+		}
+		for (int i = 0; i < 64; i++) g[i] = middle.apply(fromRgb565(static_cast<std::uint16_t>(i << 5)));
+#else
+		int fr, fg6, fb;
+		unpackRgb565(fgPixel, &fr, &fg6, &fb);
+		const int inverse = 255 - a;
+		const int tr = detail::kExp5.v[fr] * a + 128;
+		const int tg = detail::kExp6.v[fg6] * a + 128;
+		const int tb = detail::kExp5.v[fb] * a + 128;
+		for (int i = 0; i < 32; i++) {
+			const int bg8 = detail::kExp5.v[i] * inverse;
+			r[i] = fromRgb565(static_cast<std::uint16_t>(detail::kQuant5.v[((tr + bg8) * 257) >> 16] << 11));
+			b[i] = fromRgb565(detail::kQuant5.v[((tb + bg8) * 257) >> 16]);
+		}
+		for (int i = 0; i < 64; i++) {
+			const int bg8 = detail::kExp6.v[i] * inverse;
+			g[i] = fromRgb565(static_cast<std::uint16_t>(detail::kQuant6.v[((tg + bg8) * 257) >> 16] << 5));
+		}
+#endif
+	}
+
+	std::uint16_t apply(std::uint16_t bgPixel) const
+	{
+		// Table entries already use the native byte order. On a panel-order
+		// surface only green crosses the byte boundary.
+#if GEA_EMBEDDED_PIXEL_PANEL_ENDIAN
+		return r[(bgPixel >> 3) & 31] | g[((bgPixel & 7) << 3) | (bgPixel >> 13)] | b[(bgPixel >> 8) & 31];
+#else
+		return r[bgPixel >> 11] | g[(bgPixel >> 5) & 63] | b[bgPixel & 31];
+#endif
+	}
+};
+
 // ---- Compile-time native pixel type ----------------------------------------
 // `native_t` is THIS target's framebuffer/storage pixel — RGB565 (16-bit) or
 // RGBA8888 (32-bit) per GEA_EMBEDDED_PIXEL_FORMAT. Canvas and the renderer
@@ -461,10 +658,16 @@ inline native_t toNative(std::uint16_t rgb565)
 	return gray4FromRgb565(rgb565);
 #elif GEA_PIXEL_FORMAT_IS_GRAY2
 	return gray2FromRgb565(rgb565);
+#elif GEA_PIXEL_FORMAT_IS_GRAY1
+	return gray1FromRgb565(rgb565);
 #else
 	return rgb565;
 #endif
 }
+
+// `toNative` takes a colour as the framework carries it, already in the panel's
+// byte order. This takes a standard RGB565 word, as app code computes one.
+inline native_t standard565ToNative(std::uint16_t word) { return toNative(fromRgb565(word)); }
 
 constexpr std::uint32_t rgba8888ToArgb8888(std::uint32_t rgba)
 {
@@ -492,6 +695,10 @@ constexpr native_t nativeFromRgba8888(std::uint32_t rgba)
 	                       static_cast<int>((rgba >> 16) & 0xFFu));
 #elif GEA_PIXEL_FORMAT_IS_GRAY2
 	return gray2FromRgb888(static_cast<int>(rgba & 0xFFu),
+	                       static_cast<int>((rgba >> 8) & 0xFFu),
+	                       static_cast<int>((rgba >> 16) & 0xFFu));
+#elif GEA_PIXEL_FORMAT_IS_GRAY1
+	return gray1FromRgb888(static_cast<int>(rgba & 0xFFu),
 	                       static_cast<int>((rgba >> 8) & 0xFFu),
 	                       static_cast<int>((rgba >> 16) & 0xFFu));
 #else
@@ -561,6 +768,10 @@ constexpr native_t nativeStyleValueFromRgba8888(std::uint32_t rgba)
 	return gray2FromRgb888(static_cast<int>(rgba & 0xFFu),
 	                       static_cast<int>((rgba >> 8) & 0xFFu),
 	                       static_cast<int>((rgba >> 16) & 0xFFu));
+#elif GEA_PIXEL_FORMAT_IS_GRAY1
+	return gray1FromRgb888(static_cast<int>(rgba & 0xFFu),
+	                       static_cast<int>((rgba >> 8) & 0xFFu),
+	                       static_cast<int>((rgba >> 16) & 0xFFu));
 #else
 	return rgb565FromRgb888(static_cast<int>(rgba & 0xFFu),
 	                       static_cast<int>((rgba >> 8) & 0xFFu),
@@ -583,6 +794,10 @@ inline native_t blendNative(native_t fg, native_t bg, int alpha)
 	return gray4Blend(fg, bg, alpha);
 #elif GEA_PIXEL_FORMAT_IS_GRAY2
 	return gray2Blend(fg, bg, alpha);
+#elif GEA_PIXEL_FORMAT_IS_GRAY1
+	return gray1Blend(fg, bg, alpha);
+#elif GEA_PIXEL_FAST_BLEND
+	return fromRgb565(blendFast565(toRgb565(fg), toRgb565(bg), alpha));
 #else
 	return blend(fg, bg, alpha);
 #endif
@@ -603,6 +818,9 @@ inline void unpackNative8(native_t pixel, int *r, int *g, int *b, int *a)
 	*r = y; *g = y; *b = y; *a = 255;
 #elif GEA_PIXEL_FORMAT_IS_GRAY2
 	const int y = gray2Expand8(pixel);
+	*r = y; *g = y; *b = y; *a = 255;
+#elif GEA_PIXEL_FORMAT_IS_GRAY1
+	const int y = gray1Expand8(pixel);
 	*r = y; *g = y; *b = y; *a = 255;
 #else
 	int r5 = 0, g6 = 0, b5 = 0;
@@ -628,6 +846,8 @@ inline native_t packNative8(int r, int g, int b, int a = 255)
 	return gray4FromRgb888(r & 0xFF, g & 0xFF, b & 0xFF);
 #elif GEA_PIXEL_FORMAT_IS_GRAY2
 	return gray2FromRgb888(r & 0xFF, g & 0xFF, b & 0xFF);
+#elif GEA_PIXEL_FORMAT_IS_GRAY1
+	return gray1FromRgb888(r & 0xFF, g & 0xFF, b & 0xFF);
 #else
 	return packRgb565Components(detail::kQuant5.v[r & 0xFF], detail::kQuant6.v[g & 0xFF], detail::kQuant5.v[b & 0xFF]);
 #endif
@@ -653,6 +873,8 @@ inline std::uint16_t fromNative(native_t pixel)
 	return gray4ToRgb565(pixel);
 #elif GEA_PIXEL_FORMAT_IS_GRAY2
 	return gray2ToRgb565(pixel);
+#elif GEA_PIXEL_FORMAT_IS_GRAY1
+	return gray1ToRgb565(pixel);
 #else
 	return pixel;
 #endif
@@ -713,6 +935,45 @@ inline void copyRgb565ToNative(native_t *dst, const std::uint16_t *src, int coun
 	for (int i = 0; i < count; i++) dst[i] = toNative(src[i]);
 #else
 	copyNative(dst, src, count);
+#endif
+}
+
+// Turns a run of standard RGB565 words into the order an RGB565 framebuffer
+// holds, in place: a painter does its arithmetic in standard order, and a panel
+// that wants the high byte first gets its exchange here, once per strip.
+inline void rgb565ToPanelOrder(std::uint16_t *pixels, int count)
+{
+#if GEA_EMBEDDED_PIXEL_PANEL_ENDIAN
+	while (count > 0 && (reinterpret_cast<std::uintptr_t>(pixels) & 0xFu) != 0) {
+		*pixels = byteSwap16(*pixels);
+		++pixels;
+		--count;
+	}
+#if GEA_PIXEL_PIE_FILL16
+	// Parting 32 bytes into low and high halves and zipping them back the other
+	// way round exchanges 16 pixels. Task-safe for fillNativePie's reasons.
+	const int groups = count >> 4;
+	if (groups > 0) {
+		std::uint16_t *source = pixels;
+		asm volatile(
+			"loopnez %[groups], 1f\n"
+			"ee.vld.128.ip q0, %[source], 16\n"
+			"ee.vld.128.ip q1, %[source], 16\n"
+			"ee.vunzip.8 q0, q1\n"
+			"ee.vzip.8 q1, q0\n"
+			"ee.vst.128.ip q1, %[pixels], 16\n"
+			"ee.vst.128.ip q0, %[pixels], 16\n"
+			"1:\n"
+			: [pixels] "+r"(pixels), [source] "+r"(source)
+			: [groups] "r"(groups)
+			: "memory");
+		count -= groups << 4;
+	}
+#endif
+	for (int i = 0; i < count; i++) pixels[i] = byteSwap16(pixels[i]);
+#else
+	(void)pixels;
+	(void)count;
 #endif
 }
 
@@ -799,7 +1060,7 @@ inline void fillNative(native_t *dst, int count, native_t color)
 // same as the hand-written nibble version it replaces.
 template <int Bits>
 struct PackedPixels {
-	static_assert(Bits == 2 || Bits == 4, "packed pixel storage supports 2 or 4 bits per pixel");
+	static_assert(Bits == 1 || Bits == 2 || Bits == 4, "packed pixel storage supports 1, 2 or 4 bits per pixel");
 
 	static constexpr int kBits = Bits;
 	static constexpr int kPxPerByte = 8 / Bits;
@@ -821,7 +1082,8 @@ struct PackedPixels {
 	static std::uint8_t blendValue(std::uint8_t fg, std::uint8_t bg, int alpha)
 	{
 		if constexpr (Bits == 4) return gray4Blend(fg, bg, alpha);
-		else return gray2Blend(fg, bg, alpha);
+		else if constexpr (Bits == 2) return gray2Blend(fg, bg, alpha);
+		else return gray1Blend(fg, bg, alpha);
 	}
 
 	static std::uint8_t get(const std::uint8_t *row, int x)

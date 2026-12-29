@@ -5,7 +5,8 @@
       "label": "CO5300 AMOLED display controller",
       "category": "display",
       "interfaces": [
-        "qspi"
+        "qspi",
+        "mipi-dsi"
       ],
       "sources": [
         "displays/co5300/co5300.cpp"
@@ -16,11 +17,26 @@
       "adapters": {
         "esp32-idf": {
           "mcus": [
-            "esp32s3"
+            "esp32s3",
+            "esp32s31"
           ],
           "bindingSources": [
             "chip_bindings/displays/co5300.cpp"
-          ]
+          ],
+          "interfaces": {
+            "mipi-dsi": {
+              "mcus": [
+                "esp32p4"
+              ],
+              "sources": [],
+              "bindingSources": [
+                "chip_bindings/displays/rgb_panel.cpp"
+              ],
+              "requires": [
+                "esp_driver_ledc"
+              ]
+            }
+          }
         }
       },
       "configuration": [
@@ -150,6 +166,32 @@
       },
       "configuration": []
     },
+    "bq27220": {
+      "label": "BQ27220 single-cell fuel gauge",
+      "category": "power",
+      "interfaces": [
+        "i2c"
+      ],
+      "sources": [
+        "power/bq27220/bq27220.cpp"
+      ],
+      "headers": [
+        "power/bq27220/bq27220.h"
+      ],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32s3",
+            "esp32p4",
+            "esp32s31"
+          ],
+          "bindingSources": [
+            "chip_bindings/power/bq27220.cpp"
+          ]
+        }
+      },
+      "configuration": []
+    },
     "qmi8658": {
       "label": "QMI8658 inertial measurement unit",
       "category": "imu",
@@ -166,7 +208,8 @@
         "esp32-idf": {
           "mcus": [
             "esp32s3",
-            "esp32p4"
+            "esp32p4",
+            "esp32s31"
           ],
           "bindingSources": [
             "chip_bindings/imu/qmi8658.cpp"
@@ -174,6 +217,35 @@
         }
       },
       "configuration": []
+    },
+    "bmi270": {
+      "label": "BMI270 inertial measurement unit",
+      "category": "imu",
+      "interfaces": [
+        "i2c"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32s31"
+          ],
+          "bindingSources": [
+            "chip_bindings/imu/bmi270.cpp"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "address",
+          "label": "I2C address (104 with SDO low, 105 with SDO high)",
+          "type": "integer",
+          "min": 104,
+          "max": 105,
+          "default": 104
+        }
+      ]
     },
     "es8311": {
       "label": "ES8311 audio codec",
@@ -188,7 +260,8 @@
       "adapters": {
         "esp32-idf": {
           "mcus": [
-            "esp32s3"
+            "esp32s3",
+            "esp32s31"
           ],
           "bindingSources": [
             "chip_bindings/audio/es8311.cpp"
@@ -225,6 +298,32 @@
           "path": "pins.powerAmplifier",
           "label": "Power-amplifier enable pin",
           "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "i2c.sda",
+          "label": "SDA of the codec's own control bus (leave unset when it sits on the board's bus)",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "i2c.scl",
+          "label": "SCL of the codec's own control bus",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "mclkUnused",
+          "label": "Clock the codec from BCLK and hold the master-clock pin low",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "path": "micGainDb",
+          "label": "Microphone gain in dB",
+          "type": "integer",
+          "min": 0,
+          "max": 42,
           "optional": true
         }
       ]
@@ -352,6 +451,59 @@
       "adapters": {},
       "configuration": []
     },
+    "cst9217": {
+      "label": "CST9217 capacitive touch controller",
+      "category": "touch",
+      "interfaces": [
+        "i2c"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32p4",
+            "esp32s31"
+          ],
+          "bindingSources": [
+            "chip_bindings/touch/cst9217.cpp",
+            "chip_bindings/touch/cst9217_touchscreen.cpp"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "pins.reset",
+          "label": "Touch reset pin",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "pins.interrupt",
+          "label": "Touch interrupt pin",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "swapXy",
+          "label": "Swap the touch X and Y axes",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "path": "mirrorX",
+          "label": "Mirror the touch X axis",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "path": "mirrorY",
+          "label": "Mirror the touch Y axis",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    },
     "eta6098": {
       "label": "ETA6098 power-management controller",
       "category": "power",
@@ -379,7 +531,17 @@
       "headers": [
         "rtc/pcf85063/pcf85063.h"
       ],
-      "adapters": {},
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32s3",
+            "esp32p4"
+          ],
+          "bindingSources": [
+            "chip_bindings/rtc/pcf85063.cpp"
+          ]
+        }
+      },
       "configuration": []
     },
     "mtk_factory_imu": {
@@ -406,7 +568,9 @@
       "adapters": {
         "esp32-idf": {
           "mcus": [
-            "esp32s3"
+            "esp32s3",
+            "esp32p4",
+            "esp32s31"
           ],
           "bindingSources": [
             "chip_bindings/displays/rgb_panel.cpp"
@@ -492,6 +656,22 @@
           "label": "Latch data on the falling pixel-clock edge",
           "type": "boolean",
           "default": true
+        },
+        {
+          "path": "scanFramebuffers",
+          "label": "Scanout framebuffers in PSRAM (3 = triple buffering, 2 frees one framebuffer for the app)",
+          "type": "integer",
+          "min": 1,
+          "max": 3,
+          "default": 3
+        },
+        {
+          "path": "bounceRows",
+          "label": "Rows per bounce buffer in internal RAM (0 = the driver default); deeper buffers ride out PSRAM contention that tears the picture",
+          "type": "integer",
+          "min": 0,
+          "max": 120,
+          "default": 0
         },
         {
           "path": "pins.de",
@@ -622,7 +802,9 @@
       "adapters": {
         "esp32-idf": {
           "mcus": [
-            "esp32s3"
+            "esp32s3",
+            "esp32p4",
+            "esp32s31"
           ],
           "bindingSources": [
             "chip_bindings/touch/gt911.cpp"
@@ -739,6 +921,595 @@
           "default": 255
         }
       ]
+    },
+    "pca9557": {
+      "label": "PCA9557 I2C I/O expander",
+      "category": "expander",
+      "interfaces": [
+        "i2c"
+      ],
+      "sources": [],
+      "headers": [
+        "expanders/tca9554/tca9554.h",
+        "expanders/pca9557/pca9557.h"
+      ],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32s3"
+          ],
+          "bindingSources": [
+            "chip_bindings/expanders/tca9554.cpp"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "address",
+          "label": "7-bit I2C address",
+          "type": "integer",
+          "min": 24,
+          "max": 31,
+          "default": 24
+        },
+        {
+          "path": "initialDirections",
+          "label": "Input pin mask",
+          "type": "integer",
+          "min": 0,
+          "max": 255,
+          "default": 255
+        }
+      ]
+    },
+    "bm8563": {
+      "label": "BM8563 real-time clock (PCF8563-compatible)",
+      "category": "rtc",
+      "interfaces": [
+        "i2c"
+      ],
+      "sources": [
+        "rtc/bm8563/bm8563.cpp"
+      ],
+      "headers": [
+        "rtc/bm8563/bm8563.h"
+      ],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32s3"
+          ],
+          "bindingSources": [
+            "chip_bindings/rtc/bm8563.cpp"
+          ]
+        }
+      },
+      "configuration": []
+    },
+    "ns4168": {
+      "label": "NS4168 I2S class-D amplifier (with optional I2S MEMS microphone)",
+      "category": "audio",
+      "interfaces": [
+        "i2s"
+      ],
+      "sources": [],
+      "headers": [
+        "audio/ns4168/ns4168.h"
+      ],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32s3",
+            "esp32p4"
+          ],
+          "bindingSources": [
+            "chip_bindings/audio/ns4168.cpp"
+          ],
+          "requires": [
+            "esp_driver_i2s"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "pins.bclk",
+          "label": "I2S bit-clock pin",
+          "type": "pin"
+        },
+        {
+          "path": "pins.ws",
+          "label": "I2S word-select pin",
+          "type": "pin"
+        },
+        {
+          "path": "pins.dout",
+          "label": "I2S data-out pin",
+          "type": "pin"
+        },
+        {
+          "path": "pins.micBclk",
+          "label": "Microphone bit-clock pin",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "pins.micWs",
+          "label": "Microphone word-select pin",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "pins.micDin",
+          "label": "Microphone data-in pin",
+          "type": "pin",
+          "optional": true
+        }
+      ]
+    },
+    "elecrow_board_control": {
+      "label": "Elecrow CrowPanel Advance board control (STC8H1K28 MCU at 0x30 on V1.3+, PCA9557 at 0x18 on V1.0-V1.2, probed at boot)",
+      "category": "expander",
+      "interfaces": [
+        "i2c"
+      ],
+      "sources": [],
+      "headers": [
+        "expanders/tca9554/tca9554.h",
+        "expanders/pca9557/pca9557.h"
+      ],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32s3"
+          ],
+          "bindingSources": [
+            "chip_bindings/expanders/elecrow_board_control.cpp"
+          ]
+        }
+      },
+      "configuration": []
+    },
+    "elecrow_stc8h1k17": {
+      "label": "Elecrow CrowPanel Advanced ESP32-P4 board control (STC8H1K17 MCU at 0x2F: backlight PWM, amplifier shutdown, camera reset, battery gauge)",
+      "category": "expander",
+      "interfaces": [
+        "i2c"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32p4"
+          ],
+          "bindingSources": [
+            "chip_bindings/expanders/elecrow_stc8h1k17.cpp"
+          ]
+        }
+      },
+      "configuration": []
+    },
+    "elecrow_stc8h1k17_battery": {
+      "label": "Elecrow CrowPanel Advanced ESP32-P4 battery gauge (read from the STC8H1K17 board-control MCU; needs chips.expander elecrow_stc8h1k17)",
+      "category": "power",
+      "interfaces": [
+        "i2c"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32p4"
+          ],
+          "bindingSources": [
+            "chip_bindings/power/elecrow_stc8h1k17.cpp"
+          ]
+        }
+      },
+      "configuration": []
+    },
+    "jd9165": {
+      "label": "JD9165 TFT LCD controller (MIPI-DSI video mode)",
+      "category": "display",
+      "interfaces": [
+        "mipi-dsi"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32p4"
+          ],
+          "bindingSources": [
+            "chip_bindings/displays/rgb_panel.cpp"
+          ],
+          "requires": [
+            "esp_driver_ledc"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "width",
+          "label": "Display width",
+          "type": "integer",
+          "min": 1,
+          "max": 4096
+        },
+        {
+          "path": "height",
+          "label": "Display height",
+          "type": "integer",
+          "min": 1,
+          "max": 4096
+        }
+      ]
+    },
+    "st7102": {
+      "label": "ST7102 TFT LCD controller (MIPI-DSI video mode)",
+      "category": "display",
+      "interfaces": [
+        "mipi-dsi"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32p4"
+          ],
+          "bindingSources": [
+            "chip_bindings/displays/rgb_panel.cpp"
+          ],
+          "requires": [
+            "esp_driver_ledc"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "width",
+          "label": "Display width",
+          "type": "integer",
+          "min": 1,
+          "max": 4096
+        },
+        {
+          "path": "height",
+          "label": "Display height",
+          "type": "integer",
+          "min": 1,
+          "max": 4096
+        }
+      ]
+    },
+    "cst3530": {
+      "label": "CST3530 capacitive touch controller",
+      "category": "touch",
+      "interfaces": [
+        "i2c"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32p4"
+          ],
+          "bindingSources": [
+            "chip_bindings/touch/cst3530.cpp"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "pins.reset",
+          "label": "Touch reset pin (leave unset when an I/O expander drives it)",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "pins.interrupt",
+          "label": "Touch interrupt pin",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "swapXy",
+          "label": "Swap the touch X and Y axes",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "path": "mirrorX",
+          "label": "Mirror the touch X axis",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "path": "mirrorY",
+          "label": "Mirror the touch Y axis",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    },
+    "gc9b72": {
+      "label": "GC9B72 LCD display controller",
+      "category": "display",
+      "interfaces": [
+        "qspi"
+      ],
+      "sources": [],
+      "headers": [
+        "displays/gc9b72/gc9b72.h"
+      ],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32s31"
+          ],
+          "bindingSources": [
+            "chip_bindings/displays/gc9b72.cpp"
+          ],
+          "requires": [
+            "esp_driver_ledc",
+            "esp_driver_spi"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "width",
+          "label": "Display width",
+          "type": "integer",
+          "min": 1,
+          "max": 4096
+        },
+        {
+          "path": "height",
+          "label": "Display height",
+          "type": "integer",
+          "min": 1,
+          "max": 4096
+        },
+        {
+          "path": "spiHost",
+          "label": "SPI host",
+          "type": "choice",
+          "values": [
+            "spi2",
+            "spi3"
+          ],
+          "default": "spi2"
+        },
+        {
+          "path": "rotation",
+          "label": "Rotation of the glass in its housing, in degrees",
+          "type": "choice",
+          "values": [
+            0,
+            180
+          ],
+          "default": 0
+        },
+        {
+          "path": "pins.cs",
+          "label": "Chip-select pin",
+          "type": "pin"
+        },
+        {
+          "path": "pins.pclk",
+          "label": "Pixel-clock pin",
+          "type": "pin"
+        },
+        {
+          "path": "pins.data0",
+          "label": "QSPI data 0 pin",
+          "type": "pin"
+        },
+        {
+          "path": "pins.data1",
+          "label": "QSPI data 1 pin",
+          "type": "pin"
+        },
+        {
+          "path": "pins.data2",
+          "label": "QSPI data 2 pin",
+          "type": "pin"
+        },
+        {
+          "path": "pins.data3",
+          "label": "QSPI data 3 pin",
+          "type": "pin"
+        },
+        {
+          "path": "pins.reset",
+          "label": "Display reset pin",
+          "type": "pin"
+        },
+        {
+          "path": "pins.te",
+          "label": "Tearing-effect pin",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "tePullUp",
+          "label": "Pull the tearing-effect pin up inside the MCU",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "path": "pins.backlight",
+          "label": "Backlight PWM pin",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "backlightPwmHz",
+          "label": "Backlight PWM frequency in hertz",
+          "type": "integer",
+          "min": 100,
+          "max": 100000,
+          "default": 25000
+        }
+      ]
+    },
+    "cst826": {
+      "label": "CST826 capacitive touch controller",
+      "category": "touch",
+      "interfaces": [
+        "i2c"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32s31"
+          ],
+          "bindingSources": [
+            "chip_bindings/touch/cst826.cpp"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "pins.reset",
+          "label": "Touch reset pin",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "pins.interrupt",
+          "label": "Touch interrupt pin",
+          "type": "pin",
+          "optional": true
+        },
+        {
+          "path": "swapXy",
+          "label": "Swap the touch X and Y axes",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "path": "mirrorX",
+          "label": "Mirror the touch X axis",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "path": "mirrorY",
+          "label": "Mirror the touch Y axis",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    },
+    "adc_battery": {
+      "label": "Battery voltage on an ADC pin",
+      "category": "power",
+      "interfaces": [
+        "adc"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32s31"
+          ],
+          "bindingSources": [
+            "chip_bindings/power/adc_battery.cpp"
+          ],
+          "requires": [
+            "esp_adc"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "pins.sense",
+          "label": "ADC pin the divided battery voltage arrives on",
+          "type": "pin"
+        },
+        {
+          "path": "dividerMilli",
+          "label": "Battery voltage over pin voltage, times 1000",
+          "type": "integer",
+          "min": 1000,
+          "max": 20000,
+          "default": 2000
+        }
+      ]
+    },
+    "m5ioe1": {
+      "label": "M5Stack M5IOE1 I2C I/O expander (14 lines, 4 PWM channels)",
+      "category": "expander",
+      "interfaces": [
+        "i2c"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32p4"
+          ],
+          "bindingSources": [
+            "chip_bindings/expanders/m5ioe1.cpp"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "address",
+          "label": "7-bit I2C address",
+          "type": "integer",
+          "min": 8,
+          "max": 119,
+          "default": 111
+        },
+        {
+          "path": "initialDirections",
+          "label": "Input pin mask, P1-P14 (bit 0 = P1)",
+          "type": "integer",
+          "min": 0,
+          "max": 16383,
+          "default": 16383
+        },
+        {
+          "path": "initialOutputs",
+          "label": "P1-P14 levels latched at boot (bit mask)",
+          "type": "integer",
+          "min": 0,
+          "max": 16383,
+          "default": 0
+        }
+      ]
+    },
+    "m5pm1": {
+      "label": "M5Stack M5PM1 power-management controller",
+      "category": "power",
+      "interfaces": [
+        "i2c"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32p4"
+          ],
+          "bindingSources": [
+            "chip_bindings/power/m5pm1.cpp"
+          ]
+        }
+      },
+      "configuration": []
     }
   }
 }

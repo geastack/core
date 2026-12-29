@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "host/event_loop.h"
 #include "host/rtc.h"
+#include "text_lines.h"
 
 #include <atomic>
 #include <algorithm>
@@ -8,7 +10,6 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
-#include <sstream>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -129,8 +130,8 @@ MediaSection mediaSection(const std::string& sdp, const std::string& kind) {
   MediaSection section;
   bool inSection = false, inMedia = false;
   std::string sessionDirection = "sendrecv", line;
-  std::istringstream lines(sdp);
-  while (std::getline(lines, line)) {
+  LineReader lines(sdp);
+  while (lines.next(line)) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
     if (line.rfind("m=", 0) == 0) {
       if (inSection) break;
@@ -209,6 +210,7 @@ void enqueue_internal(PendingEvent ev) {
 #endif
   std::lock_guard<std::mutex> lock(queueMutex());
   eventQueue().push_back(std::move(ev));
+  gea::host::wakeApplication();
 }
 
 }  // namespace
@@ -253,6 +255,7 @@ __attribute__((weak)) void platform_request_description(NativeRtcPeerHandle id, 
   try { result->sdp = offer ? platform_create_offer(id) : platform_create_answer(id); }
   catch (const std::exception& error) { result->error = error.what(); }
   result->ready.store(true, std::memory_order_release);
+  gea::host::wakeApplication();
 }
 
 #endif
@@ -531,10 +534,10 @@ std::string describeLocalStreams(uint32_t handle, const std::string& sdp) {
     }
   }
   if (attributes.empty()) return sdp;
-  std::istringstream input(sdp);
+  LineReader input(sdp);
   std::string output, line;
   bool audio = false, media = false;
-  while (std::getline(input, line)) {
+  while (input.next(line)) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
     if (line.rfind("a=msid-semantic:", 0) == 0) continue;
     if (!media && line.rfind("m=", 0) == 0) {

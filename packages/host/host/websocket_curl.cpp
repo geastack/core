@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Linux desktop provider: link a WebSocket-enabled libcurl >= 7.86.
+// Linux desktop provider: link libcurl >= 7.86. Without ws/wss in the linked
+// libcurl (Debian 12's 7.88.1) it still builds, and connections fail at runtime.
 #if defined(__linux__) || defined(GEA_TEST_CURL_WEBSOCKET)
 #include "host/websocket_platform.h"
 #include <atomic>
@@ -16,7 +17,7 @@
 #include <sys/socket.h>
 #endif
 #if LIBCURL_VERSION_NUM < 0x075600
-#error "Desktop WebSocket requires libcurl >= 7.86 with ws/wss enabled"
+#error "Desktop WebSocket requires libcurl >= 7.86"
 #endif
 namespace gea::host::websocket::curl_transport {
 using Clock = std::chrono::steady_clock;
@@ -69,6 +70,8 @@ struct State {
   std::string url, protocols, headers;
   std::mutex mutex;
   std::deque<std::string> outgoing;
+  // Parallel to `outgoing`: true where the entry goes out as a binary frame.
+  std::deque<bool> outgoingBinary;
   std::size_t bytes = 0, entries = 0;
   TextProducer producer;
   std::atomic<bool> stop{false}, closing{false}, opened{false}, finished{false};
@@ -86,7 +89,7 @@ struct State {
       transport_close(handle, 1006, "WebSocket transport failed");
     }
   }
-  bool enqueue(std::string text) {
+  bool enqueue(std::string text, bool binary = false) {
     std::lock_guard lock(mutex);
     if (!opened.load() || closing.load() || stop.load())
       return false;
@@ -95,6 +98,7 @@ struct State {
     bytes += text.size();
     ++entries;
     outgoing.push_back(std::move(text));
+    outgoingBinary.push_back(binary);
     return true;
   }
   void run();
@@ -139,6 +143,7 @@ void State::run() {
       {
         std::lock_guard lock(s.mutex);
         s.outgoing.clear();
+        s.outgoingBinary.clear();
         retired = std::move(s.producer);
         s.bytes = s.entries = 0;
       }
@@ -239,7 +244,7 @@ void State::run() {
     }
     std::string active, message, control;
     std::size_t sentAt = 0, frameAt = 0;
-    bool haveActive = false, messageOpen = false;
+    bool haveActive = false, messageOpen = false, activeBinary = false;
     int messageType = 0;
     bool closeSent = false;
     auto sendDeadline = Clock::now(), closeDeadline = Clock::time_point::max();
@@ -296,20 +301,22 @@ void State::run() {
         if (!outgoing.empty()) {
           active = std::move(outgoing.front());
           outgoing.pop_front();
+          activeBinary = outgoingBinary.front();
+          outgoingBinary.pop_front();
           sentAt = 0;
           haveActive = true;
           sendDeadline = Clock::now() + std::chrono::seconds(10);
         }
       }
       if (haveActive) {
-        if (!utf8(active)) {
+        if (!activeBinary && !utf8(active)) {
           fail("WebSocket text must be valid UTF-8");
           return;
         }
         std::size_t sent = 0;
         const auto rc =
             curl_ws_send(c.easy, active.data() + sentAt, active.size() - sentAt,
-                         &sent, 0, CURLWS_TEXT);
+                         &sent, 0, activeBinary ? CURLWS_BINARY : CURLWS_TEXT);
         if (rc != CURLE_OK && rc != CURLE_AGAIN) {
           fail("WebSocket send failed");
           return;
@@ -332,7 +339,12 @@ void State::run() {
       }
       char buffer[16384];
       std::size_t received = 0;
+#if LIBCURL_VERSION_NUM >= 0x080200
       const curl_ws_frame *meta = nullptr;
+#else
+      // curl_ws_recv took a non-const frame pointer until 8.2.0.
+      curl_ws_frame *meta = nullptr;
+#endif
       const auto rc =
           curl_ws_recv(c.easy, buffer, sizeof(buffer), &received, &meta);
       if (rc == CURLE_OK && meta) {
@@ -511,6 +523,11 @@ std::size_t platform_buffered(NativeWebSocketHandle h) {
 void platform_send(NativeWebSocketHandle h, const std::string &text) {
   auto s = curl_transport::find(h);
   if (!s || !s->enqueue(text))
+    throw std::runtime_error("WebSocket is not open");
+}
+void platform_send_binary(NativeWebSocketHandle h, const std::string &bytes) {
+  auto s = curl_transport::find(h);
+  if (!s || !s->enqueue(bytes, true))
     throw std::runtime_error("WebSocket is not open");
 }
 void platform_close(NativeWebSocketHandle h) {

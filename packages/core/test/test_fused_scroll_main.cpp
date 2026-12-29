@@ -45,11 +45,18 @@ static void testScroll(bool fusedClip) {
   }
   document.mount(root, 80, 80);
   document.refresh(root, 80, 80);
-  // Poison the unused framebuffer so a scroll blit cannot accidentally pass.
+  // While the engine holds the framebuffer stale (fused frames never write it),
+  // poison it, so a scroll blit from it cannot accidentally pass. While it
+  // holds it current (a scroll frame repainted it), it must match the panel.
   auto &tree = Tree::instance();
   for (int scroll : {17, 39, 72, 93, 61, 28, 0}) {
-    gea::platform::display::Display::fillRect(0, 0, 80, 80, 0x001f);
-    gea::platform::display::Display::canvas()->resetDirty();
+    if (fusedFramebufferStale()) {
+      gea::platform::display::Display::fillRect(0, 0, 80, 80, 0x001f);
+      gea::platform::display::Display::canvas()->resetDirty();
+    } else {
+      for (int y = 0; y < 80; ++y)
+        for (int x = 0; x < 80; ++x) assert(displayPixelAt(x, y) == presentedPixelAt(x, y));
+    }
     auto &node = tree.node(list.id());
     if (fusedClip) {
       for (auto &row : rows) row.style().top(-scroll);

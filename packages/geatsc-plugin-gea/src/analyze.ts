@@ -8,7 +8,7 @@ import ts from 'typescript'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import type { HostBindingAnalysisPatch } from './types.js'
-import { nodeAnalysisVersion, addNodeFeatures, addUnknownNodeFeatures } from './analyze-nodes.js'
+import { nodeAnalysisVersion, videoNodeAnalysisVersion, svgNodeAnalysisVersion, addNodeFeatures, addUnknownNodeFeatures } from './analyze-nodes.js'
 import { cssRangeObserver } from './analyze-css-ranges.js'
 import { cssAnalysisVersion, cssUsageObserver, addUnknownCssFeatures } from './analyze-css.js'
 import { addRendererFeatures, addUnknownRendererFeatures, rendererAnalysisVersion, rendererOcclusionAnalysisVersion, rendererVariableAnalysis } from './analyze-renderer.js'
@@ -33,7 +33,7 @@ export function capabilitiesToAnalyzePatch(capabilities: string[]): HostBindingA
 // connection with "No server verification option set".
 export function analyzeSourceHostBindings(entry: string): HostBindingAnalysisPatch {
   const bindings = new Set<string>()
-  const features = new Set<string>([rendererAnalysisVersion, rendererOcclusionAnalysisVersion, cssAnalysisVersion, nodeAnalysisVersion, nodeAuxVersion])
+  const features = new Set<string>([rendererAnalysisVersion, rendererOcclusionAnalysisVersion, cssAnalysisVersion, nodeAnalysisVersion, videoNodeAnalysisVersion, svgNodeAnalysisVersion, nodeAuxVersion])
   const discovery = discoverSourceFiles(entry)
   const classSources = new Map<string, string>()
   let classUnknown = discovery.unknown
@@ -61,7 +61,7 @@ export function analyzeSourceHostBindings(entry: string): HostBindingAnalysisPat
     addBindingsForGeaEmbeddedImports(text, bindings)
     addBindingsForEmbeddedHostNames(text, bindings)
     addBindingsForHostGlobals(text, bindings)
-    addMediaCapabilities(file, text, bindings, features)
+    addRuntimeCapabilities(file, text, bindings, features)
     addFeaturesForUrlSchemes(text, features)
     if (analyzeWorkerModules(file, text).realms) features.add('worker-realms')
     addRendererFeatures(file, text, features, observer, variables)
@@ -74,6 +74,7 @@ export function analyzeSourceHostBindings(entry: string): HostBindingAnalysisPat
     features.add(`node-class-storage-v1-${classCapacity}`)
   }
   features.add('runtime-analysis-v1')
+  if (!discovery.unknown) features.add(deviceIoAnalysisVersion)
   if (inferCanvasOnly(literalSources, discovery.unknown || discovery.runtimeUnknown)) features.add('runtime-canvas-only')
   variables.finish()
   css.finish()
@@ -98,6 +99,10 @@ const importBindingNames = new Map<string, string>([
   ['Apps', 'apps'],
   ['BLE', 'ble'],
   ['BLEServer', 'ble'],
+  // The same controller under its lowercase export name.
+  ['bluetooth', 'ble'],
+  // Phone notification sync runs on the NimBLE stack.
+  ['PhoneLink', 'ble'],
   ['WiFi', 'wifi'],
   // The device HTTP server runs on lwip; importing `http` pulls in the same
   // WiFi/network bring-up binding so the TCP/IP stack is initialized.
@@ -110,8 +115,22 @@ const importBindingNames = new Map<string, string>([
   ['Input', 'input'],
   ['audioContext', 'audio'],
   ['loadImage', 'image'],
+  // Flash-backed file I/O. On a PSRAM-stack app task it runs on the
+  // internal-stack worker, which the board reserves at boot only for apps
+  // that carry this binding.
+  ['Files', 'storage'],
+  ['loadImageFile', 'storage'],
+  ['writeCacheFile', 'storage'],
+  ['readCacheFile', 'storage'],
+  ['removeCacheFile', 'storage'],
+  ['readFileRange', 'storage'],
+  ['listCacheFiles', 'storage'],
   ['Camera', 'camera'],
   ['CameraView', 'camera'],
+  // The app-facing I2C bus and deep sleep (host/device_io.h): the firmware
+  // links the device I/O host only for apps that use one of them.
+  ['I2C', 'i2c'],
+  ['Power', 'power'],
 ])
 
 const embeddedHostNamePrefixes: Array<[prefix: string, binding: string]> = [
@@ -122,9 +141,17 @@ const embeddedHostNamePrefixes: Array<[prefix: string, binding: string]> = [
   ['__gea_Display', 'display'],
   ['__gea_Memory', 'memory'],
   ['__gea_Camera', 'camera'],
+  ['__gea_PhoneLink', 'ble'],
+  ['__gea_Files', 'storage'],
+  ['__gea_I2C', 'i2c'],
+  ['__gea_DevicePower', 'power'],
 ]
 
-const namespaceImportBindings = ['apps', 'audio', 'ble', 'camera', 'display', 'image', 'imu', 'memory', 'wifi']
+const namespaceImportBindings = ['apps', 'audio', 'ble', 'camera', 'display', 'i2c', 'image', 'imu', 'memory', 'power', 'storage', 'wifi']
+// Absence of the i2c and power bindings proves the app reaches no device I/O
+// only when this marker is present and every source was seen; older analyzers
+// and opaque programs keep the device I/O host linked.
+export const deviceIoAnalysisVersion = 'device-io-analysis-v1'
 // Property access (`document.` / `document[`), plus VALUE positions: an
 // interface cast (`document as unknown as EventSourceLike` — sky-hop-canvas
 // bindInput's whole DOM usage) and argument/assignment positions. Without the
@@ -150,6 +177,8 @@ function addBindingsForGeaEmbeddedImports(text: string, bindings: Set<string>): 
       if (binding) bindings.add(binding)
     }
   }
+  // The ECMA-419 spelling of the same bus.
+  if (/\bfrom\s+['"]embedded:io\/i2c['"]/.test(text)) bindings.add('i2c')
 }
 
 // `fetch(...)` and `new WebSocket(...)` are globals, never imports, so the
@@ -159,8 +188,15 @@ const hostGlobalCalls: Array<[pattern: RegExp, binding: string]> = [
   [/(?<![.\w$])fetch\s*\(/, 'fetch'],
   [/(?<![.\w$])new\s+WebSocket\s*\(/, 'websocket'],
   [/(?<![.\w$])new\s+(?:window\.|globalThis\.)?RTCPeerConnection\s*\(/, 'rtc'],
+  // `navigator.bluetooth` is the same controller as the `BLE` import.
+  [/(?<![.\w$])navigator\s*\.\s*bluetooth\b/, 'ble'],
   [/(?<![.\w$])navigator\s*\.\s*mediaDevices\s*\.\s*getUserMedia\s*\(/, 'audio'],
+  [/(?<![.\w$])navigator\s*\.\s*mediaDevices\s*\.\s*enumerateDevices\s*\(/, 'audio'],
   [/(?<![.\w$])new\s+(?:window\.|globalThis\.)?(?:AudioContext|PcmAudioStream)\s*\(/, 'audio'],
+  // `localStorage` is a browser global backed by flash; MediaRecorder writes
+  // its recording to a file.
+  [/(?<![.\w$])(?:window\.|globalThis\.)?localStorage\s*(?:\.|\[)/, 'storage'],
+  [/(?<![.\w$])new\s+(?:window\.|globalThis\.)?MediaRecorder\s*\(/, 'storage'],
 ]
 
 // A file that declares its own `fetch` (a class method, or a wrapper such as
@@ -177,9 +213,80 @@ function addBindingsForHostGlobals(text: string, bindings: Set<string>): void {
   }
 }
 
-function addMediaCapabilities(file: string, text: string, bindings: Set<string>, features: Set<string>): void {
+// Hardware the firmware links only for a program that uses the value. A core
+// namespace handed on whole selects the two LoRa radios and nothing else here:
+// the Bluetooth speaker excludes Bluetooth LE from the build, so an app must
+// name it.
+const valueSelectedBindings = new Map<string, string>([
+  ['LoRa', 'lora'],
+  ['LoRaWAN', 'lorawan'],
+  ['EspNow', 'espnow'],
+  ['Ieee802154', 'ieee802154'],
+  ['UsbDrive', 'usb-drive'],
+  ['BluetoothSpeaker', 'bluetooth-speaker'],
+])
+
+function addRuntimeCapabilities(file: string, text: string, bindings: Set<string>, features: Set<string>): void {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
+  // Resolve radio imports before walking value references. An unused import,
+  // a type, or a label containing "LoRa" must not initialize the transceiver.
+  const radios = new Map<string, string>()
+  const namespaces = new Set<string>()
+  const radioBinding = (name: string) => valueSelectedBindings.get(name)
+  for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue
+    const spec = statement.moduleSpecifier
+    if (!spec || !ts.isStringLiteral(spec) || !['@geastack/core', '@geajs/core', 'gea-embedded'].includes(spec.text)) continue
+    if (ts.isExportDeclaration(statement)) {
+      if (statement.isTypeOnly) continue
+      if (statement.exportClause && ts.isNamedExports(statement.exportClause)) {
+        for (const item of statement.exportClause.elements) {
+          const binding = radioBinding((item.propertyName ?? item.name).text)
+          if (binding && !item.isTypeOnly) bindings.add(binding)
+        }
+      } else {
+        bindings.add('lora')
+        bindings.add('lorawan')
+      }
+      continue
+    }
+    const clause = statement.importClause
+    if (!clause?.namedBindings || clause.isTypeOnly) continue
+    if (ts.isNamespaceImport(clause.namedBindings)) namespaces.add(clause.namedBindings.name.text)
+    else for (const item of clause.namedBindings.elements) {
+      const binding = radioBinding((item.propertyName ?? item.name).text)
+      if (binding && !item.isTypeOnly) radios.set(item.name.text, binding)
+    }
+  }
+  // getUserMedia defaults echoCancellation to true, so only a literal
+  // `echoCancellation: false` on every microphone request opts the app out
+  // of the automatic AEC pipeline (and its 16 kHz device clock).
+  let captures = 0
+  let capturesWithoutEcho = 0
+  const disablesEchoCancellation = (property: ts.ObjectLiteralElementLike | undefined): boolean => {
+    if (!property || !ts.isPropertyAssignment(property) || !ts.isObjectLiteralExpression(property.initializer)) return false
+    const echo = property.initializer.properties.find(member => member.name && member.name.getText(source).replace(/['"]/g, '') === 'echoCancellation')
+    return Boolean(echo && ts.isPropertyAssignment(echo) && echo.initializer.kind === ts.SyntaxKind.FalseKeyword)
+  }
   const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isTypeNode(node)) return
+    if (ts.isIdentifier(node) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)) {
+      const binding = radios.get(node.text) ?? (node.text.startsWith('__gea_') ? radioBinding(node.text.slice(6)) : undefined)
+      if (binding) bindings.add(binding)
+      if (namespaces.has(node.text)) {
+        const parent = node.parent
+        const member = ts.isPropertyAccessExpression(parent) ? parent.name.text :
+          ts.isElementAccessExpression(parent) && ts.isStringLiteral(parent.argumentExpression) ? parent.argumentExpression.text : undefined
+        if (member === undefined) {
+          // A namespace escaping to another function may expose either API.
+          bindings.add('lora')
+          bindings.add('lorawan')
+        } else {
+          const selected = radioBinding(member)
+          if (selected) bindings.add(selected)
+        }
+      }
+    }
     if (ts.isCallExpression(node) && node.expression.getText(source) === 'navigator.mediaDevices.getUserMedia') {
       const constraints = node.arguments[0]
       for (const kind of ['audio', 'video']) {
@@ -190,7 +297,11 @@ function addMediaCapabilities(file: string, text: string, bindings: Set<string>,
           (property && (!ts.isPropertyAssignment(property) || property.initializer.kind !== ts.SyntaxKind.FalseKeyword))
         if (requested) {
           if (kind === 'video') bindings.add('camera')
-          else features.add('audio-capture')
+          else {
+            features.add('audio-capture')
+            captures++
+            if (disablesEchoCancellation(property)) capturesWithoutEcho++
+          }
         }
       }
     }
@@ -200,6 +311,8 @@ function addMediaCapabilities(file: string, text: string, bindings: Set<string>,
     ts.forEachChild(node, visit)
   }
   visit(source)
+  if (captures > 0 && captures === capturesWithoutEcho) features.add('audio-capture-without-echo-cancellation')
+  else if (captures > 0) features.add('audio-capture-echo-cancellation')
 }
 
 // Only a quoted `https://` counts: a bare one is almost always a comment
@@ -274,6 +387,10 @@ function buildSourceAliases(entry: string): SourceAlias[] {
   }
   aliases.push({ find: /^three$/, replacement: () => path.join(geaThreeSrcDir, 'Three.ts') })
   aliases.push({ find: /^three\/src\/(.+)\.js$/, replacement: (m) => path.join(geaThreeSrcDir, `${m[1]}.ts`) })
+  aliases.push({
+    find: /^three\/(?:addons|examples\/jsm)\/(.+)\.js$/,
+    replacement: (m) => path.join(geaThreeSrcDir, `addons/${m[1]}.ts`),
+  })
   try {
     appRequire.resolve('troika-three-text')
     const troika = fs.realpathSync(appRequire.resolve('@geastack/native-webgl-angle/troika-three-text'))
@@ -332,6 +449,16 @@ function discoverSourceFiles(entry: string): { files: string[]; unknown: boolean
       // Framework host imports do not inject renderer instructions. Other
       // external code may supply styles/components we cannot inspect here.
       if (/^(?:gea-embedded|@geastack\/(?:core|engine)|@geajs\/core)(?:\/|$)/.test(specifier)) continue
+      // The ECMA-419 I2C module is the same host binding as `I2C`.
+      if (specifier === 'embedded:io/i2c') continue
+      // `?raw` imports a file's text as one string: data, like imported JSON,
+      // whatever the file's own type is. Its use as markup or CSS is still
+      // observed at the call site.
+      const raw = specifier.endsWith('?raw') && specifier.slice(0, -'?raw'.length)
+      if (raw) {
+        if (!(raw.startsWith('.') ? resolveRelativeModule(resolved, raw) : resolvePackageModule(resolved, raw))) unknown = true
+        continue
+      }
       const aliased = aliasedModule(aliases, specifier)
       const dependency = aliased ?? (specifier.startsWith('.') ? resolveRelativeModule(resolved, specifier) : resolvePackageModule(resolved, specifier))
       if (dependency) visit(dependency)
@@ -363,8 +490,13 @@ function moduleSpecifiers(file: string, text: string): string[] {
     specifiers.push(expression && ts.isStringLiteralLike(expression) ? expression.text : '')
   }
   const visit = (node: ts.Node): void => {
-    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) add(node.moduleSpecifier)
-    if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) add(node.moduleReference.expression)
+    // A type-only declaration is erased. Following it would, for example,
+    // link the HTTPS stack for a camera that only names a loader's types.
+    // Keep side-effect imports and ordinary declarations with inline type
+    // specifiers, which can still execute the imported module.
+    if (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly) add(node.moduleSpecifier)
+    if (ts.isExportDeclaration(node) && !node.isTypeOnly && node.moduleSpecifier) add(node.moduleSpecifier)
+    if (ts.isImportEqualsDeclaration(node) && !node.isTypeOnly && ts.isExternalModuleReference(node.moduleReference)) add(node.moduleReference.expression)
     if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
         (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) add(node.arguments[0])
     ts.forEachChild(node, visit)

@@ -63,6 +63,11 @@ public:
 	// subsequent frames instead of re-running the glyph rasterizer. Toggled from
 	// TS via Display.setTextRasterCache(boolean).
 	static void setTextRasterCacheEnabled(bool enabled);
+	// Forgets every cached text raster (they are keyed by font data address,
+	// which a replaced program reuses for different fonts).
+	static void invalidateTextRasterCache();
+	// Frees the rounded-rect coverage tables no frame is using (an app unmounting).
+	static void releaseShapeCaches();
 	static bool textRasterCacheEnabled();
 	// Pre-packed glyph stamping opt-in (packed 4bpp targets; no-op elsewhere).
 	// The app declares text always draws over ONE solid color (0xRRGGBB);
@@ -100,6 +105,7 @@ public:
 	// independent of the current clip; writes obey the clip and mark the logical
 	// pixel dirty. Writes replace exactly (they do not apply global alpha).
 	pixel::native_t readPixelNative(int x, int y) const;
+	void replacePixelUnclipped(int x, int y, pixel::native_t value);
 	void writePixelNativeExact(int x, int y, pixel::native_t value);
 
 	// Software-scroll register: rotates the logical → physical row mapping
@@ -117,13 +123,30 @@ public:
 	int scrollOffsetY() const { return scrollOffsetY_; }
 	int scrollRegionY() const { return regionY_; }
 	int scrollRegionH() const { return regionH_; }
+	// A panel that scans its rows bottom-up (GEA_EMBEDDED_DISPLAY_FLIP_ROWS)
+	// has the framebuffer canvas store them flipped: after the scroll region's
+	// mapping, logical row y lands at physical row height - 1 - y. Only a canvas
+	// bound to scanout memory turns this on, and bindPixels turns it off again.
+	void setFlipRows(bool flip) {
+#if GEA_EMBEDDED_DISPLAY_FLIP_ROWS
+		flipRows_ = flip;
+#else
+		(void)flip;
+#endif
+	}
+	bool flipRows() const { return flipRows_; }
 	int rowToPhysical(int y) const {
-		if (regionH_ <= 0) return y;
-		if (y < regionY_ || y >= regionY_ + regionH_) return y;
-		int rel = (y - regionY_) + scrollOffsetY_;
-		rel %= regionH_;
-		if (rel < 0) rel += regionH_;
-		return regionY_ + rel;
+		int phys = y;
+		if (regionH_ > 0 && y >= regionY_ && y < regionY_ + regionH_) {
+			int rel = (y - regionY_) + scrollOffsetY_;
+			rel %= regionH_;
+			if (rel < 0) rel += regionH_;
+			phys = regionY_ + rel;
+		}
+#if GEA_EMBEDDED_DISPLAY_FLIP_ROWS
+		if (flipRows_) phys = height_ - 1 - phys;
+#endif
+		return phys;
 	}
 #if GEA_PIXEL_STORAGE_PACKED
 	// Base of a physical row's packed bytes (sub-byte framebuffers only — GRAY4
@@ -178,6 +201,15 @@ public:
 
 	void setGlobalAlpha(std::uint8_t alpha);
 	std::uint8_t globalAlpha() const;
+	// The next scaled draws of an opaque image mix it with `color` at
+	// `amount`/255 before scaling it (0: none) -- the image shown at a
+	// brightness, as a fade to `color` shows it. Full draws and draws of a part
+	// (under a clip) give the same pixels.
+	void setImageTint(pixel::native_t color, std::uint8_t amount)
+	{
+		imageTintColor_ = color;
+		imageTint_ = amount;
+	}
 
 	void clear(pixel::native_t color);
 	void clearRect(int x, int y, int w, int h);
@@ -221,8 +253,11 @@ public:
 	void drawTextFontFamilyRotated90(const char *text, int lx, int ly, pixel::native_t color, int family_id, int size_px);
 	void drawTextFontFamilyOnBackground(const char *text, int x, int y, pixel::native_t color,
 	                                    int family_id, int size_px, pixel::native_t background);
-	int measureTextFontFamily(const char *text, int family_id, int size_px);
-	int measureTextInkCenterFontFamily(const char *text, int family_id, int size_px);
+	// Font metrics only: no pixels or canvas state, so callers need no surface.
+	static int measureTextFontFamily(const char *text, int family_id, int size_px);
+	static bool measureTextInkX(const char *text, int family_id, int size_px, int &left, int &right);
+	static bool measureTextInkY(const char *text, int family_id, int size_px, int &top, int &bottom);
+	static int measureTextInkCenterFontFamily(const char *text, int family_id, int size_px);
 	static void measureTextFont(const char *text, int max_width, int font_id, int *out_w, int *out_h);
 	void fillRoundedRect(int x, int y, int w, int h, int tl, int tr, int br, int bl, pixel::native_t color);
 	void strokeRoundedRect(int x, int y, int w, int h, int tl, int tr, int br, int bl, int lw, pixel::native_t color);
@@ -236,13 +271,48 @@ public:
 	void blitPacked(const std::uint8_t *src, int src_w, int src_h, int dx, int dy);
 #endif
 	void drawImage(const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h,
-	               int dx, int dy, int dst_w, int dst_h);
+	               int dx, int dy, int dst_w, int dst_h, bool pixelDouble = false, bool bilinearBlocks = false);
 	void drawImageRotated90CW(const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h,
 	                          int dx, int dy, int dst_w, int dst_h);
 	void drawImageRounded(const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h,
 	                      int dx, int dy, int dst_w, int dst_h, int tl, int tr, int br, int bl);
 	void drawImageTiledX(const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h,
 	                     int dx, int dy, int width);
+	// Blend one logical row of anti-aliased coverage: pixel x0+i receives
+	// `color` at coverage[i] (0..255, scaled by global alpha). Honours the clip,
+	// marks the touched span dirty. The vector (SVG) rasterizer's only output.
+	// markDirty=false lets a second core blend disjoint rows concurrently; the
+	// caller then marks the region dirty once itself.
+	void blendCoverageRow(int y, int x0, int count, const std::uint8_t *coverage, pixel::native_t color,
+	                      bool markDirty = true);
+	// Direct row access for a renderer that blends whole rows itself (the
+	// vector rasterizer, whose many short runs would otherwise each pay a call):
+	// logical row y's pixels and the clip's x range [*x0, *x1], or nullptr when
+	// the row is clipped out or this canvas needs per-pixel handling (landscape
+	// rotation, packed storage, a global alpha). The caller marks dirty itself.
+	pixel::native_t *directRow(int y, int *x0, int *x1)
+	{
+#if GEA_PIXEL_STORAGE_PACKED
+		(void)y, (void)x0, (void)x1;
+		return nullptr;
+#else
+#if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+		if (landscapeRot_) return nullptr;
+#endif
+		if (!pixels_ || globalAlpha_ != 255) return nullptr;
+		const ClipRect &clip = clipStack_[clipDepth_];
+		if (y < 0 || y >= height_ || y < clip.y0 || y > clip.y1) return nullptr;
+		*x0 = clip.x0 > 0 ? clip.x0 : 0;
+		*x1 = clip.x1 < width_ - 1 ? clip.x1 : width_ - 1;
+		if (*x0 > *x1) return nullptr;
+		return &pixels_[rowToPhysical(y) * stride_];
+#endif
+	}
+	// One run of `count` pixels at a single coverage: a span fill when fully
+	// covered, else one blend per distinct destination colour. Same clip, alpha
+	// and dirty rules as blendCoverageRow.
+	void blendCoverageSpan(int y, int x0, int count, std::uint8_t coverage, pixel::native_t color,
+	                       bool markDirty = true);
 
 private:
 	void writePixel(int x, int y, pixel::native_t fg);
@@ -257,9 +327,17 @@ private:
 	// (converted once to native). fillSpanGlobalAlpha honours globalAlpha_.
 	void fillSpanColor(int phys, int x0, int count, pixel::native_t color);
 	void fillSpanGlobalAlpha(int phys, int x0, int count, pixel::native_t color);
+	// Blends `count` pixels of logical row `y` (physical row `phys`) at one alpha.
+	void blendSpanAlpha(int y, int phys, int x0, int count, pixel::native_t color, int alpha);
 	void markDirtyClipped(int x0, int y0, int x1, int y1);
 	void addDirtyRect(int x0, int y0, int x1, int y1);
 	bool fillCircleNoDirty(int cx, int cy, int r, pixel::native_t color);
+	// An opaque image resampled to dst_w x dst_h by the 2D hardware, when the
+	// target has one and the job suits it (engine/canvas_hw.h); false otherwise,
+	// with nothing drawn.
+	bool hwScaledBlit(const pixel::native_t *src, int src_w, int src_h, int dx, int dy, int dst_w, int dst_h);
+	// The image tint on the CPU: the dst box's part inside the clip mixed with it.
+	void tintRect(int dx, int dy, int dst_w, int dst_h);
 	void fillQuarterCircle(int cx, int cy, int r, int quadrant, pixel::native_t color);
 	void fillCircleBox(int x, int y, int size, pixel::native_t color);
 	void drawRasterizedText(const char *text, int x, int y, pixel::native_t color, const RasterizedFont &font);
@@ -280,6 +358,7 @@ private:
 	int regionY_ = 0;         // scroll region origin row (logical)
 	int regionH_ = 0;         // scroll region height; 0 = no region active
 	int scrollOffsetY_ = 0;   // current rotation within region; see rowToPhysical()
+	bool flipRows_ = false;    // rows stored bottom-up; see rowToPhysical()
 	pixel::native_t *pixels_ = nullptr;
 
 	int dirtyX0_ = 0;
@@ -289,6 +368,8 @@ private:
 	CanvasDirtyRect dirtyRects_[kMaxDirtyRects] = {};
 	int dirtyRectCount_ = 0;
 	std::uint8_t globalAlpha_ = 255;
+	pixel::native_t imageTintColor_ = 0;
+	std::uint8_t imageTint_ = 0;
 
 	ClipRect clipStack_[kMaxClipDepth] = {};
 	int clipDepth_ = 0;

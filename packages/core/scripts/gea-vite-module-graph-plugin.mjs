@@ -4,12 +4,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 const JS_LIKE_RE = /\.(?:mjs|cjs|js|jsx|ts|tsx)$/i
-const STATIC_ASSET_RE = /\.(?:apng|bmp|png|jpe?g|jfif|pjpeg|pjp|gif|svg|ico|webp|avif|cur|jxl|mp4|webm|ogg|mp3|wav|flac|aac|opus|mov|m4a|vtt|woff2?|eot|ttf|otf|webmanifest|pdf|txt|glb|gltf|hdr)$/i
+const STATIC_ASSET_RE = /\.(?:apng|bmp|png|jpe?g|jfif|pjpeg|pjp|gif|svg|ico|webp|avif|cur|jxl|mp4|webm|ogg|mp3|wav|flac|aac|opus|mov|m4a|vtt|woff2?|eot|ttf|otf|webmanifest|pdf|txt|glb|gltf|hdr|bin|exr|ktx2|ktx|basis|drc)$/i
 const STATIC_ASSET_MODULE_SUFFIX = '.geaassetmodule.js'
 const RAW_MODULE_SUFFIX = '.gearawmodule.js'
 const STATIC_IMPORT_RE = /\bimport\s+(?:[^'"()]*?\s+from\s*)?["']([^"']+)["']/g
 const EXPORT_FROM_RE = /\bexport\s+(?:[^'"]*?\s+from\s*)["']([^"']+)["']/g
 const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g
+const STATIC_REQUIRE_RE = /(?<![\w$.])require\s*\(\s*["']([^"']+)["']\s*\)/g
 
 // Native targets replace browser-only package surfaces with reusable native
 // packages. Keeping these aliases here makes the target choice part of Core's
@@ -70,9 +71,86 @@ export function geaAppleNativeModuleAliases(options = {}) {
 // typed TypeScript, with a native software renderer) by setting
 // `"gea": { "geaThreejs": true }` gets three's import surface redirected to
 // the port on non-apple native targets: bare `three`,
-// every `three/src/*.js` path (to its `.ts` source), and `troika-three-text`
+// every `three/src/*.js` and `three/addons/*.js` path (to its `.ts` source), and `troika-three-text`
 // (to the native atlas text, whose own `three/src` imports land on the port
 // through the same aliases).
+const GEA_THREE_PACKAGE = '@geastack/gea-threejs'
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+// An `exports` target: a path string, or the first usable condition of a
+// conditional entry (import, then default). null marks a blocked subpath.
+function exportTarget(value) {
+  if (typeof value === 'string') return value
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  for (const condition of ['import', 'default']) {
+    const target = exportTarget(value[condition])
+    if (target !== null) return target
+  }
+  return null
+}
+
+// Aliases for the port's package specifiers, from the `exports` map of the
+// package.json found at or above geaThreeSrcDir. Exact subpaths come first,
+// then patterns with the longest prefix first, as Node picks the most
+// specific match. `name` is the specifier the subpaths hang off: the package's
+// own name, or `three` for an app that imports the port as three.
+function geaThreePackageAliases(geaThreeSrcDir, name = GEA_THREE_PACKAGE) {
+  let dir = geaThreeSrcDir
+  let manifest = null
+  for (;;) {
+    const file = path.join(dir, 'package.json')
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (parsed.name === GEA_THREE_PACKAGE) {
+        manifest = { root: dir, exports: parsed.exports }
+        break
+      }
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) return []
+    dir = parent
+  }
+  // `exports` may be a bare target or a conditional entry for `.` alone.
+  const declared = manifest.exports
+  if (declared === null || declared === undefined) return []
+  const sugar = typeof declared === 'string' || (typeof declared === 'object' && !Object.keys(declared).some((key) => key.startsWith('.')))
+  const map = sugar ? { '.': declared } : declared
+  const exact = []
+  const patterns = []
+  for (const [key, value] of Object.entries(map)) {
+    const target = exportTarget(value)
+    if (target === null || !key.startsWith('.')) continue
+    const specifier = name + key.slice(1)
+    const star = key.indexOf('*')
+    if (star < 0) {
+      exact.push({ sample: specifier, alias: { find: new RegExp('^' + escapeRegExp(specifier) + '$'), replacement: path.join(manifest.root, target) } })
+      continue
+    }
+    const prefix = name + key.slice(1, star)
+    const suffix = key.slice(star + 1)
+    patterns.push({
+      prefix,
+      // A specifier the pattern matches, to test it against earlier rules.
+      sample: prefix + 'x' + (suffix || '.js'),
+      alias: {
+        find: new RegExp('^' + escapeRegExp(prefix) + '(.+)' + escapeRegExp(suffix) + '$'),
+        replacement: path.join(manifest.root, target.replace('*', '$1')),
+      },
+    })
+  }
+  patterns.sort((a, b) => b.prefix.length - a.prefix.length)
+  return [...exact, ...patterns]
+}
+
+// The rules of `entries` whose subpaths no rule in `earlier` already serves,
+// so every specifier keeps exactly one rule.
+function uncoveredAliases(entries, earlier) {
+  return entries.filter((entry) => !earlier.some((rule) => rule.find.test(entry.sample))).map((entry) => entry.alias)
+}
+
 export function geaThreeModuleAliases(options = {}) {
   const aliases = []
   if (!options.geaThreeSrcDir) return aliases
@@ -80,7 +158,22 @@ export function geaThreeModuleAliases(options = {}) {
     throw new TypeError('geaThreeSrcDir must be an absolute directory resolved from the application package boundary')
   }
   aliases.push({ find: /^three$/, replacement: path.join(options.geaThreeSrcDir, 'Three.ts') })
+  aliases.push({ find: /^three\/webgpu$/, replacement: path.join(options.geaThreeSrcDir, 'Three.WebGPU.ts') })
+  aliases.push({ find: /^three\/tsl$/, replacement: path.join(options.geaThreeSrcDir, 'Three.TSL.ts') })
+  aliases.push({ find: /^three\/addons$/, replacement: path.join(options.geaThreeSrcDir, 'addons/Addons.ts') })
   aliases.push({ find: /^three\/src\/(.+)\.js$/, replacement: path.join(options.geaThreeSrcDir, '$1.ts') })
+  // three's addons, under either of the two spellings upstream publishes.
+  aliases.push({
+    find: /^three\/(?:addons|examples\/jsm)\/(.+)\.js$/,
+    replacement: path.join(options.geaThreeSrcDir, 'addons/$1.ts'),
+  })
+  // The port's own specifiers (`@geastack/gea-threejs` and its subpaths), as its
+  // package.json `exports` map them: the build compiles a copied source tree
+  // with no node_modules beside it, so package resolution cannot find them.
+  aliases.push(...geaThreePackageAliases(options.geaThreeSrcDir).map((entry) => entry.alias))
+  // `three/<subpath>` for the port's other subpaths (three/addons-gpu/*); the
+  // upstream spellings above keep theirs.
+  aliases.push(...uncoveredAliases(geaThreePackageAliases(options.geaThreeSrcDir, 'three'), aliases))
   if (options.troikaThreeTextModule) {
     if (!path.isAbsolute(options.troikaThreeTextModule)) {
       throw new TypeError('troikaThreeTextModule must be an absolute module resolved from the application package boundary')
@@ -91,7 +184,10 @@ export function geaThreeModuleAliases(options = {}) {
 }
 
 export function geaModuleGraphPlugins(options = {}) {
-  const outDir = options.outDir || process.env.GEA_VITE_MODULE_GRAPH_OUT || ''
+  // A build driver (build-gea-vite-geatsc.mjs) states where it reads the graph
+  // through GEA_VITE_MODULE_GRAPH_OUT; that wins over the location an app's own
+  // Vite config names for its standalone runs.
+  const outDir = process.env.GEA_VITE_MODULE_GRAPH_OUT || options.outDir || ''
   if (!outDir) return []
 
   const state = {
@@ -102,6 +198,7 @@ export function geaModuleGraphPlugins(options = {}) {
     imports: new Map(),
     assets: new Map(),
     rawModules: new Map(),
+    compileFromTransformed: options.compileFromTransformed,
     // GEA_MODULE_GRAPH_ENTRY_REACHABLE_ONLY=0 keeps the unpruned graph, so a
     // build can be A/B'd against the reachability filter without editing the
     // generated vite config.
@@ -122,16 +219,20 @@ export function geaModuleGraphPlugins(options = {}) {
         // exports the emitted browser URL. The native compiler consumes source
         // snapshots instead of the browser bundle, so expose the same binding
         // through a compiler-visible synthetic JS module. Raw imports export
-        // file contents instead; other query imports retain Vite semantics.
+        // file contents instead. An explicit `?url` import asks for the same URL a
+        // plain import gets, whatever the file type -- in a library build Vite
+        // would otherwise inline it as a base64 data URL the firmware cannot
+        // serve. Other query imports (`?inline`, ...) retain Vite semantics.
         const normalizedImporter = normalizeModuleId(importer)
         const raw = source.endsWith('?raw')
-        const assetSpecifier = raw ? source.slice(0, -4) : source
+        const url = source.endsWith('?url')
+        const assetSpecifier = raw || url ? source.slice(0, -4) : source
         if (
           !importer ||
           !shouldTrackModule(normalizedImporter) ||
           assetSpecifier.includes('?') ||
           assetSpecifier.includes('#') ||
-          (!raw && !STATIC_ASSET_RE.test(assetSpecifier))
+          (!raw && !url && !STATIC_ASSET_RE.test(assetSpecifier))
         ) return null
 
         let resolvedId = ''
@@ -237,28 +338,35 @@ function writeModuleGraph(pluginContext, state) {
 
   for (const id of ids) {
     const info = pluginContext.getModuleInfo(rawIdsByNormalizedId.get(id))
+    const importedIds = normalizeIdList(info?.importedIds ?? []).filter((dependency) => live.keep.has(dependency))
     const prune = (code) => pruneDeadReExports(code, id, state, live)
     const asset = state.assets.get(id)
     const literal = asset?.url ?? state.rawModules.get(id)
     const syntheticSource = literal === undefined ? undefined : `export default ${JSON.stringify(literal)}\n`
-    const originalCode = prune(normalizeSnapshotSourceForGeatsc(state.original.get(id) ?? syntheticSource ?? readFileSource(id)))
-    const transformedCode = prune(normalizeSnapshotSourceForGeatsc(state.transformed.get(id) ?? syntheticSource))
+    // A raw import is data. Compiler markers and template code inside its
+    // string literal must survive unchanged in both snapshots.
+    const originalCode = syntheticSource ?? prune(normalizeSnapshotSourceForGeatsc(state.original.get(id) ?? readFileSource(id)))
+    const transformedCode = syntheticSource ?? prune(normalizeSnapshotSourceForGeatsc(state.transformed.get(id)))
     const originalPath = writeSnapshot(state, id, 'original', originalCode)
     const transformedPath = writeSnapshot(state, id, 'transformed', transformedCode)
     modules.push({
       id,
       file: path.isAbsolute(id) ? id : null,
       relativeFile: path.isAbsolute(id) && state.root ? path.relative(state.root, id) : null,
-      imports: (state.imports.get(id) ?? []).filter(
-        (imported) => !imported.tracked || !imported.resolvedId || live.keep.has(imported.resolvedId),
-      ),
-      importedIds: normalizeIdList(info?.importedIds ?? []).filter((dependency) => live.keep.has(dependency)),
+      imports: (state.imports.get(id) ?? []).filter((imported) => {
+        // Only report a require target that the bundler actually linked from
+        // this module. The source scan alone also sees strings and comments.
+        if (imported.kind === 'require' && !importedIds.includes(imported.resolvedId)) return false
+        return !imported.tracked || !imported.resolvedId || live.keep.has(imported.resolvedId)
+      }),
+      importedIds,
       dynamicallyImportedIds: normalizeIdList(info?.dynamicallyImportedIds ?? []).filter((dependency) => live.keep.has(dependency)),
       importers: normalizeIdList(info?.importers ?? []).filter((importer) => live.keep.has(importer)),
       isEntry: Boolean(info?.isEntry),
       hasModuleSideEffects: info?.moduleSideEffects ?? null,
       originalSource: originalPath,
       transformedSource: transformedPath,
+      ...(state.compileFromTransformed?.(id) ? { compileFromTransformed: true } : {}),
       originalBytes: originalCode === undefined ? 0 : Buffer.byteLength(originalCode),
       transformedBytes: transformedCode === undefined ? 0 : Buffer.byteLength(transformedCode),
       ...(asset ? {
@@ -495,7 +603,8 @@ async function captureResolvedImports(pluginContext, state, id, code) {
   for (const source of imports) {
     let resolvedId = null
     try {
-      const resolved = await pluginContext.resolve(source.specifier, id, { skipSelf: true })
+      const options = source.kind === 'require' ? { skipSelf: true, kind: 'require-call' } : { skipSelf: true }
+      const resolved = await pluginContext.resolve(source.specifier, id, options)
       if (resolved && !resolved.external) resolvedId = normalizeModuleId(resolved.id)
     } catch {
       resolvedId = null
@@ -515,6 +624,7 @@ function collectImportSpecifiers(code) {
   collectImportMatches(imports, seen, code, STATIC_IMPORT_RE, 'import')
   collectImportMatches(imports, seen, code, EXPORT_FROM_RE, 'export')
   collectImportMatches(imports, seen, code, DYNAMIC_IMPORT_RE, 'dynamic-import')
+  collectImportMatches(imports, seen, code, STATIC_REQUIRE_RE, 'require')
   return imports
 }
 

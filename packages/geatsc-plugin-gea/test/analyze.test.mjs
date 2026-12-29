@@ -8,7 +8,7 @@ import { analyzeSourceHostBindings as analyzeAllFeatures } from '../dist/analyze
 // CSS elimination has separate end-to-end assertions below.
 function analyzeSourceHostBindings(entry) {
   const result = analyzeAllFeatures(entry)
-  return { ...result, features: result.features.filter(feature => !feature.startsWith('css-') && !feature.startsWith('node-') && !feature.startsWith('renderer-occlusion-') && !feature.startsWith('runtime-')) }
+  return { ...result, features: result.features.filter(feature => !feature.startsWith('css-') && !feature.startsWith('node-') && !feature.startsWith('renderer-occlusion-') && !feature.startsWith('runtime-') && feature !== 'device-io-analysis-v1') }
 }
 
 function app(t, files) {
@@ -28,6 +28,28 @@ test('microphone capture and PCM playback report automatic AEC prerequisites', (
   const analysis = analyzeSourceHostBindings(entry)
   assert.ok(analysis.features.includes('audio-capture'))
   assert.ok(analysis.features.includes('audio-playback'))
+})
+
+test('echoCancellation: false on every microphone request reports the AEC opt-out', (t) => {
+  const entry = app(t, { 'index.tsx': 'navigator.mediaDevices.getUserMedia({ audio: { sampleRate: 44100, channelCount: 1, echoCancellation: false } }); new AudioContext();' })
+  const { features } = analyzeSourceHostBindings(entry)
+  assert.ok(features.includes('audio-capture'))
+  assert.ok(features.includes('audio-capture-without-echo-cancellation'))
+  assert.ok(!features.includes('audio-capture-echo-cancellation'))
+})
+
+test('a microphone request that leaves echoCancellation on keeps AEC', (t) => {
+  for (const audio of ['true', '{ channelCount: 1 }', '{ echoCancellation: true }', '{ echoCancellation: wanted }']) {
+    const entry = app(t, { 'index.tsx': `navigator.mediaDevices.getUserMedia({ audio: ${audio} }); new PcmAudioStream(24000);` })
+    const { features } = analyzeSourceHostBindings(entry)
+    assert.ok(features.includes('audio-capture-echo-cancellation'), audio)
+    assert.ok(!features.includes('audio-capture-without-echo-cancellation'), audio)
+  }
+  const mixed = app(t, {
+    'index.tsx': "import './voice'\nnavigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false } }); new PcmAudioStream(24000);",
+    'voice.ts': 'navigator.mediaDevices.getUserMedia({ audio: true })',
+  })
+  assert.ok(analyzeSourceHostBindings(mixed).features.includes('audio-capture-echo-cancellation'))
 })
 
 test('video capture detects camera without enabling microphone capture', (t) => {
@@ -55,6 +77,33 @@ test('a comment citing an https URL does not link TLS, and a member fetch is not
     'index.tsx': "import { Display } from '@geastack/core'\n// Source: https://github.com/example/example\nclass Loader { fetch(url: string) { return url } }\nnew Loader().fetch('http://192.168.1.2/tile')\n",
   })
   assert.deepEqual(analyzeSourceHostBindings(entry), { bindings: ['display'], features: ['renderer-analysis-v1'] })
+})
+
+test('type-only dependencies do not pull loader services into an offline app', (t) => {
+  const entry = app(t, {
+    'index.tsx': [
+      "import type { Shape } from './loader'",
+      "export type { Shape as Document } from './loader'",
+      "import type Alias = require('./loader')",
+      'export const value: Shape | Alias.Shape | null = null',
+    ].join('\n'),
+    'loader.ts': "export interface Shape {}\nfetch('https://example.test/asset')",
+  })
+  const { bindings, features } = analyzeSourceHostBindings(entry)
+  assert.ok(!bindings.includes('fetch'))
+  assert.ok(!features.includes('https'))
+})
+
+test('runtime dependencies still include services beside type-only imports', (t) => {
+  for (const statement of ["import './loader'", "export { load } from './loader'", "import { type Shape, load } from './loader'"]) {
+    const entry = app(t, {
+      'index.tsx': "import type { Shape as T } from './loader'\n" + statement,
+      'loader.ts': "export interface Shape {}\nexport const load = () => fetch('https://example.test/asset')",
+    })
+    const { bindings, features } = analyzeSourceHostBindings(entry)
+    assert.ok(bindings.includes('fetch'), statement)
+    assert.ok(features.includes('https'), statement)
+  }
 })
 
 test('a WebSocket constructor and a wss literal both bring the network stack', (t) => {
@@ -111,6 +160,17 @@ for (const source of [
 test('dynamic backgrounds retain gradients and a computed canvas call retains shapes too', (t) => {
   const entry = app(t, { 'index.tsx': `ctx[operation](...args); const card = <div style={{ background: theme }} />` })
   assert.deepEqual(analyzeSourceHostBindings(entry).features, ['renderer-analysis-v1', 'renderer-circles', 'renderer-linear-gradients', 'renderer-radial-gradients', 'renderer-transforms'])
+})
+
+test('a named method on an element read from an array is not computed dispatch', (t) => {
+  const entry = app(t, { 'index.tsx': `const parts = query.split('&'); const part = parts[i]; const eq = part.indexOf('='); const name = part.substring(0, eq)` })
+  assert.deepEqual(analyzeSourceHostBindings(entry).features, ['renderer-analysis-v1'])
+  assert.deepEqual(videoNodes(entry), ['node-video-analysis-v1'])
+})
+
+for (const source of [`const run = handlers[key]; run()`, `handlers[key].call(target)`, `const run = handlers[key]; run.apply(target, args)`]) test(`a computed callee stays opaque: ${source}`, (t) => {
+  const entry = app(t, { 'index.tsx': source })
+  assert.deepEqual(analyzeSourceHostBindings(entry).features, ['renderer-analysis-v1', 'renderer-linear-gradients', 'renderer-radial-gradients', 'renderer-transforms'])
 })
 
 test('unresolved style imports cannot certify renderer features as absent', (t) => {
@@ -298,6 +358,10 @@ for (const value of ['10%', '0 10%', '2em', 'calc(10% - 2px)', 'var(--edge)', 'e
   test(`relative edges ${value} retain deferred storage`, t => {
     assert.deepEqual(cssFeatures(app(t, { 'index.tsx': "import './style.css'", 'style.css': `.node { padding-inline: ${value}; margin-block-start: ${value}; }` })), ['css-analysis-v19', 'css-box-expressions'])
   })
+test('env(safe-area-inset-*) keeps custom properties, which the engine resolves it through', t => {
+  const entry = app(t, { 'index.tsx': "import './style.css'", 'style.css': '.bar { padding-top: env(safe-area-inset-top); }' })
+  assert.ok(analyzeAllFeatures(entry).features.includes('css-custom-properties'))
+})
 test('dynamic edges retain deferred storage', t => {
   assert.deepEqual(cssFeatures(app(t, { 'index.tsx': 'element.style.marginLeft = edge' })), ['css-analysis-v19', 'css-box-expressions'])
 })
@@ -615,6 +679,65 @@ for (const source of [`document.createElement(tag)`, `const create = document.cr
   assert.deepEqual(nativeNodes(entry), ['node-analysis-v1', 'node-images', 'node-inputs'])
 })
 
+
+const videoNodes = entry => analyzeAllFeatures(entry).features.filter(feature => ['node-video-analysis-v1', 'node-videos'].includes(feature))
+test('an app without video elements does not need the video host', t => {
+  const entry = app(t, { 'index.tsx': `import { Component, Display, mount } from '@geastack/core';
+    Display.setFrameRate(120);
+    export class App extends Component { template() { return <div><img src="x" /><span>Value</span></div> } }` })
+  assert.deepEqual(videoNodes(entry), ['node-video-analysis-v1'])
+})
+for (const source of [`<video autoplay />`, `document.createElement('video')`, `document.createElement('VIDEO')`, `new HTMLVideoElement()`, `const v: HTMLVideoElement = document.querySelector('video')`, `element.innerHTML = '<video></video>'`]) test(`video host retained: ${source}`, t => {
+  assert.ok(videoNodes(app(t, { 'index.tsx': source })).includes('node-videos'))
+})
+for (const source of [`document.createElement(tag)`, `element.innerHTML = markup`, `import { Something } from '@geastack/core'`, `import Widget from './missing'`]) test(`opaque node creation keeps the video host: ${source}`, t => {
+  assert.deepEqual(videoNodes(app(t, { 'index.tsx': source })), ['node-video-analysis-v1', 'node-videos'])
+})
+
+const svgNodes = entry => analyzeAllFeatures(entry).features.filter(feature => ['node-svg-analysis-v1', 'node-svg'].includes(feature))
+test('an app without svg keeps the SVG element compiled out, even with path/rect/line identifiers', t => {
+  const entry = app(t, { 'index.tsx': `import { Component, mount } from '@geastack/core';
+    const path = 'a/b'; const rect = { x: 1 }; const line = 2;
+    export class App extends Component { template() { return <div><span>{path}{rect.x}{line}</span></div> } }` })
+  assert.deepEqual(svgNodes(entry), ['node-svg-analysis-v1'])
+})
+for (const source of [`<svg width={10} height={10}><circle cx={5} cy={5} r={4} /></svg>`, `document.createElement('svg')`, `const s: SVGSVGElement = document.querySelector('svg')`, `element.innerHTML = '<svg></svg>'`]) test(`svg element retained: ${source}`, t => {
+  assert.ok(svgNodes(app(t, { 'index.tsx': source })).includes('node-svg'))
+})
+
+test('device-service imports from core create no nodes', t => {
+  const entry = app(t, { 'index.tsx': `import { touch, WiFi, BLE, Accelerometer, audioContext, Clock, Geolocation, writeCacheFile } from '@geastack/core';
+    export function probe() { return [touch, WiFi, BLE, Accelerometer, audioContext, Clock, Geolocation, writeCacheFile] }` })
+  assert.deepEqual(videoNodes(entry), ['node-video-analysis-v1'])
+  assert.deepEqual(nativeNodes(entry), ['node-analysis-v1'])
+})
+
+test('variables and methods named input or select need no native text input', t => {
+  const entry = app(t, { 'index.tsx': `class Menu { select(index: number) { return index } }
+    const input = new Float32Array(4); const textarea = input[0]; new Menu().select(textarea)
+    export const view = <div><button>{textarea}</button></div>` })
+  assert.deepEqual(nativeNodes(entry), ['node-analysis-v1'])
+})
+
+test('image loaders keep the image payload and no input, video or svg', t => {
+  for (const loader of ['loadImage', 'loadImageFile', 'loadAssetImage']) {
+    const entry = app(t, { 'index.tsx': `import { Display, ${loader}, Simd } from '@geastack/core'; Display.ctx.drawImage(${loader}(source), 0, 0); Simd.fill(row, 0)` })
+    assert.deepEqual(nativeNodes(entry), ['node-analysis-v1', 'node-images'])
+    assert.deepEqual(videoNodes(entry), ['node-video-analysis-v1'])
+    assert.deepEqual(svgNodes(entry), ['node-svg-analysis-v1'])
+  }
+})
+
+test('a ?raw import is text, not an unknown module', t => {
+  const page = '<style>div { display: grid }</style><video></video><script>eval(code)</script>'
+  const source = `import page from './page.html?raw'; export const length = page.length`
+  const known = analyzeAllFeatures(app(t, { 'index.tsx': source, 'page.html': page })).features
+  assert.ok(!known.includes('css-grid') && !known.includes('node-videos') && !known.includes('css-ranges-unknown'))
+  const missing = analyzeAllFeatures(app(t, { 'index.tsx': source })).features
+  assert.ok(missing.includes('css-grid') && missing.includes('node-videos'))
+  const markup = analyzeAllFeatures(app(t, { 'index.tsx': `import page from './page.html?raw'; element.innerHTML = page`, 'page.html': page })).features
+  assert.ok(markup.includes('node-videos') && markup.includes('node-inputs'))
+})
 
 test('a known bracket-access factory keeps ordinary nodes compact', t => {
   assert.deepEqual(nativeNodes(app(t, { 'index.tsx': `document['createElement']('button')` })), ['node-analysis-v1'])
@@ -1339,4 +1462,42 @@ test('gea.moduleAliases redirect the scan to the module the build compiles', (t)
     'silent-audio.ts': "export function createContext() { return new WebSocket('ws://device.local/stream') }\n",
   })
   assert.deepEqual(analyzeSourceHostBindings(entry).bindings, ['websocket'])
+})
+
+test('device I/O is linked only for apps that use I2C or Power', t => {
+  const plain = analyzeAllFeatures(app(t, {'index.tsx': "import { Display } from '@geastack/core'\nDisplay.width"}))
+  assert.equal(plain.features.includes('device-io-analysis-v1'), true)
+  assert.equal(plain.bindings.includes('i2c') || plain.bindings.includes('power'), false)
+  const named = analyzeAllFeatures(app(t, {'index.tsx': "import { I2C, Power } from '@geastack/core'\nnew I2C({ data: 1, clock: 2, hz: 100000, address: 3 })\nPower.sleep(1)"}))
+  assert.deepEqual(named.bindings.filter(binding => binding === 'i2c' || binding === 'power'), ['i2c', 'power'])
+  assert.equal(named.features.includes('device-io-analysis-v1'), true)
+  const ecma = analyzeAllFeatures(app(t, {'index.tsx': "import I2C from 'embedded:io/i2c'\nnew I2C({ data: 1, clock: 2, hz: 100000, address: 3 })"}))
+  assert.equal(ecma.bindings.includes('i2c'), true)
+  assert.equal(ecma.features.includes('device-io-analysis-v1'), true)
+  const opaque = analyzeAllFeatures(app(t, {'index.tsx': "import x from './missing.js'\nx()"}))
+  assert.equal(opaque.features.includes('device-io-analysis-v1'), false)
+})
+
+for (const [label, code, expected] of [
+  ['raw alias', "import { LoRa as link } from '@geastack/core'; link.available()", ['lora']],
+  ['WAN only', "import { LoRaWAN } from '@geastack/core'; LoRaWAN.joined()", ['lorawan']],
+  ['namespace', "import * as host from '@geastack/core'; host.LoRa.open(868500000)", ['lora']],
+  ['unrelated namespace', "import * as host from '@geastack/core'; host.Display.width", []],
+  ['type-only and unused', "import { LoRa, type LoRaWAN } from '@geastack/core'; type Radio = typeof LoRa; const label = 'LoRaWAN'", []],
+  ['host shims', '__gea_LoRa.available(); __gea_LoRaWAN.joined()', ['lora', 'lorawan']],
+  ['unrelated methods', "const other = { LoRa: 1 }; console.log(other.LoRa)", []],
+]) {
+  test('radio bindings follow value use in imported modules: ' + label, t => {
+    const entry = app(t, { 'index.tsx': "import './device'", 'device.ts': code })
+    assert.deepEqual(analyzeAllFeatures(entry).bindings.filter(binding => binding.startsWith('lora')), expected)
+  })
+}
+
+test('ESP-NOW, the 802.15.4 radio, USB drive and Bluetooth speaker are selected by name only', t => {
+  const selected = code => analyzeAllFeatures(app(t, { 'index.tsx': code })).bindings
+    .filter(binding => ['espnow', 'ieee802154', 'usb-drive', 'bluetooth-speaker'].includes(binding)).sort()
+  assert.deepEqual(selected("import { Ieee802154 as radio, UsbDrive, type BluetoothSpeaker } from '@geastack/core'; radio.close(); UsbDrive.stop()"), ['ieee802154', 'usb-drive'])
+  assert.deepEqual(selected("import * as host from '@geastack/core'; host.BluetoothSpeaker.stop()"), ['bluetooth-speaker'])
+  assert.deepEqual(selected("import { EspNow } from '@geastack/core'; EspNow.open(6)"), ['espnow'])
+  assert.deepEqual(selected("import * as host from '@geastack/core'; console.log(host)"), [])
 })

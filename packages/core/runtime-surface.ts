@@ -6,6 +6,8 @@ export * from './runtime/host'
 export * from './runtime/ble'
 export * from './runtime/images'
 export * from './runtime/color'
+export * from './runtime/gpio'
+export * from './runtime/menu'
 export { mount } from './runtime/primitives'
 // The embedded/geatsc pipeline aliases '@geastack/core' to runtime.ts, so an
 // app's `import type { GeaCanvasElement, GeaEmbeddedImage } from
@@ -19,6 +21,9 @@ export type {
   GeaElement,
   GeaCanvasElement,
   GeaCameraElement,
+  LottieHandle,
+  LottieFrameEvent,
+  LottieEvent,
   GeaEmbeddedImage,
   FetchResponse,
   TouchSample,
@@ -27,7 +32,15 @@ export type {
   // which declares the whole embedded surface (`fillCirclesRgb565`, `flush`,
   // `beginBatch`) that the DOM interface has never heard of.
   CanvasRenderingContext2D,
+  TextMetrics,
   Element,
+  HTMLElement,
+  HTMLInputElement,
+  HTMLTextAreaElement,
+  HTMLCanvasElement,
+  HTMLButtonElement,
+  MouseEvent,
+  KeyboardEvent,
 } from './index'
 
 /**
@@ -59,7 +72,13 @@ export type {
 export type {
   UartOptions,
   UartController,
+  LoRaRadioOptions, LoRaRawOptions, LoRaSecureOptions, LoRaPacket, LoRaWANPacket, LoRaWANOptions,
+  LoRaWANController,
+  LoRaController,
   EspNowController,
+  Ieee802154Options, Ieee802154SendStatus, Ieee802154Controller,
+  UsbDriveController,
+  BluetoothSpeakerController,
   AccelerometerController,
   AccelerometerReading,
   MagnetometerController,
@@ -76,6 +95,12 @@ export type {
   AudioProps,
   BatteryController,
   HapticsController,
+  BackgroundSessionController,
+  CryptographyController,
+  OpusController,
+  FilesController,
+  MenuBarController,
+  BluetoothCentral,
   BluetoothConfig,
   BluetoothConnections,
   BluetoothController,
@@ -83,6 +108,10 @@ export type {
   BluetoothKeyboard,
   BluetoothMidi,
   BluetoothMouse,
+  BluetoothPeripheral,
+  BluetoothPeripheralChannel,
+  BluetoothPeripheralChannelOptions,
+  BluetoothPeripheralSecurity,
   ButtonProps,
   CameraController,
   CameraProps,
@@ -125,17 +154,20 @@ export type {
   HttpModule,
   HttpRequestHandler,
   HttpServer,
+  ImageData,
   ImageData565,
   ImageProps,
   ImageSource,
   IncomingMessage,
   InputController,
+  ButtonsController,
   InputElementProps,
   InputEvent,
   InputEventTarget,
   InputElement,
   ButtonElement,
   KeyEvent,
+  MediaDeviceInfo,
   MediaDevices,
   MediaRecorder,
   MediaRecorderConstructor,
@@ -147,15 +179,24 @@ export type {
   MediaStreamConstructor,
   MediaStreamTrack,
   MemoryController,
+  LottieDirection,
+  LottieProps,
+  LottieSegment,
+  LottieState,
+  LottieSubscriptions,
   NativeButtonProps,
   NativeEventAttributes,
   NativeInputElementProps,
+  NativeLottieProps,
   NativeTextAreaElementProps,
   NativeTouchEventAttributes,
   NativeViewProps,
   NativeVirtualListProps,
   Node,
   NotifyController,
+  PhoneLinkController,
+  LocalNotificationsController,
+  NotificationRelayController,
   OscillatorNode,
   OscillatorType,
   PointerEvent,
@@ -175,6 +216,9 @@ export type {
   RTCTrackEvent,
   RotaryEvent,
   RotaryEventHandler,
+  WheelEvent,
+  WheelEventHandler,
+  WheelPhase,
   ScrollIntoViewOptions,
   Style,
   StyleBox,
@@ -195,3 +239,7 @@ export type {
   WebSocketMessageEvent,
   WiFiController,
 } from './index'
+
+export * from './runtime/i2c'
+export * from './runtime/sensor'
+export * from './runtime/device-power'

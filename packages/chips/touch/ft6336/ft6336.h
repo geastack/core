@@ -18,6 +18,7 @@ struct TouchSample {
 inline constexpr int kMaxTouchPoints = 2;
 struct MultiTouchSample {
 	int count = 0;
+	int id[kMaxTouchPoints] = {0, 1};
 	int x[kMaxTouchPoints] = {0, 0};
 	int y[kMaxTouchPoints] = {0, 0};
 };

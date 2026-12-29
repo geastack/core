@@ -1,6 +1,6 @@
 {
   "name": "@geastack/host",
-  "version": "0.1.18",
+  "version": "0.1.45",
   "description": "GeaStack host bindings and platform service sources.",
   "license": "Apache-2.0",
   "repository": {
@@ -21,6 +21,9 @@
     "include",
     "services"
   ],
+  "dependencies": {
+    "@geastack/core": "^0.1.98"
+  },
   "publishConfig": {
     "access": "public"
   }

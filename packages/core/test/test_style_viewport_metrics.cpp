@@ -133,6 +133,138 @@ bool testUniversalSelectorPlans()
 
 }  // namespace
 
+// env(safe-area-inset-*): 0 until a platform publishes insets, then each
+// inset in CSS px, through stylesheets (parsed and static), inline styles,
+// calc() and fallbacks; a stylesheet's own --safe-area-inset-* wins.
+bool testSafeAreaEnvironment()
+{
+	using namespace gea::embedded::ui;
+	Tree::instance().clear();
+	auto &sheet = StyleSheet::instance();
+	sheet.clear();
+	setViewportMetrics(200, 300, 1.0);
+	setSafeAreaInsets({});
+	sheet.registerRule("bar", "padding-top", "env(safe-area-inset-top)");
+	sheet.registerStaticRule("bar", "padding-bottom", "calc(4px + env(safe-area-inset-bottom))");
+	sheet.registerSelectorRule(".shell .bar", "padding-left", "env(safe-area-inset-left, 9px)");
+	sheet.registerRule("own", "--safe-area-inset-right", "3px");
+	// What the build emits for compiled CSS (build-gea-vite-geatsc.mjs rewrites
+	// env() to var()): calc(6px + var(--safe-area-inset-top)) as static
+	// length expressions.
+	const std::uint16_t staticInset = sheet.registerStaticLengthExpression(
+	    StaticStyleLengthExpressionKind::Var, {StaticStyleLengthUnit::Raw, 0}, {StaticStyleLengthUnit::Raw, 0},
+	    {StaticStyleLengthUnit::Raw, 0}, 0, "--safe-area-inset-top", false);
+	const std::uint16_t staticSum = sheet.registerStaticLengthExpression(
+	    StaticStyleLengthExpressionKind::Add, {StaticStyleLengthUnit::Px, 6},
+	    {StaticStyleLengthUnit::Expression, static_cast<float>(staticInset)}, {StaticStyleLengthUnit::Raw, 0}, 0, nullptr,
+	    false);
+	sheet.registerStaticLengthSpecRule(StaticStyleSelectorKind::Class, "static-bar", StaticStyleLengthProperty::PaddingTop,
+	                                   {StaticStyleLengthUnit::Expression, static_cast<float>(staticSum)});
+	sheet.registerRule("bar", "padding-right", "env(safe-area-inset-right)");
+
+	const int rootId = Tree::instance().createView();
+	const int barId = Tree::instance().createView();
+	const int ownId = Tree::instance().createView();
+	const int ownBarId = Tree::instance().createView();
+	const int inlineId = Tree::instance().createView();
+	const int staticId = Tree::instance().createView();
+	NodeHandle(staticId).classList().set("static-bar");
+	NodeHandle(rootId).classList().set("shell");
+	NodeHandle(barId).classList().set("bar");
+	NodeHandle(ownId).classList().set("own");
+	NodeHandle(ownBarId).classList().set("bar");
+	NodeHandle(rootId).appendChild(NodeHandle(barId));
+	NodeHandle(rootId).appendChild(NodeHandle(ownId));
+	NodeHandle(ownId).appendChild(NodeHandle(ownBarId));
+	NodeHandle(rootId).appendChild(NodeHandle(inlineId));
+	NodeHandle(rootId).appendChild(NodeHandle(staticId));
+	sheet.applyProperty(NodeHandle(inlineId), "margin-top", "env(safe-area-inset-top, 7px)");
+	Tree::instance().mount(rootId, 200, 300);
+	Tree::instance().computeLayout(rootId, 200, 300);
+
+	const auto &bar = Tree::instance().node(barId);
+	const auto &ownBar = Tree::instance().node(ownBarId);
+	const auto &inlineNode = Tree::instance().node(inlineId);
+	const auto &staticNode = Tree::instance().node(staticId);
+	if (!expectEqual(bar.computedStyle().padding[0], 0, "env top is 0 before insets are published") ||
+	    !expectEqual(staticNode.computedStyle().padding[0], 6, "compiled calc() with env top before insets") ||
+	    !expectEqual(bar.computedStyle().padding[2], 4, "calc() with env bottom before insets") ||
+	    !expectEqual(bar.computedStyle().padding[3], 0, "a published 0 wins over the env fallback") ||
+	    !expectEqual(inlineNode.computedStyle().margin[0], 0, "inline env top before insets"))
+		return false;
+
+	setSafeAreaInsets({40, 6, 12, 5});
+	const SafeAreaInsets read = safeAreaInsets();
+	if (!expectClose(read.top, 40, "insets read back") ||
+	    !expectEqual(bar.computedStyle().padding[0], 40, "env top follows the published inset") ||
+	    !expectEqual(bar.computedStyle().padding[1], 6, "env right follows the published inset") ||
+	    !expectEqual(bar.computedStyle().padding[2], 16, "calc() with env bottom follows the inset") ||
+	    !expectEqual(bar.computedStyle().padding[3], 5, "selector rule env left follows the inset") ||
+	    !expectEqual(ownBar.computedStyle().padding[1], 3, "an ancestor's own --safe-area-inset-right wins") ||
+	    !expectEqual(inlineNode.computedStyle().margin[0], 40, "inline env top follows the inset") ||
+	    !expectEqual(staticNode.computedStyle().padding[0], 46, "compiled calc() with env top follows the inset"))
+		return false;
+
+	setSafeAreaInsets({0, 0, 0, 0});
+	if (!expectEqual(bar.computedStyle().padding[0], 0, "env top returns to 0") ||
+	    !expectEqual(inlineNode.computedStyle().margin[0], 0, "inline env top returns to 0") ||
+	    !expectEqual(staticNode.computedStyle().padding[0], 6, "compiled calc() with env top returns"))
+		return false;
+
+	if (rewriteCssEnvironment("calc(1px + env( Safe-Area-Inset-Top , 2px))") != "calc(1px + var(--safe-area-inset-top , 2px))" ||
+	    rewriteCssEnvironment("env(titlebar-area-x)") != "env(titlebar-area-x)" ||
+	    rewriteCssEnvironment("myenv(safe-area-inset-top)") != "myenv(safe-area-inset-top)") {
+		std::fprintf(stderr, "[test_style_viewport_metrics] rewriteCssEnvironment rewrote the wrong text\n");
+		return false;
+	}
+	Tree::instance().clear();
+	sheet.clear();
+	return true;
+}
+
+// calc() with a parenthesised group, `calc((100vw - 368px) / 2)`: the group is
+// a nested expression in class rules (compiled), parsed rules and inline styles.
+// It used to resolve to 0, which pinned a centred toast to the left edge.
+bool testCalcParenthesisedGroup()
+{
+	using namespace gea::embedded::ui;
+	Tree::instance().clear();
+	auto &sheet = StyleSheet::instance();
+	sheet.clear();
+	setViewportMetrics(1440, 900, 1.0);
+	sheet.registerStaticRule("compiled", "width", "calc((100vw - 368px) / 2)");
+	sheet.registerRule("parsed", "width", "calc((100vw - 368px) / 2)");
+	sheet.registerRule("nested", "width", "calc(((100vw - 40px) / 2) - (10px + 10px))");
+	const int rootId = Tree::instance().createView();
+	const int compiledId = Tree::instance().createView();
+	const int parsedId = Tree::instance().createView();
+	const int nestedId = Tree::instance().createView();
+	const int inlineId = Tree::instance().createView();
+	NodeHandle(compiledId).classList().set("compiled");
+	NodeHandle(parsedId).classList().set("parsed");
+	NodeHandle(nestedId).classList().set("nested");
+	for (int id : {compiledId, parsedId, nestedId, inlineId}) NodeHandle(rootId).appendChild(NodeHandle(id));
+	sheet.applyProperty(NodeHandle(inlineId), "width", "calc((100vw - 368px) / 2)");
+	const int toastId = Tree::instance().createView();
+	sheet.registerRule("toast", "position", "fixed");
+	sheet.registerRule("toast", "left", "calc((100vw - 368px) / 2)");
+	sheet.registerRule("toast", "transform", "translateX(-50%)");
+	NodeHandle(toastId).classList().set("toast");
+	NodeHandle(rootId).appendChild(NodeHandle(toastId));
+	Tree::instance().mount(rootId, 1440, 900);
+	Tree::instance().computeLayout(rootId, 1440, 900);
+	const bool ok = expectEqual(Tree::instance().node(compiledId).layout.width, 536, "static rule calc((100vw - 368px) / 2)") &&
+	    expectEqual(Tree::instance().node(parsedId).layout.width, 536, "parsed rule calc((100vw - 368px) / 2)") &&
+	    expectEqual(Tree::instance().node(nestedId).layout.width, 680, "nested groups on both sides of an operator") &&
+	    expectEqual(Tree::instance().node(inlineId).layout.width, 536, "inline calc((100vw - 368px) / 2)") &&
+	    expectEqual(Tree::instance().node(toastId).layout.x, 536, "fixed left: calc((100vw - 368px) / 2)") &&
+	    expectEqual(composedTranslateXPercent(rstyle(Tree::instance().node(toastId).computedStyle())), -500,
+	                "translateX(-50%) beside it");
+	Tree::instance().clear();
+	sheet.clear();
+	return ok;
+}
+
 int main(int argc, char **argv)
 {
 	using namespace gea::embedded::test;
@@ -140,6 +272,12 @@ int main(int argc, char **argv)
 
 	resetNativeHost();
 	if (!testUniversalSelectorPlans()) return 1;
+	if (!testSafeAreaEnvironment()) return 1;
+	if (!testCalcParenthesisedGroup()) return 1;
+	if (argc > 1 && std::strcmp(argv[1], "--safe-area") == 0) {
+		std::puts("Native safe area: env(safe-area-inset-*) follows the published insets");
+		return 0;
+	}
 	if (argc > 1 && std::strcmp(argv[1], "--static-universal") == 0) {
 		std::puts("Native universal CSS selectors: static and parsed matching, specificity and box sizing agree");
 		return 0;

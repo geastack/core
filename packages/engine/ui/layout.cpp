@@ -4,8 +4,10 @@
 #include "memory.h"
 #include "tree_state.h"
 #include "refresh_perf.h"
+#include "style_values.h"
 
 #include "graphics/font.h"
+#include <image.h>
 
 #include <cstdio>
 #include <climits>
@@ -111,10 +113,17 @@ bool isLineBreak(const Node &node)
 }
 
 
+bool isContentsBox(const Node &node)
+{
+	return node.type == NodeType::View && node.computedStyle().display == kDisplayContents;
+}
+
 bool suppressAnonymousWhitespace(const Node *nodes, int parent, int child)
 {
 	const Node &text = nodes[child];
 	if (!isAnonymousTextNode(text)) return false;
+	// Inside `display: contents` the text is a child of the box above it.
+	while (isContentsBox(nodes[parent]) && nodes[parent].parent >= 0) parent = nodes[parent].parent;
 	if (text.text.empty()) return true;
 	if ((text.computedStyle().white_space != 0 && text.computedStyle().white_space != 1) || text.text.find_first_not_of(" \t\r\n\f") != std::string::npos) return false;
 	if (nodes[parent].computedStyle().display == kDisplayFlex || isDisplayGrid(nodes[parent].computedStyle())) return true;
@@ -162,6 +171,11 @@ struct FlexLine {
 	int strutSize = 0;
 };
 
+// A host that draws an inline paragraph as one native text field (macOS) says
+// how tall that field's text is at a content width: its typesetter, not this
+// engine's per-word advances, decides where the lines break.
+extern "C" __attribute__((weak)) bool gea_host_measure_inline_paragraph(int, int, int *, int *) { return false; }
+
 struct InlineFlowExtent { int width, height; int firstLineHeight = 0; };
 
 struct FirstLineFragmentCandidate {
@@ -172,6 +186,22 @@ struct FirstLineFragmentCandidate {
 	int itemIndex = -1;
 	int trailingSpace = 0;
 };
+
+#if GEA_CSS_GRID
+// The track arrays of one grid's layout, 5 KB together. Laying out a grid lays
+// out its children, so on the stack every grid on the path from the root holds
+// a set at once: one grid took 5 KB of an ESP32 main task's 32 KB.
+struct GridScratch {
+	uint64_t occupied[kMaxGridLayoutTracks][2];
+	int rowCursor[kMaxGridLayoutTracks];
+	int autoColumns[kMaxGridLayoutTracks], autoRows[kMaxGridLayoutTracks];
+	int planned[kMaxGridLayoutTracks];
+	int columnSizes[kMaxGridLayoutTracks], rowSizes[kMaxGridLayoutTracks];
+	int columnX[kMaxGridLayoutTracks], rowY[kMaxGridLayoutTracks];
+	int16_t columnValues[kMaxGridLayoutTracks], rowValues[kMaxGridLayoutTracks];
+	int8_t columnTypes[kMaxGridLayoutTracks], rowTypes[kMaxGridLayoutTracks];
+};
+#endif
 
 class LayoutScratch {
 public:
@@ -196,7 +226,7 @@ public:
 	int *childrenForDepth(int depth)
 	{
 		if (depth < 0 || depth >= kScratchDepth) return nullptr;
-		if (!children_) children_ = static_cast<int *>(allocate(sizeof(int) * kScratchDepth * kMaxChildren));
+		if (!children_) children_ = static_cast<int *>(allocateOrReport(sizeof(int) * kScratchDepth * kMaxChildren, "children"));
 		if (!children_) return nullptr;
 		return children_ + depth * kMaxChildren;
 	}
@@ -204,7 +234,7 @@ public:
 	FlexLine *linesForDepth(int depth)
 	{
 		if (depth < 0 || depth >= kScratchDepth) return nullptr;
-		if (!lines_) lines_ = static_cast<FlexLine *>(allocate(sizeof(FlexLine) * kScratchDepth * kMaxFlexLines));
+		if (!lines_) lines_ = static_cast<FlexLine *>(allocateOrReport(sizeof(FlexLine) * kScratchDepth * kMaxFlexLines, "flex lines"));
 		if (!lines_) return nullptr;
 		return lines_ + depth * kMaxFlexLines;
 	}
@@ -219,16 +249,51 @@ public:
 		return measuredWidths_ + (children - children_);
 	}
 
+#if GEA_CSS_GRID
+	// Zeroed track arrays for the frame entered last. A depth gets its own set
+	// the first time it lays out a grid, so an app pays only for the depths its
+	// grids sit at.
+	GridScratch *grid()
+	{
+		const int depth = depth_ - 1;
+		if (depth < 0 || depth >= kScratchDepth) return nullptr;
+		if (!grids_[depth]) grids_[depth] = static_cast<GridScratch *>(allocateOrReport(sizeof(GridScratch), "grid tracks"));
+		if (grids_[depth]) std::memset(grids_[depth], 0, sizeof(GridScratch));
+		return grids_[depth];
+	}
+#endif
+
 private:
 	static void *allocate(size_t size)
 	{
 		return gea::framework::memory::Allocator::allocatePreferSpiram(size);
 	}
 
+	// Without the children or flex-line scratch a ScratchFrame is invalid and
+	// layout returns before placing any child, so nothing below the root is laid
+	// out or drawn, with no other sign (a part with no PSRAM and a fragmented
+	// heap). Reported once per process.
+	static void *allocateOrReport(size_t size, const char *what)
+	{
+		void *memory = allocate(size);
+		static bool reported = false;
+		if (!memory && !reported) {
+			reported = true;
+			std::printf("[layout] scratch: no memory for the %s (%u bytes): children are not laid out or drawn; "
+			            "lower GEA_EMBEDDED_MAX_CHILDREN for this target or free heap\n",
+			            what, static_cast<unsigned>(size));
+			std::fflush(stdout);
+		}
+		return memory;
+	}
+
 	int depth_ = 0;
 	int *children_ = nullptr;
 	FlexLine *lines_ = nullptr;
 	int16_t *measuredWidths_ = nullptr;
+#if GEA_CSS_GRID
+	GridScratch *grids_[kScratchDepth] = {};
+#endif
 };
 
 class ScratchFrame {
@@ -324,6 +389,15 @@ bool hasFlexBasis(const Node &node)
 	return node.computedStyle().flex_basis != kUnset || rstyle(node.computedStyle()).flex_basis_expression >= 0;
 }
 
+// CSS 2 10.3.7/10.6.4: an out-of-flow box with both insets on an axis and an
+// auto size there takes its used size from the containing block. That size is
+// definite before the box's content is laid out, so size the box up front:
+// shrinking it to its content and stretching it afterwards laid every
+// positioned descendant out against the content-sized box and then again
+// against the stretched one -- twice per nesting level of `inset: 0` panels.
+bool insetStretched(const Node &node, bool horizontal);
+int insetStretchedBorderSize(const Node &node, bool horizontal, int basis);
+
 bool hasExplicitWidth(const Node &node)
 {
 	if (const auto *basis = flexBasisScope(node, true)) return basis->value != kUnset;
@@ -333,6 +407,7 @@ bool hasExplicitWidth(const Node &node)
 		return scope && scope->constraint == 0;
 	}
 	if (node.computedStyle().width != kUnset) return true;
+	if (insetStretched(node, true)) return true;
 	if (intrinsicWidthConstraint(node)) return false;
 	return node.computedStyle().width_expression >= 0 || node.computedStyle().width_percent != kUnset;
 }
@@ -373,6 +448,7 @@ bool hasExplicitHeight(const Node &node)
 	if (const auto *basis = flexBasisScope(node, false)) return basis->value != kUnset;
 	if (const auto *scope = intrinsicSizeScope(node, false); scope && scope->constraint == 0) return true;
 	if (node.computedStyle().height != kUnset) return true;
+	if (insetStretched(node, false)) return true;
 	if (intrinsicSizeConstraint(node, false)) return false;
 	if (node.computedStyle().height_expression < 0 && node.computedStyle().height_percent == kUnset) return false;
 	if (!percentageHeightDependsOnIntrinsicSize(node)) return true;
@@ -386,6 +462,8 @@ int resolvedStyleWidth(const Node &node, int basis)
 	if (const auto *scope = intrinsicSizeScope(node, true); scope && scope->constraint == 0)
 		return std::max(0, scope->borderSize - (node.computedStyle().box_sizing == 0 ? boxInsets(node.computedStyle(), true) : 0));
 	if (!hasExplicitWidth(node)) return basis;
+	if (insetStretched(node, true))
+		return insetStretchedBorderSize(node, true, basis) - (node.computedStyle().box_sizing == 0 ? boxInsets(node.computedStyle(), true) : 0);
 	if (node.computedStyle().width_expression >= 0) return resolveLayoutSizeExpression(static_cast<int>(&node - Tree::instance().nodes()), node.computedStyle().width_expression, true);
 	if (node.computedStyle().width != kUnset) return node.computedStyle().width;
 	if (node.computedStyle().width_percent != kUnset) return resolvePercentSize(basis, node.computedStyle().width_percent);
@@ -398,6 +476,8 @@ int resolvedStyleHeight(const Node &node, int basis)
 	if (const auto *scope = intrinsicSizeScope(node, false); scope && scope->constraint == 0)
 		return std::max(0, scope->borderSize - (node.computedStyle().box_sizing == 0 ? boxInsets(node.computedStyle(), false) : 0));
 	if (!hasExplicitHeight(node)) return basis;
+	if (insetStretched(node, false))
+		return insetStretchedBorderSize(node, false, basis) - (node.computedStyle().box_sizing == 0 ? boxInsets(node.computedStyle(), false) : 0);
 	if (node.computedStyle().height_expression >= 0) return resolveLayoutSizeExpression(static_cast<int>(&node - Tree::instance().nodes()), node.computedStyle().height_expression, false);
 	if (node.computedStyle().height != kUnset) return node.computedStyle().height;
 	if (node.computedStyle().height_percent != kUnset && !percentageHeightDependsOnIntrinsicSize(node))
@@ -442,6 +522,79 @@ GridAxisPlacement gridAxisPlacement(int start, int end, int explicitTracks, bool
 	if (p.start != kUnset && p.end != kUnset) p.span = std::min(kMaxGridLayoutTracks, p.end - p.start);
 	return p;
 }
+
+#if GEA_CSS_GRID
+// HTML table placement. A table is a grid whose rows and row groups make no
+// box (`display: contents`, set when the elements are created), so its cells
+// are the grid's items; this gives each cell its row and column, honouring
+// colspan, rowspan and the rows a rowspan covers, and puts a caption above
+// the rows across every column. It runs inside the table's own grid layout,
+// reading the cells' attributes there, so a row added later or a changed span
+// needs no bookkeeping of its own, and no other grid pays for it beyond one
+// tag compare.
+struct TableCellPlacement {
+	int node, row, column, rows, columns;
+};
+
+int tableSpanAttribute(int node, const char *name, int limit)
+{
+	const char *text = Tree::instance().getAttribute(node, name);
+	if (!text || !*text) return 1;
+	const long value = std::strtol(text, nullptr, 10);
+	// rowspan="0" spans to the end of its row group in HTML; one row here.
+	if (value < 1) return 1;
+	return static_cast<int>(std::min<long>(value, std::max(1, limit)));
+}
+
+bool placeTableCells(const Node *nodes, int table, std::vector<TableCellPlacement> &cells)
+{
+	static const int16_t tableTag = internTag("table");
+	if (nodes[table].tag_id != tableTag) return false;
+	static const int16_t trTag = internTag("tr"), tdTag = internTag("td"), thTag = internTag("th"),
+	                     theadTag = internTag("thead"), tbodyTag = internTag("tbody"), tfootTag = internTag("tfoot"),
+	                     captionTag = internTag("caption");
+	constexpr int kWords = (kMaxGridLayoutTracks + 63) / 64;
+	struct Taken { uint64_t bits[kWords] = {}; };
+	std::vector<Taken> taken;
+	auto isTaken = [&](int row, int column) {
+		return row < static_cast<int>(taken.size()) && (taken[row].bits[column / 64] >> (column % 64)) & 1;
+	};
+	int row = 0, columns = 0, caption = -1;
+	auto placeRow = [&](int tr) {
+		if (!isContentsBox(nodes[tr]) || isLayoutExcluded(nodes[tr]) || row >= kMaxGridLayoutTracks) return;
+		int column = 0;
+		for (int c = nodes[tr].first_child; c >= 0; c = nodes[c].next_sibling) {
+			const Node &cell = nodes[c];
+			if ((cell.tag_id != tdTag && cell.tag_id != thTag) || isLayoutExcluded(cell)) continue;
+			while (column < kMaxGridLayoutTracks && isTaken(row, column)) ++column;
+			if (column >= kMaxGridLayoutTracks) break;
+			const int span = tableSpanAttribute(c, "colspan", kMaxGridLayoutTracks - column);
+			const int rows = tableSpanAttribute(c, "rowspan", kMaxGridLayoutTracks - row);
+			if (static_cast<int>(taken.size()) < row + rows) taken.resize(row + rows);
+			for (int y = row; y < row + rows; ++y)
+				for (int x = column; x < column + span; ++x) taken[y].bits[x / 64] |= uint64_t{1} << (x % 64);
+			cells.push_back({c, row, column, rows, span});
+			column += span;
+			columns = std::max(columns, column);
+		}
+		++row;
+	};
+	for (int c = nodes[table].first_child; c >= 0; c = nodes[c].next_sibling) {
+		const int16_t tag = nodes[c].tag_id;
+		if (tag == trTag) placeRow(c);
+		else if (tag == captionTag && caption < 0 && !isLayoutExcluded(nodes[c])) caption = c;
+		else if ((tag == theadTag || tag == tbodyTag || tag == tfootTag) && isContentsBox(nodes[c]) && !isLayoutExcluded(nodes[c]))
+			for (int r = nodes[c].first_child; r >= 0; r = nodes[r].next_sibling)
+				if (nodes[r].tag_id == trTag) placeRow(r);
+	}
+	if (caption >= 0) {
+		for (auto &cell : cells) cell.row = std::min(cell.row + 1, kMaxGridLayoutTracks - cell.rows);
+		cells.push_back({caption, 0, 0, 1, std::max(columns, 1)});
+	}
+	std::sort(cells.begin(), cells.end(), [](const TableCellPlacement &a, const TableCellPlacement &b) { return a.node < b.node; });
+	return true;
+}
+#endif
 
 bool gridAxisReversed(const Node &parent, bool horizontal)
 {
@@ -491,12 +644,22 @@ bool definiteFlexCrossSize(const Node &parent, const Node &child, bool row)
 bool definiteStretchedSize(const Node &node, bool horizontal)
 {
 	if (horizontal ? hasExplicitWidth(node) : hasExplicitHeight(node)) return true;
-	if (node.parent < 0 || isOutOfFlowPosition(node.computedStyle().position) || intrinsicSizeConstraint(node, horizontal) ||
+	// The root is sized by the viewport.
+	if (node.parent < 0) return horizontal;
+	if (isOutOfFlowPosition(node.computedStyle().position) || intrinsicSizeConstraint(node, horizontal) ||
 	    isIntrinsicSizeExpression(horizontal ? node.computedStyle().width_expression : node.computedStyle().height_expression)) return false;
 	const Node &parent = Tree::instance().nodes()[node.parent];
-	if (parent.computedStyle().display != kDisplayFlex) return false;
+	if (parent.computedStyle().display != kDisplayFlex) {
+		// Normal flow: a block's automatic inline size fills its containing
+		// block, so it is definite whenever that block's inline size is.
+		// Floats and inline-level boxes shrink to fit their content.
+		if (!horizontal || node.computedStyle().float_side || LayoutEngine::isInlineLevelNode(node)) return false;
+		return definiteStretchedSize(parent, true);
+	}
 	const bool parentRow = flexRowDirection(parent.computedStyle()) != (writingMode(parent) != 0);
-	if (parentRow == horizontal) return false;
+	// CSS Flexbox 9.8: a single-line flex container with a definite main size
+	// treats its items' flexed main sizes as definite.
+	if (parentRow == horizontal) return parent.computedStyle().flex_wrap == 0 && definiteStretchedSize(parent, horizontal);
 	const int alignment = node.computedStyle().align_self >= 0 ? node.computedStyle().align_self : parent.computedStyle().align_items;
 	if (parent.computedStyle().flex_wrap != 0 || alignment != 0 || (node.computedStyle().margin_auto & (parentRow ? 5 : 10))) return false;
 	return definiteStretchedSize(parent, horizontal);
@@ -852,7 +1015,13 @@ public:
 		int firstLineHeight = 0;
 		// Carried across a wrapped run: the pen its last line ended at, that
 		// line's already-fixed baseline, and the ascent/descent it contributes.
-		int penStart = 0;
+		// A <span> transparent to its paragraph's inline flow is also laid out on
+		// its own (measured, repositioned), with its run as its only content. The
+		// run must keep the first line the paragraph gave it, starting at the pen
+		// the span inherited: otherwise that line is re-broken for the full width
+		// and drawn from the paragraph's left edge, over what precedes the span.
+		int penStart = node_.render.inline_fragmented && node_.type == NodeType::View && node_.layout.inline_indent > 0
+		    ? node_.layout.inline_indent : 0;
 		bool continuing = false;
 		int continuedBaseline = 0;
 		int inheritedAscent = 0;
@@ -909,6 +1078,9 @@ public:
 				// run, or the one inside a transparent <span> wrapper.
 				const int innerRun = isFragmentableRun(cn) ? -1 : transparentInlineRun(cn);
 				Node &subject = innerRun >= 0 ? nodes[innerRun] : cn;
+				// Set below only for a run that wraps across this paragraph's lines.
+				cn.render.inline_fragmented = 0;
+				subject.render.inline_fragmented = 0;
 				if (isFragmentableRun(subject)) {
 					const int padH = boxInset(subject.computedStyle(), 1) + boxInset(subject.computedStyle(), 3);
 					const int padV = boxInset(subject.computedStyle(), 0) + boxInset(subject.computedStyle(), 2);
@@ -928,7 +1100,11 @@ public:
 					if (m.lineCount > 0 && haveLineMetrics) {
 						// Its first WORD does not fit what is left: the run starts the
 						// next line box rather than overflowing it or being cut open.
-						if (pen > 0 && m.firstLineWidth > firstAvail) break;
+						// A collapsible space after its first word HANGS past the edge
+						// (CSS, AppKit and every text system trim it), so only the glyphs
+						// have to fit; counting the space wrapped a word the native text
+						// field keeps, and the box came out a line taller than it draws.
+						if (pen > 0 && m.firstLineWidth - m.firstLineTrailingSpace > firstAvail) break;
 						const int boxH = m.lineCount * m.lineAdvance + padV;
 						const bool wraps = m.lineCount > 1;
 						const int boxW = wraps ? rest + padH : m.firstLineWidth + padH;
@@ -943,6 +1119,8 @@ public:
 						subject.layout.height = clampInt16(boxH);
 						subject.layout.width = clampInt16(boxW);
 						subject.layout.inline_indent = clampInt16(indent);
+						subject.render.inline_fragmented = wraps;
+						cn.render.inline_fragmented = wraps;
 						if (innerRun >= 0) {
 							// The wrapper is transparent: it takes the run's box exactly, and
 							// the run sits at its origin, so childFirstBaseline's recursion
@@ -1123,6 +1301,11 @@ public:
 			}
 		}
 
+		if (childCount_ > 1 && contentW > 0) {
+			int hostWidth = 0, hostHeight = 0;
+			if (gea_host_measure_inline_paragraph(parentId, contentW, &hostWidth, &hostHeight) && hostHeight > 0)
+				flowBottom = contentTop + hostHeight;
+		}
 		const InlineFlowExtent extent{maxLineWidth, std::max(0, flowBottom - contentTop), firstLineHeight};
 		if (!autosize) return extent;
 		// Same rules as autosizeParent: a scroll container keeps the size it was
@@ -1137,6 +1320,20 @@ public:
 		if (!hasExplicitWidth(node_) && !keepScrollWidth) {
 			const int width = maxLineWidth + boxInset(node_.computedStyle(), 1) + boxInset(node_.computedStyle(), 3);
 			node_.layout.width = clampInt16(clampLayoutSize(node_, width, true));
+			// placeLineItems widened a sole run to the line box it was given, for
+			// text-align to work in. The box has now shrunk to its lines, so that
+			// run must end at the box's content edge too: left wider, a centred
+			// value drew right of its box and was cut (a knob's "+3.30 V").
+			const int contentFinal = std::max(0, node_.layout.width - boxInset(node_.computedStyle(), 1) - boxInset(node_.computedStyle(), 3));
+			for (int k = 0; k < childCount_; ++k) {
+				Node &cn = nodes[children_[k]];
+				if (cn.type != NodeType::Text || hasExplicitWidth(cn)) continue;
+				const int fits = contentFinal - cn.computedStyle().margin[1] - cn.computedStyle().margin[3];
+				// Only ever narrower: wrapped text is narrower than its unwrapped content, and
+				// taking that content as the floor widened it past the box and onto one line.
+				if (cn.layout.width > fits)
+					cn.layout.width = clampInt16(std::max(fits, std::min<int>(cn.layout.width, TextRenderer::maxContentWidth(cn))));
+			}
 		}
 		return extent;
 	}
@@ -1155,7 +1352,14 @@ public:
 	// convenient, because only its content is ever painted.
 	static bool paintsNoBox(const Node &n)
 	{
-		if (n.computedStyle().has_bg || n.computedStyle().border_width > 0 || hasSideBorder(n.computedStyle())) return false;
+		if (n.computedStyle().has_bg) return false;
+		return paintsNoBoxBesidesBackgroundColor(n);
+	}
+
+	// paintsNoBox, leaving the background colour out of it.
+	static bool paintsNoBoxBesidesBackgroundColor(const Node &n)
+	{
+		if (hasAnyBorder(n.computedStyle())) return false;
 #if GEA_EMBEDDED_RARE_STYLE_INLINE
 		const RareStyle &r = rstyle(n.computedStyle());
 		if (r.translate_present || r.transform_present || r.rotate_present || r.scale_present || r.filter_present ||
@@ -1173,6 +1377,25 @@ public:
 		return true;
 	}
 
+	// True when the box paints nothing, or nothing but a plain background colour.
+	// A background never moves anything in CSS, so it must not decide whether a
+	// <span> joins its paragraph's line boxes. TextRenderer::record paints that
+	// colour once per line the wrapped run lands on, which is what CSS paints for
+	// an inline box split across lines. A gradient, a rounded corner, a shadow or
+	// a transform has no per-line painting here yet, so it keeps the span a box.
+	static bool paintsOnlyLineBackground(const Node &n)
+	{
+		const ComputedStyle &s = n.computedStyle();
+		if (!s.has_bg) return paintsNoBox(n);
+		if (styleHasBackgroundImage(s)) return false;
+		for (int r = 0; r < 4; r++) {
+			if (s.border_radius[GEA_CSS_RADIUS_INDEX(r)] != 0) return false;
+			if (s.border_radius_percent[GEA_CSS_RADIUS_INDEX(r)] != kUnset) return false;
+		}
+		if (StyleValues::backgroundClip(s, rstyle(s).bg_image_layer_count - 1) == 3) return false;
+		return paintsNoBoxBesidesBackgroundColor(n);
+	}
+
 	// A <span> that only wraps text is TRANSPARENT to inline flow: CSS breaks lines
 	// inside it exactly as if its content sat directly in the paragraph, which is
 	// why `<p>… <span>score value</span> …</p>` may put "score" on one line and
@@ -1181,7 +1404,7 @@ public:
 	static int transparentInlineRun(const Node &wrapper)
 	{
 		if (wrapper.type != NodeType::View) return -1;
-		if (!paintsNoBox(wrapper)) return -1;
+		if (!paintsOnlyLineBackground(wrapper)) return -1;
 		if (boxInset(wrapper.computedStyle(), 0) || boxInset(wrapper.computedStyle(), 1) || boxInset(wrapper.computedStyle(), 2) ||
 		    boxInset(wrapper.computedStyle(), 3))
 			return -1;
@@ -1465,7 +1688,15 @@ public:
 		}
 
 		if (!hasExplicitWidth(node_) && !keepScrollWidth) {
-			const int width = (isRow_ ? maxMainSize(lineCount) : totalCrossSize(lineCount)) + boxInset(node_.computedStyle(), 1) + boxInset(node_.computedStyle(), 3);
+			int width = (isRow_ ? maxMainSize(lineCount) : totalCrossSize(lineCount)) + boxInset(node_.computedStyle(), 1) + boxInset(node_.computedStyle(), 3);
+			// A row whose width is definite (stretched by its parent, or a block
+			// filling its containing block) is that wide while it measures too,
+			// so items growing from a zero basis flex, wrap and take their
+			// heights at their final widths; shrinking it to its content here
+			// hands the parent a height measured at other widths.
+			if (isRow_ && node_.computedStyle().display == kDisplayFlex && !LayoutEngine::isInlineLevelNode(node_) &&
+			    flexPercentageBasis() >= 0 && hasZeroBasisGrowItem())
+				width = std::max(width, mainAvail_ + boxInset(node_.computedStyle(), 1) + boxInset(node_.computedStyle(), 3));
 			node_.layout.width = clampLayoutSize(node_, width, true);
 		}
 	}
@@ -1576,16 +1807,37 @@ private:
 		// Intrinsic measurements and automatic block sizes remain indefinite.
 		if (isRow_ && !intrinsicWidthConstraint(node_) && !node_.computedStyle().float_side &&
 		    !isIntrinsicSizeExpression(node_.computedStyle().width_expression) &&
-		    (node_.parent < 0 || Tree::instance().nodes()[node_.parent].computedStyle().display != kDisplayFlex)) return mainAvail_;
-		if (assignedSize_ && node_.parent >= 0) {
-			const Node &parent = Tree::instance().nodes()[node_.parent];
+		    (boxParent() < 0 || Tree::instance().nodes()[boxParent()].computedStyle().display != kDisplayFlex)) return mainAvail_;
+		if (boxParent() >= 0) {
+			const Node &parent = Tree::instance().nodes()[boxParent()];
 			if (parent.computedStyle().display == kDisplayFlex) {
 				const bool parentRow = flexRowDirection(parent.computedStyle()) != (writingMode(parent) != 0);
+				// A definite stretched cross size is known before the parent places
+				// anything, so the measuring pass already resolves against it; the
+				// item's height there is the one the parent stacks. A main-axis
+				// size is final only once the parent has flexed it.
 				if (isRow_ != parentRow ? definiteStretchedSize(node_, isRow_)
-				                       : (isRow_ ? hasExplicitWidth(parent) : hasExplicitHeight(parent))) return mainAvail_;
+				                       : assignedSize_ && (isRow_ ? hasExplicitWidth(parent) : hasExplicitHeight(parent))) return mainAvail_;
 			}
 		}
 		return -1;
+	}
+
+	// The nearest ancestor that makes a box: display: contents ones make none.
+	int boxParent() const
+	{
+		const Node *nodes = Tree::instance().nodes();
+		int parent = node_.parent;
+		while (parent >= 0 && isContentsBox(nodes[parent])) parent = nodes[parent].parent;
+		return parent;
+	}
+
+	bool hasZeroBasisGrowItem() const
+	{
+		Node *nodes = Tree::instance().nodes();
+		for (int i = 0; i < childCount_; ++i)
+			if (zeroBasisGrowItem(nodes[children_[i]])) return true;
+		return false;
 	}
 
 	// True when applyFlexBasis zeroed this item: it grows from nothing.
@@ -1710,14 +1962,23 @@ private:
 		for (int i = 0; i < line.count; i++)
 			if (nodes[children_[line.start + i]].computedStyle().flex > 0) lastGrow = i;
 
+		// Shares are cut cumulatively (item i gets delta*grownThrough/total minus
+		// what the items before it got), so the integer remainder is spread one
+		// pixel at a time across the line, as a browser spreads the fraction.
+		// Truncating each share and handing the whole remainder to the last item
+		// turned 240 `flex: 1` waveform bars into 239 narrow bars and one wide
+		// block holding ~14% of the row.
+		int grownThrough = 0;
 		for (int i = 0; i <= lastGrow; i++) {
 			const int child = children_[line.start + i];
 			Node &childNode = nodes[child];
 			if (childNode.computedStyle().flex <= 0) continue;
-			// The last growing item also takes the integer remainder (and whatever
-			// earlier items could not absorb) in the same resize, so its subtree —
-			// or its text re-wrap — is laid out once, not twice.
-			const int share = (delta * childNode.computedStyle().flex) / totalGrow;
+			const long before = static_cast<long>(delta) * grownThrough / totalGrow;
+			grownThrough += childNode.computedStyle().flex;
+			const int share = static_cast<int>(static_cast<long>(delta) * grownThrough / totalGrow - before);
+			// The last growing item also takes whatever earlier items could not
+			// absorb (a max-width clamp) in the same resize, so its subtree — or
+			// its text re-wrap — is laid out once, not twice.
 			const int change = i == lastGrow ? std::max(share, delta - applied) : share;
 			applied += applyFlexMainSizeDelta(child, childNode, change, line.start + i);
 		}
@@ -1730,6 +1991,7 @@ private:
 		int applied = 0;
 		int lastShrinkChild = -1;
 
+		long shrunkThrough = 0;
 		for (int i = 0; i < line.count; i++) {
 			const int child = children_[line.start + i];
 			Node &childNode = nodes[child];
@@ -1737,7 +1999,10 @@ private:
 			const int basis = childMainSize(childNode);
 			if (basis <= 0) continue;
 			lastShrinkChild = child;
-			const int change = (magnitude * childNode.computedStyle().flex_shrink * basis) / totalShrink;
+			// Cumulative, like growFlexChildren: the remainder is spread, not dumped.
+			const long before = static_cast<long>(magnitude) * shrunkThrough / totalShrink;
+			shrunkThrough += static_cast<long>(childNode.computedStyle().flex_shrink) * basis;
+			const int change = static_cast<int>(static_cast<long>(magnitude) * shrunkThrough / totalShrink - before);
 			applied += applyFlexMainSizeDelta(child, childNode, -change);
 		}
 
@@ -1759,21 +2024,119 @@ private:
 	// Applies exactly where CSS applies it: no explicit min on that axis (an explicit
 	// one already floors clampSize), and overflow visible on the main axis — a
 	// scroll/hidden box really does have a zero automatic minimum.
+	// How many boxes a min-content measurement may visit before it gives up and
+	// the caller keeps the laid-out box: a flex item can hold a whole page.
+	static constexpr int kMinContentBudget = 256;
+
+	// A box's min-content width, border box: the longest word of its text, the
+	// widest of its stacked children, the sum of a row's. An explicit width or a
+	// replaced box keeps its laid width. -1 once the budget runs out or a grid
+	// (whose tracks this does not resolve) is met.
+	int minContentBorderWidth(const Node &box, int &budget) const
+	{
+		if (--budget < 0) return -1;
+		if (box.type == NodeType::Text) return TextRenderer::minContentWidth(box);
+		const ComputedStyle &style = box.computedStyle();
+		if (box.type != NodeType::View || hasExplicitWidth(box)) return box.layout.width;
+		if (isDisplayGrid(style)) return -1;
+		const Node *nodes = Tree::instance().nodes();
+		const bool row = usesRowLayout(style);
+		const int gap = row ? resolvedGap(box, false, 0, 0) : 0;
+		int content = 0;
+		int items = 0;
+		for (int c = box.first_child; c >= 0; c = nodes[c].next_sibling) {
+			const Node &child = nodes[c];
+			if (isLayoutExcluded(child) || isOutOfFlowPosition(child.computedStyle().position) ||
+			    suppressAnonymousWhitespace(nodes, static_cast<int>(&box - nodes), c)) continue;
+			const int width = minContentBorderWidth(child, budget);
+			if (width < 0) return -1;
+			const int outer = width + child.computedStyle().margin[1] + child.computedStyle().margin[3];
+			content = row ? content + outer + (items > 0 ? gap : 0) : std::max(content, outer);
+			++items;
+		}
+		int width = content + boxInsets(style, true);
+		if (style.min_width != kUnset) width = std::max(width, contentSizeToBorderSize(style, style.min_width, true));
+		return width;
+	}
+
 	int automaticMinimumMainSize(const Node &childNode) const
 	{
 		const int explicitMin = isRow_ ? childNode.computedStyle().min_width : childNode.computedStyle().min_height;
 		if (explicitMin != kUnset) return 0;
 		if (isScrollableOverflow(isRow_ ? overflowX(childNode.computedStyle()) : overflowY(childNode.computedStyle()))) return 0;
+		// A zero-basis `flex: 1` grid measured its `fr` columns against the parent's
+		// full available width during `measureChildren`; using those stretched cells
+		// as its automatic minimum floors the grid at the entire row width.
+		if (isRow_ && isDisplayGrid(childNode.computedStyle()) && zeroBasisGrowItem(childNode)) return 0;
+		// Likewise, a zero-basis `flex: 1` row flex container containing a `flex: 1`
+		// child stretched that child across the parent's full width during initial
+		// measurement; sum the children's own minimums + gaps instead of reading
+		// stretched `grand.layout.x + grand.layout.width`.
+		if (isRow_ && childNode.computedStyle().display == kDisplayFlex && usesRowLayout(childNode.computedStyle()) &&
+		    zeroBasisGrowItem(childNode)) {
+			const Node *nodes = Tree::instance().nodes();
+			const int gap = resolvedGap(childNode, false, childNode.layout.width, childNode.layout.height);
+			int sum = 0;
+			int items = 0;
+			for (int c = childNode.first_child; c >= 0; c = nodes[c].next_sibling) {
+				const Node &grand = nodes[c];
+				if (isLayoutExcluded(grand) || isOutOfFlowPosition(grand.computedStyle().position) ||
+				    suppressAnonymousWhitespace(nodes, grand.parent, c)) continue;
+				const int itemMin = zeroBasisGrowItem(grand) ? automaticMinimumMainSize(grand) : grand.layout.width;
+				sum += itemMin + grand.computedStyle().margin[1] + grand.computedStyle().margin[3];
+				if (items > 0) sum += gap;
+				++items;
+			}
+			int total = sum + boxInset(childNode.computedStyle(), 1) + boxInset(childNode.computedStyle(), 3);
+			const int max = childNode.computedStyle().max_width;
+			if (max != kUnset) total = std::min(total, contentSizeToBorderSize(childNode.computedStyle(), max, true));
+			return total;
+		}
 		const Node *nodes = Tree::instance().nodes();
 		int extent = 0;
 		for (int c = childNode.first_child; c >= 0; c = nodes[c].next_sibling) {
 			const Node &grand = nodes[c];
-			if (isLayoutExcluded(grand) || isOutOfFlowPosition(grand.computedStyle().position)) continue;
+			// Ignored DOM whitespace has no box to contribute to the flex item's minimum.
+			if (isLayoutExcluded(grand) || isOutOfFlowPosition(grand.computedStyle().position) ||
+			    suppressAnonymousWhitespace(nodes, grand.parent, c)) continue;
 			// layout.{x,y} are still parent-relative here: resolveAbsoluteCoords runs
-			// after the whole layout pass.
-			const int end = isRow_
-				? grand.layout.x + grand.layout.width + grand.computedStyle().margin[1]
-				: grand.layout.y + grand.layout.height + grand.computedStyle().margin[2];
+			// after the whole layout pass. A text run's laid-out box is its line box,
+			// as wide as the space it was offered (and offset by text-align), so it
+			// would floor the item at the whole row -- `<div>BACK</div>` beside a
+			// title never shrank and three `flex: 1` buttons each grew to the full
+			// row. Its contribution is its fit-content width: max-content, capped at
+			// that line box. Min-content alone is too small for a run that wraps --
+			// "AV AV" offered 22px measures its widest line, 18px, while CSS keeps
+			// the item at the 22px it shrank to from its max-content basis.
+			// An element stacked in a column (or block) item is as wide as the
+			// space that item was offered while it was measured -- the whole row,
+			// for a zero-basis `flex: 1` body beside a bullet -- so its laid box
+			// floored the item at the row and pushed it past the row's end by the
+			// bullet's width. Its contribution is its min-content width (CSS
+			// Flexbox 4.5), capped at that box; elements side by side in a row item
+			// keep their laid ends.
+			const bool stacked = !usesRowLayout(childNode.computedStyle()) && !isDisplayGrid(childNode.computedStyle());
+			int end;
+			if (!isRow_) {
+				end = grand.layout.y + grand.layout.height + grand.computedStyle().margin[2];
+			} else if (grand.type == NodeType::Text && stacked && (hasFlexBasis(childNode) || zeroBasisGrowItem(childNode))) {
+				// Text stacked in an item with an authored or zeroed basis wrapped
+				// against that same offered width; its widest line is no floor
+				// either. Its longest word is. An auto-basis item measured its text
+				// at fit-content, so it keeps the fit-content floor below ("AV AV"
+				// in a 22px row stays 22px wide).
+				end = boxInset(childNode.computedStyle(), 3) + std::min<int>(TextRenderer::minContentWidth(grand), grand.layout.width);
+			} else if (grand.type == NodeType::Text) {
+				end = boxInset(childNode.computedStyle(), 3) + std::min<int>(TextRenderer::maxContentWidth(grand), grand.layout.width);
+			} else if (stacked) {
+				int budget = kMinContentBudget;
+				const int minContent = minContentBorderWidth(grand, budget);
+				end = minContent < 0 ? grand.layout.x + grand.layout.width + grand.computedStyle().margin[1]
+				                     : boxInset(childNode.computedStyle(), 3) + grand.computedStyle().margin[3] +
+				                           std::min<int>(minContent, grand.layout.width) + grand.computedStyle().margin[1];
+			} else {
+				end = grand.layout.x + grand.layout.width + grand.computedStyle().margin[1];
+			}
 			if (end > extent) extent = end;
 		}
 		if (extent > 0) extent += isRow_ ? boxInset(childNode.computedStyle(), 1) : boxInset(childNode.computedStyle(), 2);
@@ -1845,8 +2208,11 @@ private:
 		}
 		if (delta < 0) {
 			// Floor the shrink at the automatic minimum size, and never let that floor
-			// GROW an item that was already smaller than its content.
-			const int autoMin = automaticMinimumMainSize(childNode);
+			// GROW an item that was already smaller than its content. A row's text
+			// item has no children to measure: its floor is its min-content width
+			// (the whole line when it may not wrap). Floored at nothing, a nowrap
+			// name in a clipped row shrank below its text and drew cut mid-letter.
+			const int autoMin = rowText ? textAutomaticMinimum(childNode) : automaticMinimumMainSize(childNode);
 			const int minAllowed = autoMin < before ? autoMin : before;
 			if (after < minAllowed) after = minAllowed;
 		}
@@ -1860,6 +2226,21 @@ private:
 		    !definiteFlexCrossSize(node_, childNode, isRow_)) {
 			int16_t &cross = isRow_ ? childNode.layout.height : childNode.layout.width;
 			cross = clampInt16(clampLayoutSize(childNode, ratioTransferredSize(childNode, after, !isRow_), !isRow_));
+		} else if (isRow_ && !rowText && childNode.type != NodeType::Image && !hasExplicitHeight(childNode) &&
+		           !definiteFlexCrossSize(node_, childNode, isRow_)) {
+			// An auto height comes from laying the item out at its final width
+			// (CSS Flexbox 9.4): content that wraps is taller in a narrower item.
+			// Repositioning its children inside the height it was measured with
+			// at its basis width leaves them overflowing it.
+			const int previousHeight = childNode.layout.height;
+			const int value = childNode.computedStyle().box_sizing == 0 ? std::max(0, after - boxInsets(childNode.computedStyle(), true)) : after;
+			{
+				FlexBasisScope scope(childNode, true, value);
+				engine_.layoutNode(child, mainAvail_, padHeight_);
+			}
+			childNode.layout.width = clampInt16(after);
+			if (childNode.layout.height != previousHeight) textReflowed_ = true;
+			return delta > 0 ? after - before : before - after;
 		}
 		engine_.repositionChildren(child);
 		return delta > 0 ? after - before : before - after;
@@ -1973,6 +2354,7 @@ private:
 			mainOffset += mainSize + mainMarginAfter + mainGap_;
 			// Flex items own their boxes; nothing here shares a line box.
 			childNode.render.inline_baseline = 0;
+			childNode.render.inline_fragmented = 0;
 		}
 	}
 
@@ -2002,14 +2384,26 @@ private:
 		} else align = usedAlignment(alignment, lineCrossSize - crossTotal, wrapReversed);
 		switch (align) {
 			case 0:
+			// Stretching re-lays the item's subtree only when its box actually
+			// changes: its children are already laid out for the box it has.
+			// Re-laying every stretched item regardless doubled the work at each
+			// nesting level (each ancestor's reposition re-stretched the whole
+			// subtree below it) -- a list of rows six flex boxes deep laid each
+			// text out ~300 times per pass.
 			if (isRow_) {
 				if (!hasExplicitHeight(childNode) && !isIntrinsicSizeExpression(childNode.computedStyle().height_expression)) {
-					childNode.layout.height = lineCrossSize - crossMarginBefore - crossMarginAfter;
-					engine_.repositionChildren(child);
+					const int stretched = lineCrossSize - crossMarginBefore - crossMarginAfter;
+					if (childNode.layout.height != stretched) {
+						childNode.layout.height = stretched;
+						engine_.repositionChildren(child);
+					}
 				}
 			} else if (!hasExplicitWidth(childNode) && !isIntrinsicSizeExpression(childNode.computedStyle().width_expression)) {
-				childNode.layout.width = lineCrossSize - crossMarginBefore - crossMarginAfter;
-				engine_.repositionChildren(child);
+				const int stretched = lineCrossSize - crossMarginBefore - crossMarginAfter;
+				if (childNode.layout.width != stretched) {
+					childNode.layout.width = stretched;
+					engine_.repositionChildren(child);
+				}
 			}
 			break;
 		case 1:
@@ -2119,14 +2513,28 @@ static bool isInlineLevelTag(const char *tag)
 	       std::strcmp(tag, "mark") == 0;
 }
 
+// Tag ids are interned once and never reused, so the answer per id is fixed:
+// layout asks for every node on every pass, where the string test is up to 14
+// strcmps. Layout runs on one core, so the cache needs no lock.
+static bool isInlineLevelTagId(int16_t id)
+{
+	static std::vector<std::int8_t> cache;
+	if (id < 0) return isInlineLevelTag(tagFromId(id));
+	const auto index = static_cast<std::size_t>(id);
+	if (index >= cache.size()) cache.resize(index + 16, -1);
+	if (cache[index] < 0) cache[index] = isInlineLevelTag(tagFromId(id)) ? 1 : 0;
+	return cache[index] != 0;
+}
+
 // Box-tree projection for inline ancestors split by in-flow blocks. The DOM
 // ancestry still owns inheritance, events, relative translation, and painting.
 // Visible inline decorations require fragments; keep those on their own path.
 bool splitInlineWrapper(const Node *nodes, int id)
 {
 	const Node &n = nodes[id];
+	if (isContentsBox(n)) return true;
 	if (n.type != NodeType::View || n.computedStyle().display_explicit || n.computedStyle().display != kDisplayBlock ||
-	    !isInlineLevelTag(tagFromId(n.tag_id)) || n.computedStyle().float_side || isOutOfFlowPosition(n.computedStyle().position) ||
+	    !isInlineLevelTagId(n.tag_id) || n.computedStyle().float_side || isOutOfFlowPosition(n.computedStyle().position) ||
 	    !FlexLayoutPass::paintsNoBox(n) || boxInsets(n.computedStyle(), true) || boxInsets(n.computedStyle(), false) ||
 	    n.computedStyle().margin[1] || n.computedStyle().margin[3] || n.computedStyle().opacity != 255 || overflowEstablishesContext(n.computedStyle())) return false;
 	bool containsBlock = false;
@@ -2135,7 +2543,7 @@ bool splitInlineWrapper(const Node *nodes, int id)
 		if (isLayoutExcluded(child)) continue;
 		if (isOutOfFlowPosition(child.computedStyle().position)) return false;
 		if (child.computedStyle().float_side) continue;
-		if (child.type == NodeType::View && (child.computedStyle().display_explicit || !isInlineLevelTag(tagFromId(child.tag_id)))) containsBlock = true;
+		if (child.type == NodeType::View && (child.computedStyle().display_explicit || !isInlineLevelTagId(child.tag_id))) containsBlock = true;
 		if (splitInlineWrapper(nodes, c)) containsBlock = true;
 	}
 	return containsBlock;
@@ -2159,7 +2567,7 @@ void visitFormattingChildren(const Node *nodes, int parent, const Visit &visit, 
 {
 	const bool project = nodes[parent].computedStyle().display == kDisplayBlock && !nodes[parent].computedStyle().flex_direction_explicit;
 	for (int c = reverse ? nodes[parent].last_child : nodes[parent].first_child; c >= 0; c = reverse ? nodes[c].prev_sibling : nodes[c].next_sibling) {
-		if (project && splitInlineWrapper(nodes, c)) visitFormattingChildren(nodes, c, visit, reverse);
+		if (isContentsBox(nodes[c]) || (project && splitInlineWrapper(nodes, c))) visitFormattingChildren(nodes, c, visit, reverse);
 		else visit(c);
 	}
 }
@@ -2200,6 +2608,11 @@ public:
 			return;
 		}
 
+		if (node_.type == NodeType::Lottie) {
+			LottieRenderer::layout(id_);
+			return;
+		}
+
 		if (node_.type == NodeType::View && std::strcmp(tagFromId(node_.tag_id), "input") == 0) {
 			InputRenderer::layout(id_, availWidth_);
 			return;
@@ -2216,7 +2629,11 @@ public:
 
 		const int childCount = collectFormattingChildren(scratch.children(), kMaxChildren);
 		if (childCount == 0 && !isDisplayGrid(node_.computedStyle())) {
-			autosizeEmptyNode();
+			// Inline button captions are stored on the control, without a Text child.
+			if (isNativeButtonNodeType(node_.type) && !node_.text.empty())
+				TextRenderer::layout(id_, availWidth_);
+			else
+				autosizeEmptyNode();
 			positionAbsoluteChildren();
 			applyRelativeOffsets();
 			applyVirtualListContentHeight();
@@ -2347,14 +2764,21 @@ private:
 	bool splitInlineChildren_ = false;
 	int collectFormattingChildren(int *children, int capacity)
 	{
-		if (node_.computedStyle().display != kDisplayBlock || node_.computedStyle().flex_direction_explicit)
-			return engine_.collectChildren(id_, children, capacity, true);
+		// A flex or grid container projects only `display: contents` children;
+		// a block also projects inline wrappers split by blocks.
+		const bool blockFlow = node_.computedStyle().display == kDisplayBlock && !node_.computedStyle().flex_direction_explicit;
+		if (!blockFlow) {
+			bool contents = false;
+			for (int c = node_.first_child; c >= 0 && !contents; c = nodes_[c].next_sibling) contents = isContentsBox(nodes_[c]) && !isLayoutExcluded(nodes_[c]);
+			if (!contents) return engine_.collectChildren(id_, children, capacity, true);
+		}
 		int count = 0;
 		auto collect = [&](auto &&self, int parent) -> void {
 			for (int c = nodes_[parent].first_child; c >= 0; c = nodes_[c].next_sibling) {
 				Node &child = nodes_[c];
-				if (isLayoutExcluded(child) || isOutOfFlowPosition(child.computedStyle().position) || suppressAnonymousWhitespace(nodes_, parent, c)) continue;
-				if (splitInlineWrapper(nodes_, c)) {
+				if (isStructuralNodeType(child.type)) continue;
+				if (isLayoutExcluded(child) || (isOutOfFlowPosition(child.computedStyle().position) && !isContentsBox(child)) || suppressAnonymousWhitespace(nodes_, parent, c)) continue;
+				if (isContentsBox(child) || (blockFlow && splitInlineWrapper(nodes_, c))) {
 					splitInlineChildren_ = true;
 					child.layout.x = child.layout.y = child.layout.width = child.layout.height = 0;
 #if GEA_CSS_SCROLLING
@@ -2366,6 +2790,18 @@ private:
 			}
 		};
 		collect(collect, id_);
+		if (!blockFlow) {
+			// The order collectChildren gives flex and grid items.
+			for (int i = 1; i < count; ++i) {
+				const int child = children[i];
+				int j = i;
+				while (j > 0 && nodes_[children[j - 1]].computedStyle().order > nodes_[child].computedStyle().order) {
+					children[j] = children[j - 1];
+					--j;
+				}
+				children[j] = child;
+			}
+		}
 		return count;
 	}
 
@@ -2392,7 +2828,7 @@ private:
 	bool blockBox(const Node &n) const
 	{
 		return n.type == NodeType::View && !isLayoutExcluded(n) &&
-		    (n.computedStyle().display_explicit || !isInlineLevelTag(tagFromId(n.tag_id)));
+		    (n.computedStyle().display_explicit || !isInlineLevelTagId(n.tag_id));
 	}
 
 	bool flowChild(int parent, int child) const
@@ -2958,13 +3394,17 @@ private:
 		}
 	}
 
+	// Flexible track values are hundredths of an fr (style.cpp), so 0.5fr is 50.
+	static constexpr int kFrUnit = 100;
+
 	void computeTrackSizes(int count,
 	                       const int8_t *types,
 	                       const int16_t *values,
 	                       const int *autoSizes,
 	                       int available,
 	                       int gap,
-	                       int *outSizes)
+	                       int *outSizes,
+	                       bool indefinite = false)
 	{
 		int fixedTotal = 0;
 		int totalFr = 0;
@@ -2981,26 +3421,66 @@ private:
 			}
 		}
 
+		if (indefinite && totalFr > 0) {
+			// CSS Grid "Find the Size of an fr" with indefinite free space: the
+			// flex fraction is the largest base size per fr (a factor below one
+			// counts as one), and each flexible track then takes the larger of
+			// its base size and its share of that fraction. The base sizes are
+			// the content contributions gathered in autoSizes.
+			int fraction = 0;
+			for (int i = 0; i < count; ++i) {
+				if (types[i] != 2) continue;
+				const int fr = values[i] > 0 ? values[i] : 1;
+				const int base = autoSizes ? autoSizes[i] : 0;
+				fraction = std::max(fraction, fr > kFrUnit ? (base * kFrUnit + fr - 1) / fr : base);
+			}
+			for (int i = 0; i < count; ++i) {
+				if (types[i] != 2) continue;
+				const int fr = values[i] > 0 ? values[i] : 1;
+				const int base = autoSizes ? autoSizes[i] : 0;
+				outSizes[i] = std::max(base, (fraction * fr + kFrUnit - 1) / kFrUnit);
+			}
+			return;
+		}
+
 		const int gapTotal = count > 1 ? (count - 1) * gap : 0;
 		int remaining = available - fixedTotal - gapTotal;
 		if (remaining < 0) remaining = 0;
-
-		int assignedFr = 0;
-		for (int i = 0; i < count; ++i) {
-			if (types[i] != 2) continue;
-			const int fr = values[i] > 0 ? values[i] : 1;
-			int size = totalFr > 0 ? remaining * fr / totalFr : 0;
-			outSizes[i] = size;
-			assignedFr += size;
-		}
-		if (totalFr > 0 && assignedFr < remaining) {
-			for (int i = count - 1; i >= 0; --i) {
-				if (types[i] == 2) {
-					outSizes[i] += remaining - assignedFr;
-					break;
-				}
+		if (totalFr <= 0) return;
+		// CSS Grid "Find the Size of an fr": the free space is shared by flex
+		// factor, divided by max(sum, 1) so factors summing to less than one
+		// take only that part of it. A track whose share would fall below its
+		// base size keeps the base size and leaves the sharing, which repeats.
+		uint64_t inflexible[(kMaxGridLayoutTracks + 63) / 64] = {};
+		int leftover = remaining, flexSum = totalFr;
+		for (bool restart = true; restart;) {
+			restart = false;
+			const int divisor = std::max(flexSum, kFrUnit);
+			const int64_t space = leftover;
+			for (int i = 0; i < count; ++i) {
+				if (types[i] != 2 || (inflexible[i / 64] >> (i % 64) & 1)) continue;
+				const int fr = values[i] > 0 ? values[i] : 1;
+				const int base = autoSizes ? autoSizes[i] : 0;
+				if (space * fr / divisor >= base) continue;
+				inflexible[i / 64] |= uint64_t{1} << (i % 64);
+				outSizes[i] = base;
+				leftover = std::max(0, leftover - base);
+				flexSum -= fr;
+				restart = true;
 			}
 		}
+		if (flexSum <= 0) return;
+		const int divisor = std::max(flexSum, kFrUnit);
+		const int flexTotal = static_cast<int>(static_cast<int64_t>(leftover) * flexSum / divisor);
+		int assignedFr = 0, last = -1;
+		for (int i = 0; i < count; ++i) {
+			if (types[i] != 2 || (inflexible[i / 64] >> (i % 64) & 1)) continue;
+			const int fr = values[i] > 0 ? values[i] : 1;
+			outSizes[i] = static_cast<int>(static_cast<int64_t>(leftover) * fr / divisor);
+			assignedFr += outSizes[i];
+			last = i;
+		}
+		if (last >= 0 && assignedFr < flexTotal) outSizes[last] += flexTotal - assignedFr;
 	}
 
 	int gridTrackTotalSize(int count, const int *sizes, int gap) const
@@ -3066,17 +3546,38 @@ private:
 			if (allowAutosizeParent) autosizeEmptyNode();
 			return;
 		}
+		GridScratch *scratch = LayoutScratch::instance().grid();
+		if (!scratch) return;
+		auto &occupied = scratch->occupied;
+		auto &rowCursor = scratch->rowCursor, &planned = scratch->planned;
+		auto &autoColumns = scratch->autoColumns, &autoRows = scratch->autoRows;
+		auto &columnSizes = scratch->columnSizes, &rowSizes = scratch->rowSizes;
+		auto &columnX = scratch->columnX, &rowY = scratch->rowY;
+		auto &columnValues = scratch->columnValues, &rowValues = scratch->rowValues;
+		auto &columnTypes = scratch->columnTypes, &rowTypes = scratch->rowTypes;
 		const bool vertical = writingMode(node_) != 0;
 		int columnCount = std::max(childCount ? 1 : 0, int(rstyle(node_.computedStyle()).grid_column_count));
 		int rowCount = std::max(childCount ? 1 : 0, int(rstyle(node_.computedStyle()).grid_row_count));
 		struct Placement { GridAxisPlacement column, row; };
 		std::vector<Placement> placements(childCount);
+		std::vector<TableCellPlacement> tableCells;
+		const bool table = placeTableCells(nodes_, id_, tableCells);
 		int columnOrigin = 0, rowOrigin = 0;
 		for (int i = 0; i < childCount; ++i) {
 			const auto &rs = rstyle(nodes_[children[i]].computedStyle());
 			auto &p = placements[i];
 			p.column = gridAxisPlacement(rs.grid_line[1], rs.grid_line[3], rstyle(node_.computedStyle()).grid_column_count, false);
 			p.row = gridAxisPlacement(rs.grid_line[0], rs.grid_line[2], rstyle(node_.computedStyle()).grid_row_count, false);
+			// A table cell takes the place its row and spans give it, unless its
+			// own CSS places it.
+			if (table && !rs.grid_line[0] && !rs.grid_line[1] && !rs.grid_line[2] && !rs.grid_line[3]) {
+				const auto cell = std::lower_bound(tableCells.begin(), tableCells.end(), children[i],
+				    [](const TableCellPlacement &entry, int node) { return entry.node < node; });
+				if (cell != tableCells.end() && cell->node == children[i]) {
+					p.column = {cell->column, cell->column + cell->columns, cell->columns};
+					p.row = {cell->row, cell->row + cell->rows, cell->rows};
+				}
+			}
 			if (p.column.start != kUnset) columnOrigin = std::max(columnOrigin, -p.column.start);
 			if (p.row.start != kUnset) rowOrigin = std::max(rowOrigin, -p.row.start);
 			columnCount = std::max(columnCount, p.column.end == kUnset ? p.column.span : p.column.end);
@@ -3086,7 +3587,6 @@ private:
 		rowOrigin = std::min(rowOrigin, kMaxGridLayoutTracks - 1);
 		columnCount = std::min(kMaxGridLayoutTracks, columnCount + columnOrigin);
 		rowCount = std::min(kMaxGridLayoutTracks, rowCount + rowOrigin);
-		uint64_t occupied[kMaxGridLayoutTracks][2] = {};
 		auto fits = [&](int row, int column, int rows, int columns) {
 			if (row + rows > kMaxGridLayoutTracks || column + columns > kMaxGridLayoutTracks) return false;
 			for (int y = row; y < row + rows; ++y)
@@ -3110,7 +3610,6 @@ private:
 			if (p.column.start != kUnset) p.column.start = std::clamp(p.column.start + columnOrigin, 0, kMaxGridLayoutTracks - p.column.span);
 			if (p.row.start != kUnset && p.column.start != kUnset) occupy(p);
 		}
-		int rowCursor[kMaxGridLayoutTracks] = {};
 		for (auto &p : placements) {
 			if (p.row.start == kUnset || p.column.start != kUnset) continue;
 			int x = rowCursor[p.row.start];
@@ -3143,10 +3642,6 @@ private:
 		const int rowGap = resolvedGap(node_, true, padWidth, padHeight);
 		measureGridChildren(children, childCount, padWidth, padHeight);
 
-		int8_t columnTypes[kMaxGridLayoutTracks] = {0};
-		int8_t rowTypes[kMaxGridLayoutTracks] = {0};
-		int16_t columnValues[kMaxGridLayoutTracks] = {0};
-		int16_t rowValues[kMaxGridLayoutTracks] = {0};
 		for (int i = 0; i < columnCount; ++i) {
 			const int track = i - columnOrigin;
 			columnTypes[i] = track >= 0 && track < rstyle(node_.computedStyle()).grid_column_count ? rstyle(node_.computedStyle()).grid_column_type[track] : 0;
@@ -3158,12 +3653,12 @@ private:
 			rowValues[i] = track >= 0 && track < rstyle(node_.computedStyle()).grid_row_count ? rstyle(node_.computedStyle()).grid_row_value[track] : 0;
 		}
 
-		int autoColumns[kMaxGridLayoutTracks] = {0};
-		int autoRows[kMaxGridLayoutTracks] = {0};
 		// Resolve increasing span lengths. Contributions with the same span
 		// share one set of base sizes and commit their maximum planned growth
 		// together, so source order cannot bias overlapping spans.
+		const bool indefiniteRows = allowAutosizeParent && !vertical && !hasExplicitHeight(node_);
 		for (bool columns : {true, false}) {
+			const bool frIsIntrinsic = !columns && indefiniteRows;
 			int *sizes = columns ? autoColumns : autoRows;
 			const int8_t *types = columns ? columnTypes : rowTypes;
 			const int16_t *values = columns ? columnValues : rowValues;
@@ -3172,7 +3667,6 @@ private:
 			int maxSpan = 0;
 			for (const auto &p : placements) maxSpan = std::max(maxSpan, columns ? p.column.span : p.row.span);
 			for (int span = 1; span <= maxSpan; ++span) {
-				int planned[kMaxGridLayoutTracks] = {};
 				std::copy(sizes, sizes + count, planned);
 				for (int i = 0; i < childCount; ++i) {
 					const auto &p = columns ? placements[i].column : placements[i].row;
@@ -3181,13 +3675,24 @@ private:
 					const bool horizontal = columns != vertical;
 					const int size = horizontal ? child.layout.width + child.computedStyle().margin[1] + child.computedStyle().margin[3]
 					                            : child.layout.height + child.computedStyle().margin[0] + child.computedStyle().margin[2];
-					int occupied = (span - 1) * gap, autos = 0;
+					int occupied = (span - 1) * gap, autos = 0, frWeight = 0;
 					for (int t = p.start; t < p.end; ++t) {
 						occupied += types[t] == 1 ? values[t] : sizes[t];
 						if (types[t] == 0) ++autos;
+						else if (frIsIntrinsic && types[t] == 2) frWeight += values[t] > 0 ? values[t] : 1;
 					}
 					int extra = size - occupied;
-					for (int t = p.start; t < p.end && extra > 0 && autos; ++t) {
+					if (frWeight) {
+						// An item crossing flexible tracks grows only those, in
+						// proportion to their flex factors (CSS Grid 12.5, step 4).
+						for (int t = p.start; t < p.end && extra > 0 && frWeight; ++t) {
+							if (types[t] != 2) continue;
+							const int fr = values[t] > 0 ? values[t] : 1;
+							const int amount = static_cast<int>(static_cast<int64_t>(extra) * fr / frWeight);
+							planned[t] = std::max(planned[t], sizes[t] + amount);
+							extra -= amount; frWeight -= fr;
+						}
+					} else for (int t = p.start; t < p.end && extra > 0 && autos; ++t) {
 						if (types[t] != 0) continue;
 						const int amount = extra / autos;
 						planned[t] = std::max(planned[t], sizes[t] + amount);
@@ -3198,10 +3703,8 @@ private:
 			}
 		}
 
-		int columnSizes[kMaxGridLayoutTracks] = {0};
-		int rowSizes[kMaxGridLayoutTracks] = {0};
 		computeTrackSizes(columnCount, columnTypes, columnValues, autoColumns, vertical ? padHeight : padWidth, columnGap, columnSizes);
-		computeTrackSizes(rowCount, rowTypes, rowValues, autoRows, vertical ? padWidth : padHeight, rowGap, rowSizes);
+		computeTrackSizes(rowCount, rowTypes, rowValues, autoRows, vertical ? padWidth : padHeight, rowGap, rowSizes, indefiniteRows);
 		if (allowAutosizeParent && !hasExplicitWidth(node_) &&
 		    rstyle(node_.computedStyle()).grid_column_count == 0 && columnCount == 1 &&
 		    writingMode(node_) == 0 && node_.computedStyle().justify_content == 0) columnSizes[0] = padWidth;
@@ -3212,9 +3715,14 @@ private:
 			node_.layout.width = clampLayoutSize(node_, width, true);
 		}
 		if (allowAutosizeParent && !hasExplicitHeight(node_)) {
-			int height = boxInset(node_.computedStyle(), 0) + boxInset(node_.computedStyle(), 2);
-			height += vertical ? gridTrackTotalSize(columnCount, columnSizes, columnGap) : gridTrackTotalSize(rowCount, rowSizes, rowGap);
+			const int inset = boxInset(node_.computedStyle(), 0) + boxInset(node_.computedStyle(), 2);
+			const int height = inset + (vertical ? gridTrackTotalSize(columnCount, columnSizes, columnGap) : gridTrackTotalSize(rowCount, rowSizes, rowGap));
 			node_.layout.height = clampLayoutSize(node_, height, false);
+			// When min-height or max-height overrides the content height, the
+			// flexible rows are found again against that height as definite
+			// free space (CSS Grid "Expand Flexible Tracks").
+			if (indefiniteRows && node_.layout.height != height)
+				computeTrackSizes(rowCount, rowTypes, rowValues, autoRows, std::max(0, node_.layout.height - inset), rowGap, rowSizes);
 		}
 		// Auto-height grids first derive their size from intrinsic tracks.
 		// A definite size (including one assigned by the parent) can then
@@ -3224,8 +3732,6 @@ private:
 		stretchAutoGridTracks(columnCount, columnTypes, columnSizes, vertical ? padHeight : padWidth, columnGap, node_.computedStyle().justify_content);
 		stretchAutoGridTracks(rowCount, rowTypes, rowSizes, vertical ? padWidth : padHeight, rowGap, node_.computedStyle().align_content);
 
-		int rowY[kMaxGridLayoutTracks] = {0};
-		int columnX[kMaxGridLayoutTracks] = {0};
 		const int columnTotal = gridTrackTotalSize(columnCount, columnSizes, columnGap);
 		const int rowTotal = gridTrackTotalSize(rowCount, rowSizes, rowGap);
 		int columnPosition = 0, rowPosition = 0;
@@ -3416,6 +3922,20 @@ private:
 			break;
 		}
 		int content = VirtualListRenderer::virtualContentHeight(id_, rowHeight);
+		// Once the viewport and row boxes are known, grow a too-small
+		// preferred pool until it covers the viewport, including partial rows.
+		const auto *rare = rareDataFor(id_);
+		if (rare && rare->virtualList && rare->virtualList->pool) {
+			auto &pool = *rare->virtualList->pool;
+			while (pool.first >= 0 && pool.first + static_cast<int>(pool.slots.size()) < rare->virtualList->itemCount &&
+			       pool.top(pool.first + static_cast<int>(pool.slots.size())) < node_.layout.scroll_y + node_.layout.height) {
+				const auto before = pool.slots.size();
+				VirtualListRenderer::updateWindow(id_);
+				if (pool.slots.size() <= before) break;
+				positionAbsoluteChildren();
+				content = VirtualListRenderer::virtualContentHeight(id_, rowHeight);
+			}
+		}
 		if (content < node_.layout.height) content = node_.layout.height;
 		node_.layout.scroll_content_width = node_.layout.width;
 		node_.layout.scroll_content_height = content;
@@ -3575,7 +4095,7 @@ private:
 	template <int side>
 	int resolvedPositionOffsetWithBasis(const Node &node, int percentBasis) const
 	{
-		int offset = GEA_CSS_POSITION_PX(node.computedStyle(), side) != kUnset ? GEA_CSS_POSITION_PX(node.computedStyle(), side) : 0;
+		int offset = positionPxOffset<side>(node);
 		const int percent = GEA_CSS_POSITION_PERCENT(node.computedStyle(), side);
 		if (percent != kUnset) {
 			const int numerator = percentBasis * percent;
@@ -3605,7 +4125,13 @@ bool establishesTransformContainingBlock(const Node &node)
 
 bool establishesAbsoluteContainingBlock(const Node &node)
 {
-	return isOutOfFlowPosition(node.computedStyle().position) || node.computedStyle().position == 2 || establishesTransformContainingBlock(node);
+	// A <virtual-list> places its recycled row slots absolutely in its own
+	// content space (top = index * itemHeight), so it is their containing block
+	// whatever its authored position. Resolved against a positioned ancestor
+	// instead, the rows of a list inside a card were placed against the card by
+	// some passes and against the list by others, and drew outside the list.
+	return isOutOfFlowPosition(node.computedStyle().position) || node.computedStyle().position == 2 || node.type == NodeType::VirtualList ||
+	    establishesTransformContainingBlock(node);
 }
 
 int containingBlockForAbsoluteNode(int node, int root, Node *nodes)
@@ -3629,13 +4155,37 @@ bool hasPositionOffsetValue(const Node &node)
 template <int side>
 int resolvedPositionOffsetForBasis(const Node &node, int percentBasis)
 {
-	int offset = GEA_CSS_POSITION_PX(node.computedStyle(), side) != kUnset ? GEA_CSS_POSITION_PX(node.computedStyle(), side) : 0;
+	int offset = positionPxOffset<side>(node);
 	const int percent = GEA_CSS_POSITION_PERCENT(node.computedStyle(), side);
 	if (percent != kUnset) {
 		const int numerator = percentBasis * percent;
 		offset += (numerator + (numerator >= 0 ? 500 : -500)) / 1000;
 	}
 	return offset;
+}
+
+bool insetStretched(const Node &node, bool horizontal)
+{
+	const ComputedStyle &style = node.computedStyle();
+	if (node.type != NodeType::View || !isOutOfFlowPosition(style.position) || isLayoutExcluded(node)) return false;
+	if (horizontal ? style.width != kUnset || style.width_expression >= 0 || style.width_percent != kUnset ||
+	                     isIntrinsicSizeExpression(style.width_expression)
+	               : style.height != kUnset || style.height_expression >= 0 || style.height_percent != kUnset ||
+	                     isIntrinsicSizeExpression(style.height_expression)) return false;
+	if (intrinsicSizeScope(node, horizontal) || flexBasisScope(node, horizontal) || preferredRatio(node) > 0) return false;
+	return horizontal ? hasPositionOffsetValue<3>(node) && hasPositionOffsetValue<1>(node)
+	                  : hasPositionOffsetValue<0>(node) && hasPositionOffsetValue<2>(node);
+}
+
+// Border-box size of an inset-stretched box in a containing block `basis` wide
+// (or tall); the same arithmetic as stretchAbsoluteNodeToContainingBlock.
+int insetStretchedBorderSize(const Node &node, bool horizontal, int basis)
+{
+	const ComputedStyle &style = node.computedStyle();
+	const int size = horizontal
+	    ? basis - resolvedPositionOffsetForBasis<3>(node, basis) - resolvedPositionOffsetForBasis<1>(node, basis) - style.margin[1] - style.margin[3]
+	    : basis - resolvedPositionOffsetForBasis<0>(node, basis) - resolvedPositionOffsetForBasis<2>(node, basis) - style.margin[0] - style.margin[2];
+	return std::max(size, boxInsets(style, horizontal));
 }
 
 void offsetFromAncestorToNode(int ancestor, int node, Node *nodes, int *outX, int *outY)
@@ -4064,7 +4614,7 @@ bool LayoutEngine::isInlineLevelNode(const Node &n)
 	// into one row.
 	if (n.computedStyle().margin[0] != 0 || n.computedStyle().margin[2] != 0) return false;
 	if (n.type == NodeType::Text || n.type == NodeType::Image) return true;
-	return isInlineLevelTag(tagFromId(n.tag_id));
+	return isInlineLevelTagId(n.tag_id);
 }
 
 bool LayoutEngine::isCssInlineLevelBox(const Node &n, bool hypothetical)
@@ -4076,7 +4626,7 @@ bool LayoutEngine::isCssInlineLevelBox(const Node &n, bool hypothetical)
 		if (parent.computedStyle().display == kDisplayFlex || isDisplayGrid(parent.computedStyle())) return false;
 	}
 	if (n.type == NodeType::Text || n.type == NodeType::Image) return true;
-	return n.type == NodeType::View && isInlineLevelTag(tagFromId(n.tag_id));
+	return n.type == NodeType::View && isInlineLevelTagId(n.tag_id);
 }
 
 int LayoutEngine::clampSize(int size, int minSize, int maxSize) const
@@ -4120,18 +4670,113 @@ namespace {
 // Neither result dimensions nor the second available box are used across
 // passes. Keep this allocation alive through absolute-coordinate resolution,
 // which can itself re-enter layoutNode(). Retained frames allocate nothing.
+// One node's layouts in this pass: the size each available box it was laid
+// out in produced. Ancestors measure their children at several boxes (a
+// content probe, a flex basis, the final box), and every distinct box used to
+// re-lay the child's whole subtree -- per nesting level, so a list of rows six
+// flex boxes deep laid each label out ~170 times. A box seen before answers
+// from here; the children are laid out only for the box the node ends up with
+// (laid_*: repositionChildren and settleChildren below).
+// Boxes remembered per node: package.json gea.build.ui.layoutCacheSlots
+// (8 bytes each; embedded targets default to 1).
+#ifndef GEA_LAYOUT_MEMO_SLOTS
+#if defined(ESP_PLATFORM) || defined(PICO_BUILD)
+#define GEA_LAYOUT_MEMO_SLOTS 1
+#else
+#define GEA_LAYOUT_MEMO_SLOTS 4
+#endif
+#endif
+constexpr int kLayoutMemoSlots = GEA_LAYOUT_MEMO_SLOTS;
+static_assert(kLayoutMemoSlots >= 1 && kLayoutMemoSlots <= 255, "GEA_LAYOUT_MEMO_SLOTS must be 1..255");
 struct LayoutPassMemo {
-	int16_t result_w, result_h;
-	int16_t avail2_w, avail2_h;
-	// The whole array is zeroed for each pass, so two validity bytes replace
-	// generation tags without a global counter or periodic invalidation scan.
-	uint8_t valid1, valid2;
+	int16_t avail_w[kLayoutMemoSlots], avail_h[kLayoutMemoSlots];
+	int16_t result_w[kLayoutMemoSlots], result_h[kLayoutMemoSlots];
+	// The box the node's children were last laid out for (laid_valid).
+	int16_t laid_w, laid_h;
+	// The whole array is zeroed for each pass, so counts and validity bytes
+	// replace generation tags without a global counter or invalidation scan.
+	uint8_t slots, next, laid_valid;
+	// The node's own direction and writing-mode as of the last retained pass
+	// (0: not recorded). Kept across invalidateRetainedLayout(); fills what was
+	// padding, so the entry does not grow.
+	uint8_t inherited_signature;
 };
-static_assert(sizeof(LayoutPassMemo) == 10);
+static_assert(sizeof(LayoutPassMemo) <= 8 * kLayoutMemoSlots + 8);
 LayoutPassMemo *gLayoutMemo = nullptr;
 int gLayoutMemoCapacity = 0;
 std::size_t gLayoutMemoPeakBytes = 0;
+// The tree refresh's memo, kept between frames. A full relayout used to lay
+// out every node again although only a few changed: a container toggling its
+// width re-laid 96 fixed-size rows and measured their labels each frame
+// (15 ms of a 85 ms frame on the ESP32-S3). An entry is a node's size for an
+// available box and the box its children were laid out for; it stays valid
+// until the node, a descendant or its parent changes, which
+// invalidateRetainedLayoutForDirt() applies from the refresh's dirty marks.
+LayoutPassMemo *gRetainedMemo = nullptr;
+int gRetainedMemoCapacity = 0;
+bool gLayoutMemoRetained = false;
+
 }  // namespace
+
+void LayoutEngine::beginRetainedLayoutPass()
+{
+	endLayoutPass();
+	const int count = Tree::instance().nodeCount();
+	if (count > gRetainedMemoCapacity) {
+		// Grow with headroom so a list adding rows does not reallocate per row.
+		const int capacity = std::max(count, gRetainedMemoCapacity + gRetainedMemoCapacity / 2 + 16);
+		const std::size_t bytes = sizeof(LayoutPassMemo) * capacity;
+		auto *grown = static_cast<LayoutPassMemo *>(gea::framework::memory::Allocator::allocatePreferSpiram(bytes));
+		if (!grown) {
+			// Out of memory: a fresh memo for this pass, as before.
+			beginLayoutPass();
+			return;
+		}
+		std::memset(grown, 0, bytes);
+		if (gRetainedMemo) std::memcpy(grown, gRetainedMemo, sizeof(LayoutPassMemo) * gRetainedMemoCapacity);
+		gea::framework::memory::Allocator::free(gRetainedMemo);
+		gRetainedMemo = grown;
+		gRetainedMemoCapacity = capacity;
+#if defined(ESP_PLATFORM)
+		gLayoutMemoPeakBytes = std::max(gLayoutMemoPeakBytes, heap_caps_get_allocated_size(gRetainedMemo));
+#else
+		gLayoutMemoPeakBytes = std::max(gLayoutMemoPeakBytes, bytes);
+#endif
+	}
+	gLayoutMemo = gRetainedMemo;
+	gLayoutMemoCapacity = count;
+	gLayoutMemoRetained = true;
+}
+
+void LayoutEngine::invalidateRetainedLayout(int id)
+{
+	if (!gRetainedMemo || id < 0 || id >= gRetainedMemoCapacity) return;
+	const uint8_t signature = gRetainedMemo[id].inherited_signature;
+	gRetainedMemo[id] = {};
+	gRetainedMemo[id].inherited_signature = signature;
+}
+
+bool LayoutEngine::retainedInheritedLayoutChanged(int id, uint8_t signature)
+{
+	if (!gRetainedMemo || id < 0 || id >= gRetainedMemoCapacity) return false;
+	const uint8_t previous = gRetainedMemo[id].inherited_signature;
+	gRetainedMemo[id].inherited_signature = signature;
+	// Unrecorded means the whole memo started over since: nothing kept to fix.
+	return previous && previous != signature;
+}
+
+void LayoutEngine::invalidateAllRetainedLayout()
+{
+	for (int id = 0; gRetainedMemo && id < gRetainedMemoCapacity; id++) invalidateRetainedLayout(id);
+}
+
+void LayoutEngine::releaseRetainedLayout()
+{
+	if (gLayoutMemoRetained) endLayoutPass();
+	gea::framework::memory::Allocator::free(gRetainedMemo);
+	gRetainedMemo = nullptr;
+	gRetainedMemoCapacity = 0;
+}
 
 void LayoutEngine::beginLayoutPass()
 {
@@ -4154,7 +4799,8 @@ void LayoutEngine::beginLayoutPass()
 
 void LayoutEngine::endLayoutPass()
 {
-	gea::framework::memory::Allocator::free(gLayoutMemo);
+	if (!gLayoutMemoRetained) gea::framework::memory::Allocator::free(gLayoutMemo);
+	gLayoutMemoRetained = false;
 	gLayoutMemo = nullptr;
 	gLayoutMemoCapacity = 0;
 }
@@ -4167,10 +4813,13 @@ void LayoutEngine::resetNodeLayoutState(int id)
 	persistent.static_block_start = 0;
 	persistent.static_block_axis = 0;
 	invalidateMemo(id);
+	// A released slot reused by a new node must not inherit the old one's sizes.
+	invalidateRetainedLayout(id);
 }
 
 void LayoutEngine::releasePersistentLayoutStorage()
 {
+	releaseRetainedLayout();
 #if GEA_EMBEDDED_SHARED_STYLES
 	std::vector<LayoutStatePageOwner>().swap(gLayoutStatePages);
 	gLayoutStatePeakBytes = 0;
@@ -4207,6 +4856,25 @@ std::size_t LayoutEngine::persistentLayoutAllocationCount()
 #endif
 }
 
+// Both the src attribute and ImageId property must use the same size
+// resolution as layout. A percentage can live in an expression, and an
+// intrinsic size keyword can also be represented by an expression.
+bool LayoutEngine::imageSwapKeepsLayout(const Node &node, int next)
+{
+	if (hasExplicitWidth(node) && hasExplicitHeight(node)) return true;
+#if GEA_UI_IMAGE_NODES
+	// Read both headers before releasing the old handle. A reused slot
+	// cannot establish the previous intrinsic size.
+	const int previous = node.image_id;
+	if (previous < 0 || next < 0 || previous == next) return false;
+	auto &images = gea::framework::graphics::ImageStore::instance();
+	const int w = images.width(previous), h = images.height(previous);
+	return w > 0 && h > 0 && images.width(next) == w && images.height(next) == h;
+#else
+	return false;
+#endif
+}
+
 std::size_t LayoutEngine::persistentLayoutPeakBytes()
 {
 #if GEA_EMBEDDED_SHARED_STYLES
@@ -4240,6 +4908,11 @@ void LayoutEngine::invalidateMemo(int id)
 	if (gLayoutMemo && id < gLayoutMemoCapacity) gLayoutMemo[id] = {};
 }
 
+std::size_t LayoutEngine::memoEntryBytes()
+{
+	return sizeof(LayoutPassMemo);
+}
+
 std::size_t LayoutEngine::memoStorageBytes()
 {
 	return gLayoutMemo ? sizeof(LayoutPassMemo) * gLayoutMemoCapacity : 0;
@@ -4249,6 +4922,23 @@ std::size_t LayoutEngine::memoPeakHeapBytes()
 {
 	return gLayoutMemoPeakBytes;
 }
+
+namespace {
+// True when a box's border-box size cannot depend on the available box it is
+// laid out in: a view whose width and height are both plain lengths (no
+// percentage, expression, intrinsic keyword or inset stretch). Percentage
+// padding or margins re-resolve per layout and invalidate the memo on a change.
+bool sizeIgnoresAvailableBox(const Node &node)
+{
+	if (node.type != NodeType::View) return false;
+	const auto &style = node.computedStyle();
+	if (style.width == kUnset || style.height == kUnset) return false;
+	if (style.width_percent != kUnset || style.height_percent != kUnset) return false;
+	if (style.width_expression != -1 || style.height_expression != -1) return false;
+	if (std::strcmp(tagFromId(node.tag_id), "input") == 0) return false;
+	return !insetStretched(node, true) && !insetStretched(node, false);
+}
+}  // namespace
 
 void LayoutEngine::layoutNode(int id, int avail_w, int avail_h, bool intrinsicBoxEdges)
 {
@@ -4323,23 +5013,32 @@ void LayoutEngine::layoutNode(int id, int avail_w, int avail_h, bool intrinsicBo
 	LayoutPassMemo *entry = gLayoutMemo && id < gLayoutMemoCapacity ? &gLayoutMemo[id] : nullptr;
 	LayoutPassMemo &memo = entry ? *entry : uncached;
 	if (memoizable && entry) {
-		if (memo.valid1 &&
-		    persistent.memo_avail_w == avail_w &&
-		    persistent.memo_avail_h == avail_h &&
-		    memo.result_w == node.layout.width &&
-		    memo.result_h == node.layout.height) {
-			GEA_REFRESH_PERF(refreshPerfStatsMutable().treeLayoutMemoHits++);
-			return;
-		}
-		if (memo.valid2 &&
-		    memo.avail2_w == avail_w &&
-		    memo.avail2_h == avail_h &&
-		    memo.result_w == node.layout.width &&
-		    memo.result_h == node.layout.height) {
-			// Promote the hit to the MRU slot.
-			std::swap(persistent.memo_avail_w, memo.avail2_w);
-			std::swap(persistent.memo_avail_h, memo.avail2_h);
-			std::swap(memo.valid1, memo.valid2);
+		// A box whose width and height are both fixed lengths has the same size
+		// in any available box, and lays its children out in that size: any
+		// remembered layout answers. Flex items are measured in their
+		// container's width, so a container resizing otherwise missed for every
+		// one of its fixed-size items.
+		const bool anyBox = sizeIgnoresAvailableBox(node);
+		for (int k = 0; k < memo.slots; ++k) {
+			if (!anyBox && (memo.avail_w[k] != avail_w || memo.avail_h[k] != avail_h)) continue;
+			// Its children were last laid out by a probe (an intrinsic-size or
+			// flex-basis measurement), not for a box: lay them out again.
+			if (!memo.laid_valid && node.first_child >= 0) break;
+			const bool sameBox = memo.result_w[k] == node.layout.width && memo.result_h[k] == node.layout.height;
+			// A different box than it has now: the parent resized it since (a
+			// stretch, a flex grow) and laid its children out for that one. Give
+			// back the size this box produces and leave the children alone -- the
+			// parent resizes it the same way again and repositionChildren() finds
+			// them laid out for that box, or settleChildren() lays them out for
+			// the box it keeps. A text, image or input lays out no children: its
+			// own content follows the box, so it is laid out again.
+			if (!sameBox && (!memo.laid_valid || node.type == NodeType::Text || node.type == NodeType::Image ||
+			                 std::strcmp(tagFromId(node.tag_id), "input") == 0))
+				break;
+			node.layout.width = memo.result_w[k];
+			node.layout.height = memo.result_h[k];
+			persistent.memo_avail_w = static_cast<std::int16_t>(avail_w);
+			persistent.memo_avail_h = static_cast<std::int16_t>(avail_h);
 			persistent.memo_pass = 1;
 			GEA_REFRESH_PERF(refreshPerfStatsMutable().treeLayoutMemoHits++);
 			return;
@@ -4351,6 +5050,8 @@ void LayoutEngine::layoutNode(int id, int avail_w, int avail_h, bool intrinsicBo
 	applyPreferredRatio(node, avail_w, avail_h);
 	if (node.first_child >= 0 && (node.layout.width != beforeRatioWidth || node.layout.height != beforeRatioHeight))
 		LayoutNodePass(*this, id, node.layout.width, node.layout.height).repositionChildren();
+	settleChildren(id);
+	noteChildrenLaid(id);
 	if (node.parent < 0) {
 		// The initial containing block places the root; there is no parent
 		// layout pass to position its margin box or apply float alignment.
@@ -4359,31 +5060,88 @@ void LayoutEngine::layoutNode(int id, int avail_w, int avail_h, bool intrinsicBo
 		    : node.computedStyle().margin[3];
 		node.layout.y = node.computedStyle().margin[0];
 	}
-	memo.avail2_w = persistent.memo_avail_w;
-	memo.avail2_h = persistent.memo_avail_h;
-	memo.valid2 = memo.result_w == node.layout.width &&
-	                         memo.result_h == node.layout.height ? memo.valid1 : 0;
 	if (memoizable) {
 		persistent.memo_avail_w = static_cast<std::int16_t>(avail_w);
 		persistent.memo_avail_h = static_cast<std::int16_t>(avail_h);
-		memo.result_w = node.layout.width;
-		memo.result_h = node.layout.height;
 		persistent.memo_pass = 1;
-		memo.valid1 = 1;
+		int slot = 0;
+		while (slot < memo.slots && (memo.avail_w[slot] != avail_w || memo.avail_h[slot] != avail_h)) ++slot;
+		if (slot == memo.slots) {
+			if (memo.slots < kLayoutMemoSlots) {
+				slot = memo.slots++;
+			} else {
+				slot = memo.next;
+				memo.next = static_cast<uint8_t>((memo.next + 1) % kLayoutMemoSlots);
+			}
+		}
+		memo.avail_w[slot] = static_cast<std::int16_t>(avail_w);
+		memo.avail_h[slot] = static_cast<std::int16_t>(avail_h);
+		memo.result_w[slot] = node.layout.width;
+		memo.result_h[slot] = node.layout.height;
 	} else {
+		// An out-of-range or scoped measurement is not recorded. The sizes the
+		// node's other boxes produced still stand: they never depend on its
+		// current box (a hit hands back its own size, and the children follow
+		// via repositionChildren/settleChildren).
 		persistent.memo_pass = 0;
-		memo.valid1 = 0;
+		// This node (and so every ancestor's subtree) now holds a measurement's
+		// layout, which no later call may reuse: an ancestor whose size ignores
+		// the available box would otherwise hit and keep it at a min-content
+		// probe's sizes.
+		if (gLayoutMemo) {
+			if (entry) memo.laid_valid = 0;
+			const Node *nodes = Tree::instance().nodes();
+			for (int a = node.parent, steps = 0; a >= 0 && a < gLayoutMemoCapacity && steps < gLayoutMemoCapacity; a = nodes[a].parent, ++steps)
+				gLayoutMemo[a].laid_valid = 0;
+		}
 	}
 }
 
 void LayoutEngine::repositionChildren(int id)
 {
-	GEA_REFRESH_PERF(refreshPerfStatsMutable().treeLayoutRepositionCalls++);
 	Node *node = &Tree::instance().nodes()[id];
+	// Its children are already laid out for the box it has: nothing in the
+	// tree changes within a pass, so laying them out again changes nothing.
+	if (childrenLaidFor(id)) return;
+	GEA_REFRESH_PERF(refreshPerfStatsMutable().treeLayoutRepositionCalls++);
 	LayoutNodePass(*this, id, node->layout.width, node->layout.height).repositionChildren();
+	settleChildren(id);
+	noteChildrenLaid(id);
 }
 
-bool LayoutEngine::layoutNodeScoped(int scope, int treeRoot)
+bool LayoutEngine::childrenLaidFor(int id) const
+{
+	if (!gLayoutMemo || id < 0 || id >= gLayoutMemoCapacity) return false;
+	const LayoutPassMemo &memo = gLayoutMemo[id];
+	const Node &node = Tree::instance().nodes()[id];
+	return memo.laid_valid && memo.laid_w == node.layout.width && memo.laid_h == node.layout.height;
+}
+
+void LayoutEngine::noteChildrenLaid(int id)
+{
+	if (!gLayoutMemo || id < 0 || id >= gLayoutMemoCapacity) return;
+	LayoutPassMemo &memo = gLayoutMemo[id];
+	const Node &node = Tree::instance().nodes()[id];
+	memo.laid_w = node.layout.width;
+	memo.laid_h = node.layout.height;
+	memo.laid_valid = 1;
+}
+
+// A child measured again kept the children it had laid out for a larger box
+// the parent gave it before (layoutNode's resized-memo path). When the parent
+// did not give it that box again this time, lay them out for the box it has.
+void LayoutEngine::settleChildren(int id)
+{
+	if (!gLayoutMemo) return;
+	Node *nodes = Tree::instance().nodes();
+	for (int child = nodes[id].first_child; child >= 0; child = nodes[child].next_sibling) {
+		if (child >= gLayoutMemoCapacity || !gLayoutMemo[child].laid_valid) continue;
+		if (nodes[child].type == NodeType::Text || nodes[child].type == NodeType::Image) continue;
+		if (!childrenLaidFor(child)) repositionChildren(child);
+	}
+}
+
+bool LayoutEngine::layoutNodeScoped(int scope, int treeRoot, bool measuringHiddenRow)
 {
 	Tree &tree = Tree::instance();
 	Node *nodes = tree.nodes();
@@ -4408,6 +5166,59 @@ bool LayoutEngine::layoutNodeScoped(int scope, int treeRoot)
 		}
 		return false;
 	};
+	// A display:none subtree in the scope (a `<window>`, laid out as its own
+	// root) is not laid out by this pass, and its absolute coordinates are not
+	// resolved by it either -- resolveAbsoluteCoords stops at the excluded box.
+	// Re-placing its positioned nodes here left them in parent-relative space:
+	// a window's face dots and rule were drawn from the window's corner after
+	// every refresh of the tree around it.
+	auto laidOutInScope = [&](int node) {
+		for (int c = node; c >= 0 && c < nodeCount; c = nodes[c].parent) {
+			if (c == scope) return true;
+			if (isLayoutExcluded(nodes[c])) return false;
+		}
+		return false;
+	};
+	// The scope's proper descendants in node-index order -- the order the
+	// whole-tree scans below used to visit them in, at the cost of the subtree
+	// rather than of every node in the tree (a ticking legend row re-lays
+	// three nodes; scanning all of them, twice, cost more than its layout).
+	constexpr int kMaxScopeDescendants = 64;
+	int descendants[kMaxScopeDescendants];
+	int descendantCount = 0;
+	bool descendantsOverflow = false;
+	{
+		int stack[kMaxScopeDescendants];
+		int depth = 0;
+		for (int child = a.first_child; child >= 0 && child < nodeCount; child = nodes[child].next_sibling) {
+			if (isLayoutExcluded(nodes[child])) continue;
+			if (depth == kMaxScopeDescendants) { descendantsOverflow = true; break; }
+			stack[depth++] = child;
+		}
+		while (depth > 0 && !descendantsOverflow) {
+			const int id = stack[--depth];
+			if (descendantCount == kMaxScopeDescendants) { descendantsOverflow = true; break; }
+			descendants[descendantCount++] = id;
+			for (int child = nodes[id].first_child; child >= 0 && child < nodeCount; child = nodes[child].next_sibling) {
+				if (isLayoutExcluded(nodes[child])) continue;
+				if (depth == kMaxScopeDescendants) { descendantsOverflow = true; break; }
+				stack[depth++] = child;
+			}
+		}
+		if (!descendantsOverflow) std::sort(descendants, descendants + descendantCount);
+	}
+	// Visits every proper descendant of the scope, in index order.
+	auto forEachDescendant = [&](auto &&visit) {
+		if (!descendantsOverflow) {
+			for (int k = 0; k < descendantCount; ++k)
+				if (!visit(descendants[k])) return;
+			return;
+		}
+		for (int i = 0; i < nodeCount; ++i) {
+			if (i == scope || !laidOutInScope(i)) continue;
+			if (!visit(i)) return;
+		}
+	};
 
 	// Absolute descendants positioned against a containing block OUTSIDE the
 	// scope mix coordinate spaces (the global containing-block pass runs in
@@ -4416,17 +5227,19 @@ bool LayoutEngine::layoutNodeScoped(int scope, int treeRoot)
 	// recomputed, and a size change is rejected by the dims check. Testing it
 	// here refused every absolutely placed scope (Ember's temperature readout,
 	// then its screen), so each tick of a number fell back to a full relayout.
-	for (int i = 0; i < nodeCount; ++i) {
+	bool escapes = false;
+	forEachDescendant([&](int i) {
 		const Node &n = nodes[i];
-		if (i == scope) continue;
-		if (n.parent < 0 || !isOutOfFlowPosition(n.computedStyle().position) || isLayoutExcluded(n)) continue;
-		if (!inScope(i)) continue;
+		if (n.parent < 0 || !isOutOfFlowPosition(n.computedStyle().position) || isLayoutExcluded(n)) return true;
 		const int containing = containingBlockForAbsoluteNode(i, treeRoot, nodes);
 		if (containing >= 0 && !inScope(containing)) {
 			GEA_REFRESH_PERF(refreshPerfStatsMutable().treeScopedRejectNode = i);
+			escapes = true;
 			return false;
 		}
-	}
+		return true;
+	});
+	if (escapes) return false;
 
 	const int prevX = a.layout.x;
 	const int prevY = a.layout.y;
@@ -4436,7 +5249,9 @@ bool LayoutEngine::layoutNodeScoped(int scope, int treeRoot)
 	layoutNode(scope, persistent.memo_avail_w, persistent.memo_avail_h);
 	const bool widthChanged = a.layout.width != prevW;
 	const bool heightChanged = a.layout.height != prevH;
-	if (widthChanged || heightChanged) {
+	const bool independentHeight = measuringHiddenRow && !widthChanged && a.layout.height > 0 &&
+	    a.computedStyle().position == 1 && a.parent >= 0 && nodes[a.parent].type == NodeType::VirtualList;
+	if (widthChanged || (heightChanged && !independentHeight)) {
 		// layoutNode() derives an auto-sized scope from its content. Restore an
 		// axis only when the parent genuinely owns that axis (stretch, grid,
 		// flex-grow/basis) or the scope has an explicit size. Otherwise the new
@@ -4465,6 +5280,35 @@ bool LayoutEngine::layoutNodeScoped(int scope, int treeRoot)
 			}
 		}
 		if ((widthChanged && !parentOwnsWidth) || (heightChanged && !parentOwnsHeight)) {
+			// Undo the attempt: a scope laid as its own root has no parent pass to
+			// stretch or place it, so the size it produced is not the one an
+			// in-flow pass gives it. Left in place (and memoized under the same
+			// available box), the retry at an ancestor or the caller's full pass
+			// takes it as already laid and keeps it: a stretched block shrank to
+			// its content and stayed that way. Its descendants were laid for that
+			// box too (a centered card placed in the shrunk block), so their
+			// results go as well.
+			a.layout.width = static_cast<std::int16_t>(prevW);
+			a.layout.height = static_cast<std::int16_t>(prevH);
+			invalidateMemo(scope);
+			forEachDescendant([&](int i) {
+				invalidateMemo(i);
+				return true;
+			});
+			// The attempt left the subtree in parent-relative positions, and the
+			// fallback starts by turning the WHOLE tree from absolute back into
+			// relative. Hand it absolute positions here, as a laid scope does:
+			// left relative, they were converted twice, and a knob's labels sat
+			// on its dial for a frame (spans at their column's origin, 47px up).
+			a.layout.x = prevX;
+			a.layout.y = prevY;
+			int restoreX = a.layout.x, restoreY = a.layout.y;
+			if (a.computedStyle().overflow == 2) {
+				if (scrollsOverflowX(a.computedStyle())) restoreX -= a.layout.scroll_x;
+				if (scrollsOverflowY(a.computedStyle())) restoreY -= a.layout.scroll_y;
+			}
+			for (int child = a.first_child; child >= 0; child = nodes[child].next_sibling)
+				resolveAbsoluteCoords(child, restoreX, restoreY);
 			GEA_REFRESH_PERF(refreshPerfStatsMutable().treeScopedRejectReason = 4);
 			GEA_REFRESH_PERF(refreshPerfStatsMutable().treeScopedRejectNode = scope);
 			return false;
@@ -4482,13 +5326,12 @@ bool LayoutEngine::layoutNodeScoped(int scope, int treeRoot)
 
 	// Scoped equivalent of the root containing-block pass (both the node and
 	// its containing block are inside the scope, in the same relative space).
-	for (int i = 0; i < nodeCount; ++i) {
-		if (isLayoutExcluded(nodes[i]) || !isOutOfFlowPosition(nodes[i].computedStyle().position) || nodes[i].parent < 0) continue;
-		if (!inScope(i) || i == scope) continue;
+	forEachDescendant([&](int i) {
+		if (isLayoutExcluded(nodes[i]) || !isOutOfFlowPosition(nodes[i].computedStyle().position) || nodes[i].parent < 0) return true;
 		const int containing = containingBlockForAbsoluteNode(i, scope, nodes);
-		if (containing < 0) continue;
-		positionAbsoluteNodeInContainingBlock(i, containing, nodes);
-	}
+		if (containing >= 0) positionAbsoluteNodeInContainingBlock(i, containing, nodes);
+		return true;
+	});
 
 	int childParentX = a.layout.x;
 	int childParentY = a.layout.y;
@@ -4500,6 +5343,31 @@ bool LayoutEngine::layoutNodeScoped(int scope, int treeRoot)
 		resolveAbsoluteCoords(child, childParentX, childParentY);
 	}
 	return true;
+}
+
+// The inverse of resolveAbsoluteCoords: turns the tree's absolute positions
+// back into parent-relative ones. A retained pass needs it: a node answered
+// from the kept memo is not placed again by its parent, so its position must
+// be the relative one resolveAbsoluteCoords expects, not last frame's result.
+// Children first, while their parent still holds its absolute position.
+void LayoutEngine::unresolveAbsoluteCoords(int id, int parent_x, int parent_y)
+{
+	Node *nodes = Tree::instance().nodes();
+	Node *node = &nodes[id];
+	if (isLayoutExcluded(*node)) return;
+	int childParentX = node->layout.x;
+	int childParentY = node->layout.y;
+	if (node->computedStyle().overflow == 2) {
+		if (scrollsOverflowX(node->computedStyle())) childParentX -= node->layout.scroll_x;
+		if (scrollsOverflowY(node->computedStyle())) childParentY -= node->layout.scroll_y;
+	}
+	for (int child = node->first_child; child >= 0; child = nodes[child].next_sibling) {
+		unresolveAbsoluteCoords(child, childParentX, childParentY);
+	}
+	if (!isViewportFixed(*node)) {
+		node->layout.x -= parent_x;
+		node->layout.y -= parent_y;
+	}
 }
 
 void LayoutEngine::resolveAbsoluteCoords(int id, int parent_x, int parent_y)

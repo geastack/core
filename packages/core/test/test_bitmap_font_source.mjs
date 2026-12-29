@@ -18,7 +18,17 @@ const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../../..",
 );
-const app = path.resolve(root, "../examples/apps/m5-stopwatch");
+// The fixture is an example app from geastack/examples: the app project the
+// tests run from (see native-test-common.sh), or a checkout next to core.
+const app = [process.cwd(), path.resolve(root, "../examples")]
+  .map((project) => path.join(project, "apps/m5-stopwatch"))
+  .find((dir) => fs.existsSync(path.join(dir, "package.json")));
+if (!app) {
+  console.error(
+    "SKIP: needs geastack/examples (apps/m5-stopwatch); run from an examples checkout or clone it next to core",
+  );
+  process.exit(0);
+}
 const script = path.join(
   root,
   "packages/core/scripts/generate-gea-embedded-fonts.mjs",
@@ -73,7 +83,7 @@ function generator(source) {
 
 const current = generator(fs.readFileSync(script, "utf8"));
 
-test("default TTF rasterization and emitted C++ remain byte-for-byte unchanged", () => {
+test("packed TTF fonts decode to the HEAD wide font: boxes, advances, 4-bit coverage", () => {
   const previous = generator(
     execFileSync(
       "git",
@@ -81,34 +91,39 @@ test("default TTF rasterization and emitted C++ remain byte-for-byte unchanged",
       { cwd: root, encoding: "utf8" },
     ),
   );
-  const opentype = createRequire(path.join(app, "package.json"))("opentype.js");
+  const opentype = createRequire(import.meta.url)("opentype.js");
   const fontPath = path.join(app, "assets/Montserrat-Medium.ttf");
   const charset = new Set(
     Array.from("AV 2000/1/28 FRI", (character) => character.codePointAt(0)),
   );
-  const oldFont = previous.rasterizeFont(
-    opentype,
-    fontPath,
-    "Montserrat",
-    0,
-    24,
-    0,
-    charset,
-  );
-  const newFont = current.rasterizeFont(
-    opentype,
-    fontPath,
-    "Montserrat",
-    0,
-    24,
-    0,
-    charset,
-  );
-
-  assert.equal(
-    current.generatedCpp([newFont], [{ id: 0, name: "Montserrat" }]),
-    previous.generatedCpp([oldFont], [{ id: 0, name: "Montserrat" }]),
-  );
+  const oldFont = previous.rasterizeFont(opentype, fontPath, "Montserrat", 0, 24, 0, charset);
+  const newFont = current.rasterizeFont(opentype, fontPath, "Montserrat", 0, 24, 0, charset);
+  const wide = (font) => !font.packed;
+  assert.equal(newFont.packed, true, "a 24px face bakes in the packed form");
+  assert.equal(newFont.atlasBits, 4);
+  for (const key of ["sizePx", "lineHeight", "ascender", "descender"])
+    assert.equal(newFont[key], oldFont[key], key);
+  // HEAD may itself be packed once this lands; decode both through one reader.
+  const coverageOf = (font, glyph, row, col) => {
+    if (wide(font)) return font.atlasData[(glyph.sourceY + row) * font.atlasWidth + glyph.sourceX + col];
+    const byte = font.atlasData[glyph.offset + row * ((glyph.width + 1) >> 1) + (col >> 1)];
+    return ((col & 1) ? byte & 15 : byte >> 4) * 17;
+  };
+  const advanceOf = (font, glyph) => (wide(font) ? glyph.advance : (glyph.advance16 + 8) >> 4);
+  for (const oldGlyph of oldFont.glyphs) {
+    const glyph = newFont.glyphs.find((candidate) => candidate.codepoint === oldGlyph.codepoint);
+    assert.ok(glyph, `U+${oldGlyph.codepoint.toString(16)} is baked`);
+    for (const key of ["width", "height", "bearingX", "bearingY"])
+      assert.equal(glyph[key], oldGlyph[key], `${key} of U+${oldGlyph.codepoint.toString(16)}`);
+    assert.equal(advanceOf(newFont, glyph), advanceOf(oldFont, oldGlyph), `advance of U+${oldGlyph.codepoint.toString(16)}`);
+    for (let row = 0; row < glyph.height; row += 1)
+      for (let col = 0; col < glyph.width; col += 1)
+        assert.ok(
+          Math.abs(coverageOf(newFont, glyph, row, col) - coverageOf(oldFont, oldGlyph, row, col)) <= 8,
+          `coverage of U+${oldGlyph.codepoint.toString(16)} at ${col},${row} stays within one 4-bit step`,
+        );
+  }
+  assert.ok(newFont.kernClasses || newFont.kerning.length > 0, "Montserrat A-V is kerned");
 });
 
 test("source bitmap atlas preserves every source glyph byte, metrics and pair adjustment", () => {
@@ -189,12 +204,20 @@ test("bitmap source fails closed for unavailable sizes, malformed coverage and d
   );
 });
 
+// The app draws its text from the TTFs; its bitmap atlases stay as fixtures.
+const atlases = new Map([
+  ["Montserrat", "factory-montserrat.json"],
+  ["Maple", "factory-maple.json"],
+  ["Commissioner", "factory-commissioner.json"],
+  ["MontserratBold", "factory-montserrat-semibold.json"],
+]);
+
 test("actual application font tuples resolve exact source sizes with generated fixed-point metadata", () => {
   const faces = current.collectSourceFontFaces();
   const tuples = current.collectUsedFontTuples(faces);
   const fonts = tuples.map((tuple, id) =>
     buildBitmapFont(
-      loadBitmapFontSource(faces.embeddedSources.get(tuple.family)),
+      loadBitmapFontSource(path.join(app, "assets", atlases.get(tuple.family))),
       { ...tuple, id, familyId: 0 },
       current.packGlyphAtlas,
     ),

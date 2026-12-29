@@ -2,6 +2,9 @@
 #pragma once
 
 #include "backends.h"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 #include <string>
 
@@ -46,7 +49,11 @@ public:
             gea::framework::sensors::AccelerometerBackend::accelerationZ),
         gyroscopeX(gea::framework::sensors::AccelerometerBackend::gyroscopeX),
         gyroscopeY(gea::framework::sensors::AccelerometerBackend::gyroscopeY),
-        gyroscopeZ(gea::framework::sensors::AccelerometerBackend::gyroscopeZ) {}
+        gyroscopeZ(gea::framework::sensors::AccelerometerBackend::gyroscopeZ),
+        attitudeX(gea::framework::sensors::AccelerometerBackend::attitudeX),
+        attitudeY(gea::framework::sensors::AccelerometerBackend::attitudeY),
+        attitudeZ(gea::framework::sensors::AccelerometerBackend::attitudeZ),
+        attitudeW(gea::framework::sensors::AccelerometerBackend::attitudeW) {}
 
   void start() const { gea::framework::sensors::AccelerometerBackend::init(); }
   void init() const { gea::framework::sensors::AccelerometerBackend::init(); }
@@ -66,6 +73,10 @@ public:
   AccelerometerValueProperty gyroscopeX;
   AccelerometerValueProperty gyroscopeY;
   AccelerometerValueProperty gyroscopeZ;
+  AccelerometerValueProperty attitudeX;
+  AccelerometerValueProperty attitudeY;
+  AccelerometerValueProperty attitudeZ;
+  AccelerometerValueProperty attitudeW;
 };
 
 using IMU = AccelerometerFacade;
@@ -309,6 +320,86 @@ public:
   }
 };
 
+class BluetoothPeripheralChannel {
+public:
+  // Peripheral data channel -- see BluetoothPeripheralChannel in the TS API
+  // (index.d.ts) and peripheralChannelOpen() in ble.h.
+  // options: the app's { security } record (a Ref to it), or any value with
+  // a `security` string.
+  template <typename Options>
+  bool open(const std::string &service, const std::string &notify, const std::string &write,
+            const Options &options) const {
+    std::string security;
+    if constexpr (requires { options->security; }) {
+      if (!options) return false;
+      security = options->security;
+    } else {
+      security = options.security;
+    }
+    return gea::framework::bluetooth::HidBackend::peripheralChannelOpen(service, notify, write, security);
+  }
+  void close() const { gea::framework::bluetooth::HidBackend::peripheralChannelClose(); }
+  bool bound() const { return gea::framework::bluetooth::HidBackend::peripheralChannelBound(); }
+  bool send(const std::vector<std::uint8_t> &bytes) const {
+    return gea::framework::bluetooth::HidBackend::peripheralChannelSend(bytes);
+  }
+  std::vector<std::uint8_t> read() const { return gea::framework::bluetooth::HidBackend::peripheralChannelRead(); }
+};
+
+// The local GATT server role. Web Bluetooth only defines the central role, so
+// this is a Gea extension; today it holds the data channel.
+class BluetoothPeripheral {
+public:
+  BluetoothPeripheralChannel channel;
+};
+
+class BluetoothCentral {
+public:
+  // Generic GATT central role -- see BluetoothCentral in the TS API
+  // (index.d.ts) and BluetoothCentralDriver in ble.h.
+  std::string state() const { return gea::framework::bluetooth::CentralBackend::state(); }
+  void startScan() const { gea::framework::bluetooth::CentralBackend::startScan(std::string()); }
+  void startScan(const std::string &services) const {
+    gea::framework::bluetooth::CentralBackend::startScan(services);
+  }
+  void stopScan() const { gea::framework::bluetooth::CentralBackend::stopScan(); }
+  bool scanning() const { return gea::framework::bluetooth::CentralBackend::scanning(); }
+  double scanCount() const { return gea::framework::bluetooth::CentralBackend::scanCount(); }
+  std::string scanIdAt(double index) const { return gea::framework::bluetooth::CentralBackend::scanIdAt(index); }
+  std::string scanNameAt(double index) const { return gea::framework::bluetooth::CentralBackend::scanNameAt(index); }
+  double scanRssiAt(double index) const { return gea::framework::bluetooth::CentralBackend::scanRssiAt(index); }
+  std::string scanServicesAt(double index) const {
+    return gea::framework::bluetooth::CentralBackend::scanServicesAt(index);
+  }
+  std::vector<std::uint8_t> scanManufacturerDataAt(double index) const {
+    return gea::framework::bluetooth::CentralBackend::scanManufacturerDataAt(index);
+  }
+  void clearScan() const { gea::framework::bluetooth::CentralBackend::clearScan(); }
+  void connect(const std::string &id, const std::string &services) const {
+    gea::framework::bluetooth::CentralBackend::connect(id, services);
+  }
+  void select(const std::string &slot) const { gea::framework::bluetooth::CentralBackend::select(slot); }
+  std::string link() const { return gea::framework::bluetooth::CentralBackend::link(); }
+  std::string linkError() const { return gea::framework::bluetooth::CentralBackend::linkError(); }
+  void subscribe(const std::string &service, const std::string &characteristic) const {
+    gea::framework::bluetooth::CentralBackend::subscribe(service, characteristic);
+  }
+  bool subscribed(const std::string &service, const std::string &characteristic) const {
+    return gea::framework::bluetooth::CentralBackend::subscribed(service, characteristic);
+  }
+  bool write(const std::string &service, const std::string &characteristic,
+             const std::vector<std::uint8_t> &bytes) const {
+    return gea::framework::bluetooth::CentralBackend::write(service, characteristic, bytes);
+  }
+  std::vector<std::uint8_t> read(const std::string &service, const std::string &characteristic) const {
+    return gea::framework::bluetooth::CentralBackend::read(service, characteristic);
+  }
+  void requestRead(const std::string &service, const std::string &characteristic) const {
+    gea::framework::bluetooth::CentralBackend::requestRead(service, characteristic);
+  }
+  void disconnect() const { gea::framework::bluetooth::CentralBackend::disconnect(); }
+};
+
 class Bluetooth {
 public:
   BluetoothKeyboard keyboard;
@@ -317,6 +408,8 @@ public:
   BluetoothHidHost hidHost;
   BluetoothConnections connections;
   BluetoothConfig config;
+  BluetoothCentral central;
+  BluetoothPeripheral peripheral;
 
   const Bluetooth &operator()() const { return *this; }
   bool enabled() const {
@@ -416,11 +509,31 @@ public:
   void clearWatch(double id) const { (void)id; }
 };
 
+struct NetworkInformation {
+  double downlink;
+};
+
 class Navigator {
 public:
   const char *userAgent = "gea-embedded";
   const char *language = "en-US";
-  const char *platform = "embedded";
+  // The host this build runs on: "macos", "ios", "web", "windows", "linux" or
+  // "embedded" (a board). Lets one app adapt where a feature only exists on
+  // some hosts (a menu bar, a Bluetooth central).
+  const char *platform =
+#if defined(__EMSCRIPTEN__)
+      "web";
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+      "ios";
+#elif defined(__APPLE__)
+      "macos";
+#elif defined(_WIN32)
+      "windows";
+#elif defined(__linux__) && !defined(ESP_PLATFORM)
+      "linux";
+#else
+      "embedded";
+#endif
   bool onLine = true;
   WiFi wifi;
   Bluetooth bluetooth;

@@ -446,8 +446,8 @@ int main()
 	std::fprintf(stderr, "NodeStyleOverrideStore=%zu NodeRareData=%zu\n",
 	             sizeof(NodeStyleOverrideStore), sizeof(NodeRareData));
 	resetNativeHost();
-	// Keep both memo slots useful, including MRU promotion. An unchanged box
-	// under two available widths is the alternating flex-measurement case.
+	// Keep the memo slots useful. An unchanged box under two available widths
+	// is the alternating flex-measurement case.
 	{
 		auto cached = Document::instance().createView();
 		cached.style().setProperty("width", "20px");
@@ -462,10 +462,16 @@ int main()
 		assert(refreshPerfStatsMutable().treeLayoutNodeCalls == calls);
 		assert(refreshPerfStatsMutable().treeLayoutMemoHits == hits + 32);
 		auto &box = treeState().nodes[cached.id()].layout;
+		// A box resized since it was measured (a parent's stretch or flex grow)
+		// gets the size that available box produced back from the memo, without
+		// a layout call: its children stay laid out for the box they were laid
+		// out for, and repositionChildren re-lays them only when the parent then
+		// gives it a different box. Re-laying it here doubled the work at every
+		// nesting level of flex boxes.
 		box.width = 99;
 		engine.layoutNode(cached.id(), 100, 100);
 		assert(box.width == 20);
-		assert(refreshPerfStatsMutable().treeLayoutNodeCalls == calls + 1);
+		assert(refreshPerfStatsMutable().treeLayoutNodeCalls == calls);
 		// A mutation outside the style API deliberately leaves the cached tag
 		// alone. A new pass must still force layout, including a complete tag
 		// cycle while this node is untouched.

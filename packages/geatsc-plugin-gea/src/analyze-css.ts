@@ -37,7 +37,8 @@ export function cssUsageObserver(features: Set<string>, resolve?: ((node: ts.Exp
       alpha.property(name, value, expression)
       colors.property(name, value)
       if (!name) { addUnknownCssFeatures(features); return }
-      if (value !== undefined && /\bvar\s*\(/i.test(value)) features.add('css-custom-properties')
+      // env(safe-area-inset-*) resolves through the engine's custom properties (ui/style.h).
+      if (value !== undefined && /\b(?:var|env)\s*\(/i.test(value)) features.add('css-custom-properties')
       if (name === 'content') features.add('css-pseudo-elements')
       if (name.startsWith('--')) {
         features.add('css-custom-properties')
@@ -193,7 +194,7 @@ export function cssUsageObserver(features: Set<string>, resolve?: ((node: ts.Exp
       if (name === 'float' || name === 'clear') features.add('css-floats')
       if (name === 'writing-mode' || name === 'direction') features.add('css-writing-mode')
       if (/^border(?:-(?:top|right|bottom|left))?(?:-style)?$/.test(name) &&
-          (value === undefined || /(?:inset|outset|groove|ridge|var\s*\()/i.test(value))) features.add('css-border-relief')
+          (value === undefined || /(?:inset|outset|groove|ridge|dashed|dotted|var\s*\()/i.test(value))) features.add('css-border-relief')
     },
   }
 }

@@ -254,6 +254,7 @@ const STYLE_DECLARATION_ENUM_BY_PROPERTY = new Map<string, string>([
   ['text-decoration', 'TextDecoration'],
   ['text-decoration-line', 'TextDecoration'],
   ['text-transform', 'TextTransform'],
+  ['letter-spacing', 'LetterSpacing'],
   ['white-space', 'WhiteSpace'],
   ['text-overflow', 'TextOverflow'],
   ['backface-visibility', 'BackfaceVisibility'],
@@ -309,6 +310,7 @@ const PX_LENGTH_STYLE_PROPERTIES = new Set<string>([
   'perspective',
   'translate-x',
   'translate-y',
+  'letter-spacing',
 ])
 
 const STYLE_PERCENT_PROPERTY_ENUM_BY_PROPERTY = new Map<string, string>([
@@ -388,6 +390,15 @@ const DISPLAY_KEYWORDS = new Map<string, number>([
   ['inline-grid', 2],
   ['flex', 3],
   ['inline-flex', 3],
+  ['contents', 4],
+  // Tables are laid out as grids: the table is the grid, rows and row groups
+  // make no box (engine/ui/table_layout.cpp places the cells).
+  ['table', 2],
+  ['inline-table', 2],
+  ['table-row', 4],
+  ['table-row-group', 4],
+  ['table-header-group', 4],
+  ['table-footer-group', 4],
 ])
 
 const FLEX_DIRECTION_KEYWORDS = new Map<string, number>([

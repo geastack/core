@@ -1,5 +1,5 @@
 /** Web worker APIs implemented by the native host. */
-export type WorkerMessage = string | ArrayBuffer
+export type WorkerMessage = string | ArrayBuffer | null
 
 export interface MessageEvent<T = WorkerMessage> {
   readonly data: T
@@ -12,6 +12,7 @@ export interface WorkerErrorEvent {
 
 export interface MessagePort {
   onmessage: ((event: MessageEvent) => void) | null
+  /** @gea-host-no-property-writes */
   postMessage(message: WorkerMessage, transfer?: (ArrayBuffer | MessagePort)[]): void
   start(): void
   close(): void
@@ -48,6 +49,9 @@ export interface DedicatedWorkerGlobalScope {
   postMessage(message: WorkerMessage, transfer?: (ArrayBuffer | MessagePort)[]): void
   close(): void
 }
+
+/** @internal Native scheduling boundary imported only in cooperative worker modules. */
+export declare function __geaWorkerCheckpoint(): void
 
 declare global {
   interface ImportMeta {

@@ -67,6 +67,11 @@ struct AudioBuffer {
   mutable std::shared_ptr<AudioBufferStorage> storage;
 
   AudioBuffer() = default;
+  // A default carrier is the absent JS handle. Both createBuffer and
+  // decoded buffers own storage even when every sample is zero.
+  explicit operator bool() const { return static_cast<bool>(storage); }
+  bool operator==(std::nullptr_t) const { return !storage; }
+  bool operator!=(std::nullptr_t) const { return !!storage; }
   AudioBuffer(std::vector<std::int16_t> pcm, int rate, int channelCount)
       : samples(std::move(pcm)), sampleRate(rate), channels(channelCount) {
     ensureStorage();
@@ -173,6 +178,7 @@ struct OscillatorNode {
 struct AudioBufferSourceNode {
 private:
   bool present_ = false;
+  mutable std::uint64_t clip_ = 0;
   explicit AudioBufferSourceNode(bool present) : present_(present) {}
   friend struct AudioContext;
 
@@ -265,6 +271,18 @@ class HTMLAudioElement {
   bool autoplay() const;
   void setAutoplay(bool enabled) const;
   bool paused() const;
+  // File playback position in seconds (`src` only; a srcObject stream reads 0).
+  // Live while playing, held while paused, 0 before the first play().
+  double currentTime() const;
+  // Seek: clamped to [0, duration]. While playing, playback continues from
+  // there; while paused, the next play() starts there. At or past the end the
+  // element ends (paused and ended turn true).
+  void setCurrentTime(double seconds) const;
+  // Length of `src` in seconds, read from the file on first use. NaN while no
+  // src is set or the file cannot be opened; +Infinity for a srcObject stream.
+  double duration() const;
+  // The file played (or was seeked) to its end. play() then restarts at 0.
+  bool ended() const;
   explicit operator bool() const { return static_cast<bool>(state_); }
   bool operator==(std::nullptr_t) const { return !state_; }
   bool operator==(const HTMLAudioElement& other) const { return state_ == other.state_; }

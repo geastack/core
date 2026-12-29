@@ -1,6 +1,6 @@
 {
   "name": "@geastack/engine",
-  "version": "0.1.18",
+  "version": "0.1.70",
   "description": "GeaStack rendering engine, intrinsic JSX primitives, and native engine backends.",
   "license": "Apache-2.0",
   "repository": {
@@ -44,9 +44,13 @@
   "files": [
     "bitmap_font.cpp",
     "canvas.cpp",
+    "canvas_hw.h",
     "components",
     "css",
     "image_store.cpp",
+    "lottie_program.h",
+    "lottie_player.cpp",
+    "lottie_player.h",
     "rasterized_font.cpp",
     "touch_runtime.cpp",
     "ui",
@@ -57,6 +61,6 @@
   },
   "sideEffects": false,
   "dependencies": {
-    "@geastack/core": "^0.1.40"
+    "@geastack/core": "^0.1.98"
   }
 }

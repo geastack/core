@@ -3,21 +3,28 @@
 #include "ui/state_init.h"
 #include "canvas.h"
 #include "display.h"
+#include "memory.h"
 #include "graphics/font.h"
 #include "pixel.h"
+#include "canvas_hw.h"
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <type_traits>
 #include <vector>
 
 // For the compile-gated GEA_EMBEDDED_TEXT_SPRITE_DIAG counters (see the diag
 // block above Canvas::drawRasterizedText). Includes must stay at file scope.
+#ifndef GEA_EMBEDDED_TTF_RUNTIME_FONTS
+#define GEA_EMBEDDED_TTF_RUNTIME_FONTS 0
+#endif
 #ifndef GEA_EMBEDDED_TEXT_SPRITE_DIAG
 #define GEA_EMBEDDED_TEXT_SPRITE_DIAG 0
 #endif
@@ -140,11 +147,33 @@ void glyphStampCacheReset();  // defined below (same anon namespace); used by se
 #if GEA_EMBEDDED_TEXT_SPRITE_CACHE
 namespace {
 
-constexpr int kTextSpriteSlots = 4;
+// With PSRAM, small text is cached too: re-rasterizing a label from the flash
+// atlas misses the cache on every glyph row (~40 cycles/px measured on the
+// ESP32-S31 for 17-28px labels, 3 ms/frame for a weather screen's 20 labels),
+// while a sprite's RLE runs are contiguous. A dynamic list with more distinct
+// strings than slots never reaches a second sighting, so it never builds.
+// Without PSRAM the sprites would eat internal RAM, so only large text caches.
+#ifndef GEA_EMBEDDED_TEXT_SPRITE_SLOTS
+#if defined(CONFIG_SPIRAM) && CONFIG_SPIRAM
+#if GEA_EMBEDDED_DISPLAY_LAYER_CACHE
+#define GEA_EMBEDDED_TEXT_SPRITE_SLOTS 64
+#else
+#define GEA_EMBEDDED_TEXT_SPRITE_SLOTS 32
+#endif
+#else
+#define GEA_EMBEDDED_TEXT_SPRITE_SLOTS 4
+#endif
+#endif
+#ifndef GEA_EMBEDDED_TEXT_SPRITE_MIN_SIZE_PX
+#if defined(CONFIG_SPIRAM) && CONFIG_SPIRAM
+#define GEA_EMBEDDED_TEXT_SPRITE_MIN_SIZE_PX 12
+#else
+#define GEA_EMBEDDED_TEXT_SPRITE_MIN_SIZE_PX 40
+#endif
+#endif
+constexpr int kTextSpriteSlots = GEA_EMBEDDED_TEXT_SPRITE_SLOTS;
 constexpr int kTextSpriteMaxLen = 63;
-// Only cache genuinely large text. The per-frame re-raster of small UI text is
-// cheap, and caching it would risk churn (alloc/blit overhead) on dynamic lists.
-constexpr int kTextSpriteMinSizePx = 40;
+constexpr int kTextSpriteMinSizePx = GEA_EMBEDDED_TEXT_SPRITE_MIN_SIZE_PX;
 // Skip caching anything whose sprite would be larger than this (a runaway title).
 constexpr std::size_t kTextSpriteMaxBytes = 768u * 1024u;
 
@@ -186,7 +215,27 @@ struct TextSprite {
 	bool rleValid = false;    // true only when the current sprite has a valid RLE
 };
 
-TextSprite gTextSprites[kTextSpriteSlots];
+// One bank per render core. The display's 2-core band split replays a label
+// that straddles the split line on BOTH cores at once; with one shared bank
+// both built, reallocated and freed the same slot concurrently. On the mosaico
+// that corrupted the heap: a later launch faulted in blitGlyphSprite on a
+// garbage pointer, and GEADEV MEM's heap walk faulted. The projected-text
+// cache in render.cpp is split the same way for the same race.
+// Heap-allocated on a core's first label (PSRAM where malloc prefers it):
+// static, the two banks were 8 KB of internal RAM. A bank is created only by
+// its own core, so creation needs no lock.
+TextSprite *gTextSprites[2] = {nullptr, nullptr};
+
+inline int textSpriteBank()
+{
+#if GEA_CANVAS_HAS_FREERTOS
+	return xPortGetCoreID() & 1;
+#elif GEA_CANVAS_HAS_PICO
+	return get_core_num() & 1;
+#else
+	return 0;
+#endif
+}
 
 // Internal-SRAM staging for the sprite currently being blitted. The RLE blit walks
 // rowX0/rowX1/rleRowStart/rleVal/rleLen several times per frame (once per DMA chunk
@@ -230,7 +279,7 @@ void adoptHotTextSprite(const TextSprite &s)
 		// cached sprite blitted through the hot stage). The S3, where this staging
 		// was built, has byte-accessible IRAM and never showed it.
 		hot.buf = static_cast<std::uint8_t *>(
-				heap_caps_malloc(GEA_EMBEDDED_TEXT_SPRITE_HOT_STAGE_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+				heap_caps_malloc(GEA_EMBEDDED_TEXT_SPRITE_HOT_STAGE_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT));
 #else
 		hot.buf = static_cast<std::uint8_t *>(std::malloc(GEA_EMBEDDED_TEXT_SPRITE_HOT_STAGE_BYTES));
 #endif
@@ -260,18 +309,25 @@ void adoptHotTextSprite(const TextSprite &s)
 }
 #endif  // GEA_EMBEDDED_TEXT_SPRITE_HOT_STAGE_BYTES > 0
 
-TextSprite &textSpriteFor(const char *text, const RasterizedFont &font)
+TextSprite *textSpriteBankSlots(int bank)
 {
-	// Search all four slots: a direct-mapped hash makes alternating labels
+	if (!gTextSprites[bank]) gTextSprites[bank] = new (std::nothrow) TextSprite[kTextSpriteSlots];
+	return gTextSprites[bank];
+}
+
+TextSprite &textSpriteFor(TextSprite *slots, const char *text, const RasterizedFont &font, int bank)
+{
+	// Search every slot: a direct-mapped hash makes alternating labels
 	// such as "FPS: 59" and "FPS: 60" evict each other. Hits stay read-only;
 	// a four-byte replacement cursor advances only for a new cache key.
-	for (TextSprite &candidate : gTextSprites) {
+	for (int i = 0; i < kTextSpriteSlots; i++) {
+		TextSprite &candidate = slots[i];
 		if (candidate.fontData == font.data() && candidate.fontGeneration==font.data()->generation && candidate.sizePx == font.sizePx() &&
 		    std::strcmp(candidate.text, text) == 0)
 			return candidate;
 	}
-	static std::atomic<unsigned> nextSlot{0};
-	return gTextSprites[nextSlot.fetch_add(1, std::memory_order_relaxed) % kTextSpriteSlots];
+	static std::atomic<unsigned> nextSlot[2]{};
+	return slots[nextSlot[bank].fetch_add(1, std::memory_order_relaxed) % kTextSpriteSlots];
 }
 
 // Rasterize `text` into `sprite`'s coverage buffer in text-relative coordinates
@@ -506,6 +562,66 @@ void Canvas::setTextRasterCacheEnabled(bool enabled)
 bool Canvas::textRasterCacheEnabled()
 {
 	return gTextRasterCacheEnabled;
+}
+
+namespace {
+void freeRoundedCoverageTables();
+}  // namespace
+
+void Canvas::releaseShapeCaches()
+{
+	freeRoundedCoverageTables();
+}
+
+#ifdef GEA_EMBEDDED_HAS_GENERATED_FONTS
+namespace {
+void releaseSolidGlyphCache();
+}  // namespace
+#endif
+
+void Canvas::invalidateTextRasterCache()
+{
+#ifdef GEA_EMBEDDED_HAS_GENERATED_FONTS
+	releaseSolidGlyphCache();
+#endif
+	// Runs when an app unmounts: its sprites are keyed by its fonts, and a
+	// program's fonts leave with it, so the buffers go too rather than holding
+	// up to every slot's largest label for the next app.
+#if GEA_EMBEDDED_TEXT_SPRITE_CACHE
+	for (TextSprite *bank : gTextSprites)
+	for (int i = 0; bank && i < kTextSpriteSlots; i++) {
+		TextSprite &sprite = bank[i];
+		sprite.text[0] = '\0';
+		sprite.fontData = nullptr;
+		sprite.sizePx = -1;
+		sprite.state = TextSprite::Empty;
+		sprite.rleValid = false;
+		std::free(sprite.cov);
+		std::free(sprite.rowX0);
+		std::free(sprite.rowX1);
+		std::free(sprite.rleVal);
+		std::free(sprite.rleLen);
+		std::free(sprite.rleRowStart);
+		sprite.cov = nullptr;
+		sprite.rowX0 = nullptr;
+		sprite.rowX1 = nullptr;
+		sprite.rleVal = nullptr;
+		sprite.rleLen = nullptr;
+		sprite.rleRowStart = nullptr;
+		sprite.covCap = 0;
+		sprite.extCap = 0;
+		sprite.rleCap = 0;
+		sprite.rleRowCap = 0;
+	}
+#if GEA_EMBEDDED_TEXT_SPRITE_HOT_STAGE_BYTES > 0
+	// The hot stage is 12 KB of internal RAM, allocated the first time a large
+	// label blits; the launcher an unloaded app returns to has none to spare.
+	gHotTextSprite.owner = nullptr;
+	std::free(gHotTextSprite.buf);
+	gHotTextSprite.buf = nullptr;
+	gHotTextSprite.allocFailed = false;
+#endif
+#endif  // GEA_EMBEDDED_TEXT_SPRITE_CACHE
 }
 
 void Canvas::setTextSolidBackdrop(int rrggbb)
@@ -819,6 +935,18 @@ RoundedCoverageTable gRoundedCoverage[kRoundedCoverageTables];
 std::atomic_flag gRoundedCoverageLock = ATOMIC_FLAG_INIT;
 std::uint32_t gRoundedCoverageClock = 0;
 
+void freeRoundedCoverageTables()
+{
+	while (gRoundedCoverageLock.test_and_set(std::memory_order_acquire)) {}
+	for (auto &table : gRoundedCoverage) {
+		if (table.refs.load(std::memory_order_relaxed) != 0) continue;
+		std::free(table.cells);
+		table.cells = nullptr;
+		table.capacity = 0;
+	}
+	gRoundedCoverageLock.clear(std::memory_order_release);
+}
+
 void *allocRoundedCoverageCells(int bytes)
 {
 #ifdef ESP_PLATFORM
@@ -1018,8 +1146,25 @@ struct SolidGlyphCacheEntry {
 };
 
 constexpr int kSolidGlyphCacheSize = 48;
-SolidGlyphCacheEntry gSolidGlyphCache[kSolidGlyphCacheSize];
-std::uint32_t gSolidGlyphClock = 1;
+// One bank per render core, heap-allocated by its own core on first use: the
+// 2-core band split draws the same label on both cores at once, and one shared
+// bank rebuilt an entry's vectors under the other core's reads.
+struct SolidGlyphBank {
+	SolidGlyphCacheEntry entries[kSolidGlyphCacheSize];
+	std::uint32_t clock = 1;
+};
+SolidGlyphBank *gSolidGlyphBanks[2] = {nullptr, nullptr};
+
+inline int solidGlyphBank()
+{
+#if GEA_CANVAS_HAS_FREERTOS
+	return xPortGetCoreID() & 1;
+#elif GEA_CANVAS_HAS_PICO
+	return get_core_num() & 1;
+#else
+	return 0;
+#endif
+}
 
 SolidGlyphCacheEntry *solidGlyphCacheEntry(const RasterizedFont &font,
                                            pixel::native_t color,
@@ -1028,11 +1173,15 @@ SolidGlyphCacheEntry *solidGlyphCacheEntry(const RasterizedFont &font,
 {
 	const RasterizedFontData *data = font.data();
 	if (!data) return nullptr;
+	SolidGlyphBank *&bankSlot = gSolidGlyphBanks[solidGlyphBank()];
+	if (!bankSlot) bankSlot = new (std::nothrow) SolidGlyphBank();
+	if (!bankSlot) return nullptr;
+	SolidGlyphBank &bank = *bankSlot;
 
-	for (auto &entry : gSolidGlyphCache) {
+	for (auto &entry : bank.entries) {
 		if (entry.font == data && entry.color == color && entry.background == background &&
 		    entry.codepoint == codepoint) {
-			entry.lastUsed = ++gSolidGlyphClock;
+			entry.lastUsed = ++bank.clock;
 			return &entry;
 		}
 	}
@@ -1040,8 +1189,8 @@ SolidGlyphCacheEntry *solidGlyphCacheEntry(const RasterizedFont &font,
 	Glyph glyph{};
 	if (!font.glyph(codepoint, &glyph)) return nullptr;
 
-	SolidGlyphCacheEntry *victim = &gSolidGlyphCache[0];
-	for (auto &entry : gSolidGlyphCache) {
+	SolidGlyphCacheEntry *victim = &bank.entries[0];
+	for (auto &entry : bank.entries) {
 		if (!entry.font) {
 			victim = &entry;
 			break;
@@ -1087,8 +1236,18 @@ SolidGlyphCacheEntry *solidGlyphCacheEntry(const RasterizedFont &font,
 		}
 	}
 
-	victim->lastUsed = ++gSolidGlyphClock;
+	victim->lastUsed = ++bank.clock;
 	return victim;
+}
+
+// An unloaded program's fonts go with it, and the next program's can land at
+// the same address: its glyphs must not come back from this cache.
+void releaseSolidGlyphCache()
+{
+	for (SolidGlyphBank *&bank : gSolidGlyphBanks) {
+		delete bank;
+		bank = nullptr;
+	}
 }
 
 }  // namespace
@@ -1229,7 +1388,8 @@ public:
 #if GEA_EMBEDDED_RENDERER_CIRCLES
 	static CanvasMath &instance()
 	{
-		static CanvasMath math;
+		// 13 KB, read once for each row of a circle.
+		GEA_EXT_BSS static CanvasMath math;
 		return math;
 	}
 
@@ -1263,6 +1423,12 @@ void Canvas::writePixelNativeExact(int x, int y, pixel::native_t value)
 	if (x < clipStack_[clipDepth_].x0 || x > clipStack_[clipDepth_].x1 ||
 	    y < clipStack_[clipDepth_].y0 || y > clipStack_[clipDepth_].y1)
 		return;
+	replacePixelUnclipped(x,y,value);
+}
+
+void Canvas::replacePixelUnclipped(int x,int y,pixel::native_t value)
+{
+	if (!pixels_ || x < 0 || y < 0 || x >= width_ || y >= height_) return;
 #if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
 	if (landscapeRot_) {
 		rotSet(x, y, value);
@@ -1347,6 +1513,120 @@ void Canvas::writePixelAlpha(int x, int y, pixel::native_t fg, std::uint8_t alph
 	writePixelNativeAlpha(x, y, fg, alpha);
 }
 
+void Canvas::blendCoverageRow(int y, int x0, int count, const std::uint8_t *coverage, pixel::native_t color,
+                              bool markRowDirty)
+{
+	if (!pixels_ || !coverage || count <= 0 || globalAlpha_ == 0) return;
+	const ClipRect &clip = clipStack_[clipDepth_];
+	if (y < 0 || y >= height_ || y < clip.y0 || y > clip.y1) return;
+	int begin = std::max({x0, clip.x0, 0});
+	int end = std::min({x0 + count - 1, clip.x1, width_ - 1});
+	while (begin <= end && coverage[begin - x0] == 0) ++begin;
+	while (end >= begin && coverage[end - x0] == 0) --end;
+	if (begin > end) return;
+	const int phys = rowToPhysical(y);
+	for (int x = begin; x <= end;) {
+		// Runs of equal coverage: a shape's interior is one long run, its edges
+		// short ones. Full runs are span fills; partial runs blend one colour at
+		// one alpha, so the result for a given destination pixel repeats -- and
+		// under a chart the destination is mostly one background colour.
+		const std::uint8_t c = coverage[x - x0];
+		int run = x + 1;
+		while (run <= end && coverage[run - x0] == c) ++run;
+		const int n = run - x;
+		if (c == 255) {
+			fillSpanGlobalAlpha(phys, x, n, color);
+		} else if (c != 0) {
+			const int a = globalAlpha_ == 255 ? c : (c * globalAlpha_) / 255;
+			if (a > 0) blendSpanAlpha(y, phys, x, n, color, a);
+		}
+		x = run;
+	}
+	if (markRowDirty) markDirty(begin, y, end, y);
+}
+
+void Canvas::blendCoverageSpan(int y, int x0, int count, std::uint8_t coverage, pixel::native_t color,
+                               bool markRowDirty)
+{
+	if (!pixels_ || count <= 0 || coverage == 0 || globalAlpha_ == 0) return;
+	const ClipRect &clip = clipStack_[clipDepth_];
+	if (y < 0 || y >= height_ || y < clip.y0 || y > clip.y1) return;
+	const int begin = std::max({x0, clip.x0, 0});
+	const int end = std::min({x0 + count - 1, clip.x1, width_ - 1});
+	if (begin > end) return;
+	const int phys = rowToPhysical(y);
+	if (coverage == 255) {
+		fillSpanGlobalAlpha(phys, begin, end - begin + 1, color);
+	} else {
+		const int a = globalAlpha_ == 255 ? coverage : (coverage * globalAlpha_) / 255;
+		if (a <= 0) return;
+		blendSpanAlpha(y, phys, begin, end - begin + 1, color, a);
+	}
+	if (markRowDirty) markDirty(begin, y, end, y);
+}
+
+#if !GEA_PIXEL_FORMAT_IS_8888 && !GEA_PIXEL_FORMAT_IS_GRAY && !GEA_PIXEL_STORAGE_PACKED
+#define GEA_CANVAS_CONST_BLEND 1
+// Spans this long amortize building the per-channel tables (128 entries).
+constexpr int kConstBlendMinSpan = 48;
+static inline void blendSpanTable(pixel::native_t *dst, int count, const pixel::ConstBlend565 &table)
+{
+	for (int i = 0; i < count; i++) dst[i] = table.apply(dst[i]);
+}
+#else
+#define GEA_CANVAS_CONST_BLEND 0
+#endif
+
+#if GEA_CANVAS_CONST_BLEND && GEA_PIXEL_FAST_BLEND
+using SpanBlend = pixel::SolidBlend565;
+#elif !GEA_PIXEL_STORAGE_PACKED
+struct SpanBlend
+{
+	pixel::native_t color;
+	int alpha;
+	SpanBlend(pixel::native_t c, int a) : color(c), alpha(a) {}
+	pixel::native_t apply(pixel::native_t bg) const { return pixel::blendNative(color, bg, alpha); }
+};
+#endif
+
+// A run blends one colour at one alpha, so the result for a given destination
+// pixel repeats -- and under a chart the destination is mostly one colour.
+void Canvas::blendSpanAlpha(int y, int phys, int x, int n, pixel::native_t color, int a)
+{
+#if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+	if (landscapeRot_) {
+		for (int i = 0; i < n; ++i) rotBlend(x + i, y, color, a);
+		return;
+	}
+#endif
+	(void)y;
+#if GEA_PIXEL_STORAGE_PACKED
+	for (int i = 0; i < n; ++i) pixel::packed::blendPixel(packedRow(phys), x + i, color, a);
+#else
+	pixel::native_t *p = &pixels_[phys * stride_ + x];
+#if GEA_CANVAS_CONST_BLEND
+	if (n >= kConstBlendMinSpan) {
+		pixel::ConstBlend565 table;
+		table.prepare(color, a);
+		blendSpanTable(p, n, table);
+		return;
+	}
+#endif
+	const SpanBlend blend(color, a);
+	pixel::native_t lastBg = p[0];
+	pixel::native_t lastOut = blend.apply(lastBg);
+	p[0] = lastOut;
+	for (int i = 1; i < n; ++i) {
+		const pixel::native_t bg = p[i];
+		if (bg != lastBg) {
+			lastBg = bg;
+			lastOut = blend.apply(bg);
+		}
+		p[i] = lastOut;
+	}
+#endif
+}
+
 // Fill a horizontal span at physical row `phys` with a colour (converted once
 // to the native pixel). Native fill — no per-pixel conversion, no branch.
 void Canvas::fillSpanColor(int phys, int x0, int count, pixel::native_t color)
@@ -1389,9 +1669,27 @@ void Canvas::fillSpanGlobalAlpha(int phys, int x0, int count, pixel::native_t co
 	for (int i = 0; i < count; i++) pixel::packed::blendPixel(row, x0 + i, c, a);
 #else
 	pixel::native_t *dst = &pixels_[phys * stride_ + x0];
-	for (int i = 0; i < count; i++) dst[i] = pixel::blendNative(c, dst[i], a);
+#if GEA_CANVAS_CONST_BLEND
+	if (count >= kConstBlendMinSpan) {
+		pixel::ConstBlend565 table;
+		table.prepare(c, a);
+		blendSpanTable(dst, count, table);
+		return;
+	}
+#endif
+	const SpanBlend blend(c, a);
+	for (int i = 0; i < count; i++) dst[i] = blend.apply(dst[i]);
 #endif
 }
+
+#if GEA_RP2350_STREAM_FRAMEBUFFER
+// A single-owner display may have prepared a cleared buffer during the
+// last idle frames. A missed swap always falls through to the normal fill.
+extern "C" bool gea_display_swap_cleared(Canvas *owner, pixel::native_t **pixels);
+// Only the primary, single-owner framebuffer can enter this state. On
+// rebind or the first draw mark, stop eliding redundant black backgrounds.
+static const Canvas *gPristineDisplay = nullptr;
+#endif
 
 void Canvas::bindPixels(pixel::native_t *pixels, int width, int height)
 {
@@ -1400,6 +1698,9 @@ void Canvas::bindPixels(pixel::native_t *pixels, int width, int height)
 
 void Canvas::bindPixels(pixel::native_t *pixels, int width, int height, int stridePixels)
 {
+#if GEA_RP2350_STREAM_FRAMEBUFFER
+	if (gPristineDisplay == this) gPristineDisplay = nullptr;
+#endif
 	width_ = width;
 	height_ = height;
 	stride_ = stridePixels > 0 ? stridePixels : width;
@@ -1413,6 +1714,7 @@ void Canvas::bindPixels(pixel::native_t *pixels, int width, int height, int stri
 	regionY_ = 0;
 	regionH_ = 0;
 	scrollOffsetY_ = 0;
+	flipRows_ = false;
 	pixels_ = pixels;
 	globalAlpha_ = 255;
 #if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
@@ -1442,6 +1744,7 @@ void Canvas::bindPixelsRotatedLandscape(pixel::native_t *physPixels, int logical
 	regionY_ = 0;
 	regionH_ = 0;
 	scrollOffsetY_ = 0;
+	flipRows_ = false;
 	pixels_ = physPixels;
 	globalAlpha_ = 255;
 	landscapeRot_ = true;
@@ -1528,6 +1831,9 @@ void Canvas::addDirtyRect(int x0, int y0, int x1, int y1)
 
 void Canvas::markDirty(int x0, int y0, int x1, int y1)
 {
+#if GEA_RP2350_STREAM_FRAMEBUFFER
+	if (gPristineDisplay == this) gPristineDisplay = nullptr;
+#endif
 	if (width_ <= 0 || height_ <= 0) return;
 	if (x0 < 0) x0 = 0;
 	if (y0 < 0) y0 = 0;
@@ -1769,14 +2075,36 @@ void Canvas::fillRect(int x, int y, int w, int h, pixel::native_t color)
 			return;
 		}
 #endif
+#if GEA_CANVAS_HW
+		// A large fill is one PPA job (canvas_hw.h): a DMA write, without the
+		// CPU's cache-line fills of the rows it overwrites.
+		if (regionH_ <= 0 && canvas_hw::worth(count, y1 - y0 + 1)) {
+			const canvas_hw::Picture picture{pixels_, stride_, height_};
+			if (canvas_hw::usable(picture) &&
+			    canvas_hw::fill(picture, x0, rowToPhysical(flipRows_ ? y1 : y0), count, y1 - y0 + 1, c)) {
+				markDirty(x0, y0, x1, y1);
+				return;
+			}
+		}
+#endif
 #if !GEA_PIXEL_STORAGE_PACKED
 		// Entire physical rows are one contiguous span. In particular, an owned
 		// canvas background needs one PIE pattern setup rather than one per row.
+#if GEA_RP2350_STREAM_FRAMEBUFFER
+		if (!c && gPristineDisplay == this) return;
+		if (!c && !x0 && !y0 && x1 == width_ - 1 && y1 == height_ - 1 &&
+		    width_ == GEA_EMBEDDED_DISPLAY_WIDTH && height_ == GEA_EMBEDDED_DISPLAY_HEIGHT &&
+		    stride_ == width_ && regionH_ <= 0 && !flipRows_ && gea_display_swap_cleared(this, &pixels_)) {
+			markDirty(x0, y0, x1, y1);
+			gPristineDisplay = this;
+			return;
+		}
+#endif
 		const std::size_t fillPixels = static_cast<std::size_t>(count) * (y1 - y0 + 1);
 		if (x0 == 0 && count == stride_ && regionH_ <= 0 &&
 		    fillPixels >= static_cast<std::size_t>(width_) * height_ / 4 &&
 		    fillPixels <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-			pixel::fillNative(pixels_ + static_cast<std::size_t>(y0) * stride_,
+			pixel::fillNative(pixels_ + static_cast<std::size_t>(rowToPhysical(flipRows_ ? y1 : y0)) * stride_,
 			                  static_cast<int>(fillPixels), c);
 			markDirty(x0, y0, x1, y1);
 			return;
@@ -1860,19 +2188,23 @@ void Canvas::fillRect(int x, int y, int w, int h, pixel::native_t color)
 				runStart = -1;  // keep the shared tail below a no-op
 			}
 #else
-			pixel::native_t *dst = &pixels_[rowToPhysical(row) * stride_ + x0];
-			int runStart = -1;
-			for (int i = 0; i < count; i++) {
-				if (dst[i] == c) {
-					if (runStart >= 0) {
-						markDirty(x0 + runStart, row, x0 + i - 1, row);
-						runStart = -1;
-					}
-					continue;
-				}
-				if (runStart < 0) runStart = i;
-				dst[i] = c;
-			}
+			// Trim the already-correct pixels off both ends and fill what is
+			// left as one span. Pixels inside the span that already match are
+			// rewritten with the same value, so the pixels are exactly those of
+			// a per-run fill; the dirty rect is the row's differing extent, a
+			// superset of the per-run rects. Per-run marking cost a dirty-list
+			// walk per run: a fill over freshly reused staging memory (the
+			// fused flush's strip buffer) differs in scattered runs, and it
+			// measured 15.8 cycles/px on an ESP32-S3.
+			const pixel::native_t *dst = &pixels_[rowToPhysical(row) * stride_ + x0];
+			const int runStart = -1;
+			int a = 0;
+			while (a < count && dst[a] == c) ++a;
+			if (a == count) continue;
+			int b = count - 1;
+			while (dst[b] == c) --b;
+			fillSpanColor(rowToPhysical(row), x0 + a, b - a + 1, c);
+			markDirty(x0 + a, row, x0 + b, row);
 #endif
 			if (runStart >= 0) markDirty(x0 + runStart, row, x1, row);
 		}
@@ -1894,6 +2226,28 @@ void Canvas::fillRect(int x, int y, int w, int h, pixel::native_t color)
 			return;
 		}
 #endif
+#if GEA_CANVAS_HW
+		if (regionH_ <= 0 && canvas_hw::worth(x1 - x0 + 1, y1 - y0 + 1)) {
+			const canvas_hw::Picture picture{pixels_, stride_, height_};
+			if (canvas_hw::usable(picture) &&
+			    canvas_hw::fillBlend(picture, x0, rowToPhysical(flipRows_ ? y1 : y0), x1 - x0 + 1, y1 - y0 + 1, c,
+			                         static_cast<std::uint8_t>(a))) {
+				markDirty(x0, y0, x1, y1);
+				return;
+			}
+		}
+#endif
+#if GEA_CANVAS_CONST_BLEND
+		// Every pixel blends the same colour at the same alpha: one table per call.
+		if ((x1 - x0 + 1) * (y1 - y0 + 1) >= kConstBlendMinSpan) {
+			pixel::ConstBlend565 table;
+			table.prepare(c, a);
+			for (int row = y0; row <= y1; row++)
+				blendSpanTable(&pixels_[rowToPhysical(row) * stride_ + x0], x1 - x0 + 1, table);
+			markDirty(x0, y0, x1, y1);
+			return;
+		}
+#endif
 		for (int row = y0; row <= y1; row++) {
 #if GEA_PIXEL_STORAGE_PACKED
 			std::uint8_t *dstRow = packedRow(rowToPhysical(row));
@@ -1907,6 +2261,79 @@ void Canvas::fillRect(int x, int y, int w, int h, pixel::native_t color)
 		}
 		markDirty(x0, y0, x1, y1);
 	}
+}
+
+void Canvas::tintRect(int dx, int dy, int dst_w, int dst_h)
+{
+	if (!pixels_ || imageTint_ == 0) return;
+	const ClipRect *clip = &clipStack_[clipDepth_];
+	const int x0 = std::max(std::max(dx, 0), clip->x0);
+	const int y0 = std::max(std::max(dy, 0), clip->y0);
+	const int x1 = std::min(std::min(dx + dst_w - 1, width_ - 1), clip->x1);
+	const int y1 = std::min(std::min(dy + dst_h - 1, height_ - 1), clip->y1);
+	if (x0 > x1 || y0 > y1) return;
+	const pixel::native_t c = imageTintColor_;
+	const std::uint8_t a = imageTint_;
+	for (int row = y0; row <= y1; row++) {
+#if GEA_PIXEL_STORAGE_PACKED
+		std::uint8_t *dstRow = packedRow(rowToPhysical(row));
+		for (int col = x0; col <= x1; col++) pixel::packed::blendPixel(dstRow, col, c, a);
+#else
+		pixel::native_t *dst = &pixels_[rowToPhysical(row) * stride_ + x0];
+		for (int col = x0; col <= x1; col++, dst++) *dst = pixel::blendNative(c, *dst, a);
+#endif
+	}
+	markDirty(x0, y0, x1, y1);
+}
+
+bool Canvas::hwScaledBlit(const pixel::native_t *src, int src_w, int src_h, int dx, int dy, int dst_w, int dst_h)
+{
+#if GEA_CANVAS_HW
+	// A scale the hardware turns down falls back to the CPU without a sign, so
+	// the first of each says so once (and the first success, with its time).
+	static bool toldRefused = false, toldDone = false;
+	const auto refused = [&](const char *why) {
+		if (!toldRefused) {
+			toldRefused = true;
+			std::printf("[canvas_hw] scale %dx%d -> %dx%d left to the CPU: %s\n", src_w, src_h, dst_w, dst_h, why);
+		}
+		return false;
+	};
+	if (!pixels_ || !src || flipRows_ || regionH_ > 0) return refused("no picture, flipped rows or a region");
+	// The resampled image is staged whole in scratch: keep that bounded.
+	if (static_cast<long long>(dst_w) * dst_h > 1024LL * 1024) return refused("larger than the scratch");
+	const ClipRect *clip = &clipStack_[clipDepth_];
+	const int x0 = std::max(std::max(dx, 0), clip->x0);
+	const int y0 = std::max(std::max(dy, 0), clip->y0);
+	const int x1 = std::min(std::min(dx + dst_w - 1, width_ - 1), clip->x1);
+	const int y1 = std::min(std::min(dy + dst_h - 1, height_ - 1), clip->y1);
+	if (x0 > x1 || y0 > y1) return false;
+	// Judged by the whole image's size, not the part the clip lets through: a
+	// large image redrawn only where it changed (a canvas shown scaled) keeps
+	// to the hardware, whose filtered pixels the CPU's would not match.
+	if (!canvas_hw::worth(std::min(dst_w, width_), std::min(dst_h, height_))) return refused("too small to repay a job");
+	const canvas_hw::Picture picture{pixels_, stride_, height_};
+	if (!canvas_hw::usable(picture)) return refused("picture not cache-line aligned");
+	const std::int64_t t0 = esp_timer_get_time();
+	// The regional scaler handles untinted magnification. Keep the whole-image
+	// path for tinted and downscaled draws.
+	const bool regional = !imageTint_ && dst_w > src_w && dst_h > src_h;
+	if (!(regional ? canvas_hw::scaleRegion(picture, x0, rowToPhysical(y0), src, src_w, src_h, dst_w, dst_h, x0 - dx, y0 - dy,
+	                                        x1 - x0 + 1, y1 - y0 + 1)
+	               : canvas_hw::scale(picture, x0, rowToPhysical(y0), src, src_w, src_h, dst_w, dst_h, x0 - dx, y0 - dy,
+	                                  x1 - x0 + 1, y1 - y0 + 1, imageTintColor_, imageTint_)))
+		return refused("ratio out of reach or the PPA failed");
+	if (!toldDone) {
+		toldDone = true;
+		std::printf("[canvas_hw] PPA scale %dx%d -> %dx%d: %d us\n", src_w, src_h, dst_w, dst_h,
+		            static_cast<int>(esp_timer_get_time() - t0));
+	}
+	markDirty(x0, y0, x1, y1);
+	return true;
+#else
+	(void)src, (void)src_w, (void)src_h, (void)dx, (void)dy, (void)dst_w, (void)dst_h;
+	return false;
+#endif
 }
 
 void Canvas::fillRectOpaque(int x, int y, int w, int h, pixel::native_t color)
@@ -1941,11 +2368,21 @@ void Canvas::fillRectOpaque(int x, int y, int w, int h, pixel::native_t color)
 #endif
 
 	const int count = x1 - x0 + 1;
+#if GEA_CANVAS_HW
+	if (regionH_ <= 0 && canvas_hw::worth(count, y1 - y0 + 1)) {
+		const canvas_hw::Picture picture{pixels_, stride_, height_};
+		if (canvas_hw::usable(picture) &&
+		    canvas_hw::fill(picture, x0, rowToPhysical(flipRows_ ? y1 : y0), count, y1 - y0 + 1, color)) {
+			markDirty(x0, y0, x1, y1);
+			return;
+		}
+	}
+#endif
 #if !GEA_PIXEL_STORAGE_PACKED
 	const std::size_t fillPixels = static_cast<std::size_t>(count) * (y1 - y0 + 1);
 	if (x0 == 0 && count == stride_ && regionH_ <= 0 &&
 	    fillPixels <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-		pixel::fillNative(pixels_ + static_cast<std::size_t>(y0) * stride_,
+		pixel::fillNative(pixels_ + static_cast<std::size_t>(rowToPhysical(flipRows_ ? y1 : y0)) * stride_,
 		                  static_cast<int>(fillPixels), color);
 		markDirty(x0, y0, x1, y1);
 		return;
@@ -1981,6 +2418,24 @@ bool Canvas::fillCircleNoDirty(int cx, int cy, int r, pixel::native_t color)
 	const ClipRect *clip = &clipStack_[clipDepth_];
 	if (cx + r < clip->x0 || cx - r > clip->x1 || cy + r < clip->y0 || cy - r > clip->y1) return false;
 
+#if GEA_CANVAS_CONST_BLEND
+	// A translucent disc blends one colour at one alpha: build the tables once
+	// for the whole circle rather than per row.
+	const bool tabled = globalAlpha_ != 255 && globalAlpha_ != 0 && r >= 8
+#if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+		&& !landscapeRot_
+#endif
+		;
+	pixel::ConstBlend565 table;
+	if (tabled) table.prepare(color, globalAlpha_);
+	auto span = [&](int py, int x0, int x1) {
+		if (tabled) blendSpanTable(&pixels_[rowToPhysical(py) * stride_ + x0], x1 - x0 + 1, table);
+		else fillSpanGlobalAlpha(rowToPhysical(py), x0, x1 - x0 + 1, color);
+	};
+#else
+	auto span = [&](int py, int x0, int x1) { fillSpanGlobalAlpha(rowToPhysical(py), x0, x1 - x0 + 1, color); };
+#endif
+
 	const std::uint8_t (*spans)[2] = CanvasMath::circleRadiusSpans(r);
 	if (!spans) {
 		const int rr = r * r;
@@ -2002,7 +2457,7 @@ bool Canvas::fillCircleNoDirty(int cx, int cy, int r, pixel::native_t color)
 			if (x1 >= width_) x1 = width_ - 1;
 			if (x0 > x1) continue;
 
-			fillSpanGlobalAlpha(rowToPhysical(py), x0, x1 - x0 + 1, color);
+			span(py, x0, x1);
 		}
 		return true;
 	}
@@ -2027,7 +2482,7 @@ bool Canvas::fillCircleNoDirty(int cx, int cy, int r, pixel::native_t color)
 		if (x1 >= width_) x1 = width_ - 1;
 		if (x0 > x1) continue;
 
-		fillSpanGlobalAlpha(rowToPhysical(py), x0, x1 - x0 + 1, color);
+		span(py, x0, x1);
 	}
 	return true;
 }
@@ -3065,8 +3520,12 @@ void Canvas::drawRasterizedText(const char *text, int x, int y, pixel::native_t 
 #if GEA_EMBEDDED_TEXT_SPRITE_DIAG
 		if (len == 0 || len > static_cast<std::size_t>(kTextSpriteMaxLen)) gTsDiag.tooLong++;
 #endif
-		if (len > 0 && len <= static_cast<std::size_t>(kTextSpriteMaxLen)) {
-			TextSprite &slot = textSpriteFor(text, font);
+		const int bank = textSpriteBank();
+		TextSprite *slots = textSpriteBankSlots(bank);
+		if (slots && len > 0 && len <= static_cast<std::size_t>(kTextSpriteMaxLen)) {
+			// The hot stage is one internal-RAM buffer: only the render core's
+			// bank uses it, so the worker core never touches it.
+			TextSprite &slot = textSpriteFor(slots, text, font, bank);
 			const bool idMatch = slot.fontData == font.data() && slot.fontGeneration==font.data()->generation &&
 			                     slot.sizePx == font.sizePx() &&
 			                     std::strcmp(slot.text, text) == 0;
@@ -3085,7 +3544,10 @@ void Canvas::drawRasterizedText(const char *text, int x, int y, pixel::native_t 
 				const std::uint16_t *bLen = slot.rleValid ? slot.rleLen : nullptr;
 				const std::int32_t *bStart = slot.rleValid ? slot.rleRowStart : nullptr;
 #if GEA_EMBEDDED_TEXT_SPRITE_HOT_STAGE_BYTES > 0
-				if (slot.rleValid) {
+				// Only large text stages: with small labels cached too, several
+				// sprites blit per frame and would steal the one stage from
+				// each other, re-copying every frame.
+				if (bank == 0 && slot.rleValid && slot.sizePx >= 40) {
 					if (gHotTextSprite.owner != &slot) adoptHotTextSprite(slot);
 					if (gHotTextSprite.owner == &slot) {
 						bRowX0 = gHotTextSprite.rowX0;
@@ -3138,6 +3600,26 @@ void Canvas::drawRasterizedText(const char *text, int x, int y, pixel::native_t 
 #if GEA_EMBEDDED_TEXT_SPRITE_DIAG
 				gTsDiag.seen++;
 #endif
+				// Build and blit on the first sighting too: a text drawn once
+				// by the glyph loop and from then on from the sprite changes
+				// its pixels between those two frames (a one-frame flash of a
+				// whole text row every time a full cache evicts it).
+#if GEA_EMBEDDED_TEXT_SPRITE_HOT_STAGE_BYTES > 0
+				if (gHotTextSprite.owner == &slot) gHotTextSprite.owner = nullptr;
+#endif
+				if (buildTextSprite(slot, text, font)) {
+#if GEA_EMBEDDED_TEXT_SPRITE_DIAG
+					gTsDiag.built++;
+#endif
+					slot.state = TextSprite::Cached;
+					blitGlyphSprite(slot.cov, slot.rowX0, slot.rowX1,
+					                slot.rleValid ? slot.rleVal : nullptr,
+					                slot.rleValid ? slot.rleLen : nullptr,
+					                slot.rleValid ? slot.rleRowStart : nullptr,
+					                slot.minLX, slot.minLY, slot.w, slot.h, x, y, color);
+					return;
+				}
+				slot.state = TextSprite::Empty;
 			}
 		}
 	}
@@ -3238,6 +3720,44 @@ void Canvas::drawRasterizedText(const char *text, int x, int y, pixel::native_t 
 			std::uint8_t *fbNib = packedRow(rowToPhysical(py));
 #else
 			pixel::native_t *fb_row = &pixels_[rowToPhysical(py) * stride_ + gx];
+#if !GEA_EMBEDDED_TTF_RUNTIME_FONTS
+			// Baked 8-bit atlas: read the glyph row directly. RasterizedFont::
+			// coverage lives in another translation unit, so going through it
+			// cost an out-of-line call plus its bounds checks per pixel — most
+			// of a small label's draw time. row/col are already clipped inside
+			// the glyph, which is all coverage() checks for.
+			if (font.data()->atlasBits == 8) {
+				const RasterizedFontData *fd = font.data();
+				const std::uint8_t *covRow = fd->atlas + static_cast<std::size_t>(glyph.sourceY + row) * fd->atlasWidth + glyph.sourceX;
+				const int ga = globalAlpha_;
+				for (int col = col_start; col <= col_end; col++) {
+					const int alpha = covRow[col];
+					if (alpha == 0) continue;
+					const std::uint8_t a = (ga == 255) ? alpha : (alpha * ga) / 255;
+					if (a == 0) continue;
+					pixel::native_t *pixel = &fb_row[col];
+					*pixel = (a == 255) ? c : pixel::blendNative(c, *pixel, a);
+				}
+				continue;
+			}
+			// Baked packed font: the same direct read over its flat 4-bit rows
+			// (see PackedGlyph in graphics/font.h).
+			if (font.data()->packedGlyphs) {
+				const std::uint8_t *covRow =
+				    font.data()->atlas + glyph.sourceX + static_cast<std::size_t>(row) * ((glyph.width + 1) >> 1);
+				const int ga = globalAlpha_;
+				for (int col = col_start; col <= col_end; col++) {
+					const std::uint8_t byte = covRow[col >> 1];
+					const int alpha = ((col & 1) ? (byte & 0x0F) : (byte >> 4)) * 17;
+					if (alpha == 0) continue;
+					const std::uint8_t a = (ga == 255) ? alpha : (alpha * ga) / 255;
+					if (a == 0) continue;
+					pixel::native_t *pixel = &fb_row[col];
+					*pixel = (a == 255) ? c : pixel::blendNative(c, *pixel, a);
+				}
+				continue;
+			}
+#endif
 #endif
 			for (int col = col_start; col <= col_end; col++) {
 				int alpha = font.coverage(glyph, row, col);
@@ -3574,6 +4094,48 @@ void Canvas::drawTextFontFamilyOnBackground(const char *text, int x, int y, pixe
 // the atlas: both ask `FontRegistry::rasterizedFamily`, which is exactly what the
 // no-atlas `drawTextFontFamily` above asks, and an invalid font answers 0 either
 // way.
+// Horizontal ink bounds, including glyph overhang and kerning. A strip
+// outside this interval can skip the entire draw, even for italic text.
+bool Canvas::measureTextInkX(const char *text, int family_id, int size_px, int &left, int &right)
+{
+	if (!text || family_id < 0) return false;
+	const auto font = FontRegistry::rasterizedFamily(family_id, size_px);
+	if (!font.valid()) return false;
+	int pen = 0;
+	left = right = 0;
+	for (const char *p = text; *p;) {
+		const int cp = nextUtf8Codepoint(p);
+		if (cp == '\n') { pen = 0; continue; }
+		Glyph glyph{};
+		if (font.glyph(cp, &glyph)) {
+			left = std::min(left, pen + glyph.bearingX);
+			right = std::max(right, pen + glyph.bearingX + glyph.width);
+		}
+		pen += font.advance(cp, peekUtf8Codepoint(p));
+	}
+	return true;
+}
+
+bool Canvas::measureTextInkY(const char *text, int family_id, int size_px, int &top, int &bottom)
+{
+    if (!text || family_id < 0) return false;
+    const auto font = FontRegistry::rasterizedFamily(family_id, size_px);
+    if (!font.valid()) return false;
+    int line = 0;
+    top = INT32_MAX;
+    bottom = INT32_MIN;
+    for (const char *p = text; *p;) {
+        const int cp = nextUtf8Codepoint(p);
+        if (cp == '\n') { line += font.lineHeight(); continue; }
+        Glyph glyph{};
+        if (!font.glyph(cp, &glyph) || glyph.height <= 0) continue;
+        const int y = line + font.ascender() - glyph.bearingY;
+        top = std::min(top, y);
+        bottom = std::max(bottom, y + glyph.height - 1);
+    }
+    return top <= bottom;
+}
+
 int Canvas::measureTextFontFamily(const char *text, int family_id, int size_px)
 {
 	if (!text) return 0;
@@ -3843,6 +4405,50 @@ void Canvas::fillRoundedRect(int x, int y, int w, int h, int tl, int tr, int br,
 	const float firstOffset = useAntialias ? antialiasOffsetWithKernel(0, aaSamples, kernelWidth) : 0.0f;
 	const float lastOffset = useAntialias ? antialiasOffsetWithKernel(aaSamples - 1, aaSamples, kernelWidth) : 0.0f;
 
+#if GEA_CANVAS_HW
+	// A large box: its interior, where every pixel is fully covered, is one PPA
+	// fill or blend (canvas_hw.h); the shape is then drawn as before, clipped to
+	// the four bands around that interior, so corners and antialiased edges come
+	// out exactly as they always have.
+	{
+		static thread_local bool splitting = false;
+		const int pad = useAntialias ? edgePad + 2 : 0;
+		const ClipRect *outer = &clipStack_[clipDepth_];
+		const int bx0 = std::max(std::max(x + pad, outer->x0), 0);
+		const int bx1 = std::min(std::min(x + w - 1 - pad, outer->x1), width_ - 1);
+		const int by0 = std::max(std::max(y + top_r + pad, outer->y0), 0);
+		const int by1 = std::min(std::min(y + h - 1 - bot_r - pad, outer->y1), height_ - 1);
+		if (!splitting && clipDepth_ < Canvas::kMaxClipDepth - 1 && regionH_ <= 0 && bx0 <= bx1 && by0 <= by1 && canvas_hw::worth(bx1 - bx0 + 1, by1 - by0 + 1)
+#if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+		    && !landscapeRot_
+#endif
+		) {
+			const canvas_hw::Picture picture{pixels_, stride_, height_};
+			const int bw = bx1 - bx0 + 1, bh = by1 - by0 + 1;
+			const int prow = rowToPhysical(flipRows_ ? by1 : by0);
+			if (canvas_hw::usable(picture) &&
+			    (globalAlpha_ >= 255 ? canvas_hw::fill(picture, bx0, prow, bw, bh, color)
+			                         : canvas_hw::fillBlend(picture, bx0, prow, bw, bh, color, globalAlpha_))) {
+				markDirty(bx0, by0, bx1, by1);
+				splitting = true;
+				const int big = 1 << 20;
+				const int bands[4][4] = {
+					{-big, -big, 2 * big, by0 + big},          // above the interior
+					{-big, by1 + 1, 2 * big, big},             // below it
+					{-big, by0, bx0 + big, bh},                // left of it
+					{bx1 + 1, by0, big, bh}};                  // right of it
+				for (const auto &b : bands) {
+					pushClip(b[0], b[1], b[2], b[3]);
+					fillRoundedRect(x, y, w, h, tl, tr, br, bl, color);
+					popClip();
+				}
+				splitting = false;
+				return;
+			}
+		}
+	}
+#endif
+
 	const ClipRect *clip = &clipStack_[clipDepth_];
 	int row0 = y;
 	int row1 = y + h - 1;
@@ -3980,11 +4586,62 @@ void Canvas::fillRoundedRect(int x, int y, int w, int h, int tl, int tr, int br,
 
 	RoundedCoverageTable *coverageTable = useAntialias ? acquireRoundedCoverage(w, h, tl, tr, br, bl, aaSamples) : nullptr;
 	struct ReleaseCoverage { RoundedCoverageTable *table; ~ReleaseCoverage() { releaseRoundedCoverage(table); } } releaseCoverage{coverageTable};
+	// Edge coverage on the straight sides, keyed by distance from each side
+	// (-1 = not yet computed). Without it every row of an antialiased box
+	// re-sampled its edge band, through a coverage table that a box whose size
+	// changes every frame (a cover flow) never hits.
+	constexpr int kStraightEdgeSlots = 16;
+	std::int8_t straightLeft[kStraightEdgeSlots];
+	std::int8_t straightRight[kStraightEdgeSlots];
+	std::memset(straightLeft, -1, sizeof(straightLeft));
+	std::memset(straightRight, -1, sizeof(straightRight));
+	const float straightTop = static_cast<float>(y) + static_cast<float>(top_r);
+	const float straightBottom = static_cast<float>(y) + static_cast<float>(h) - static_cast<float>(bot_r);
+	// The top and bottom edges are the transpose: a pixel whose samples all lie
+	// between the left and right corner bands has a coverage that depends on
+	// its row alone, so an edge row computes it once instead of per pixel.
+	const float straightLeftX = static_cast<float>(x) + static_cast<float>(tl > bl ? tl : bl);
+	const float straightRightX = static_cast<float>(x) + static_cast<float>(w) - static_cast<float>(tr > br ? tr : br);
+	// Between the corner arcs every row has the same coverage. For
+	// translucent fills reuse a row only after comparing its original
+	// backdrop byte for byte. Keep the saved input bounded even for a
+	// wide shape exposed through a narrow clip.
+#if GEA_CANVAS_CONST_BLEND && !GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+	const int repeatLeft = std::max(0, std::max(x, int(clip->x0)));
+	const int repeatWidth = std::min(width_, std::min(x + w, int(clip->x1) + 1)) - repeatLeft;
+	pixel::native_t input[64];
+	const pixel::native_t *painted = nullptr;
+	const bool repeat = repeatWidth > 0 && repeatWidth <= 64 && h - top_r - bot_r >= 4 &&
+	    !regionH_ && !flipRows_ && top_r > 0 && bot_r > 0;
+#endif
 	for (int sy = row0; sy <= row1; sy++) {
+#if GEA_CANVAS_CONST_BLEND && !GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+		if (repeat && sy > y + top_r && sy < y + h - bot_r - 1 &&
+		    sy + firstOffset >= straightTop && sy + lastOffset < straightBottom) {
+			auto *row = pixels_ + sy * stride_ + repeatLeft;
+			const auto bytes = repeatWidth * sizeof(*row);
+			if (painted && std::memcmp(input, row, bytes) == 0) {
+				pixel::copyNative(row, painted, repeatWidth);
+				dirtyX0 = std::min(dirtyX0, repeatLeft);
+				dirtyX1 = std::max(dirtyX1, repeatLeft + repeatWidth - 1);
+				dirtyY0 = std::min(dirtyY0, sy);
+				dirtyY1 = sy;
+				continue;
+			}
+			std::memcpy(input, row, bytes);
+			painted = row;
+		}
+#endif
 		int sx0 = width_;
 		int sx1 = -1;
+		// The row's span before clipping: the antialiased edge band is measured
+		// from the shape's own edges, not from where a clip happens to cut it.
+		int ux0 = INT_MAX;
+		int ux1 = INT_MIN;
 		auto addSpan = [&](int left, int right) {
 			if (left > right) return;
+			if (left < ux0) ux0 = left;
+			if (right > ux1) ux1 = right;
 			if (left < clip->x0) left = clip->x0;
 			if (right > clip->x1) right = clip->x1;
 			if (left < 0) left = 0;
@@ -4036,10 +4693,12 @@ void Canvas::fillRoundedRect(int x, int y, int w, int h, int tl, int tr, int br,
 			anyX0 = width_;
 			anyX1 = -1;
 			roundedRectAnyCoverageSpan(x, y, w, h, tl, tr, br, bl, sy, aaSamples, kernelWidth, &anyX0, &anyX1);
-			if (anyX0 < clip->x0) anyX0 = clip->x0;
-			if (anyX1 > clip->x1) anyX1 = clip->x1;
 			if (anyX0 < x) anyX0 = x;
 			if (anyX1 > x + w - 1) anyX1 = x + w - 1;
+			if (ux0 < anyX0) ux0 = anyX0;
+			if (ux1 > anyX1) ux1 = anyX1;
+			if (anyX0 < clip->x0) anyX0 = clip->x0;
+			if (anyX1 > clip->x1) anyX1 = clip->x1;
 			if (anyX0 < 0) anyX0 = 0;
 			if (anyX1 >= width_) anyX1 = width_ - 1;
 			if (sx0 < anyX0) sx0 = anyX0;
@@ -4047,10 +4706,38 @@ void Canvas::fillRoundedRect(int x, int y, int w, int h, int tl, int tr, int br,
 		}
 		if (anyX0 > anyX1) continue;
 
+		// Every sample of this row lies between the corner bands, so no corner
+		// arc reaches it: edge coverage here is a function of px only.
+		const bool straightRow = useAntialias &&
+		    static_cast<float>(sy) + firstOffset >= straightTop &&
+		    static_cast<float>(sy) + lastOffset < straightBottom;
+		std::int8_t straightRowCoverage = -1;
+
 			auto paintCoverageEdge = [&](int px) {
 			if (px < clip->x0 || px > clip->x1 || px < 0 || px >= width_) return;
-			std::uint8_t *cell = coverageTable ? &coverageTable->cells[(sy - y) * w + (px - x)] : nullptr;
-			int decided = cell && *cell != 0xff ? *cell
+			// Straight-side row: the answer depends on px alone, so it is
+			// computed once per shape and reused down the whole side.
+			std::int8_t *straightSlot = nullptr;
+			if (straightRow) {
+				const int fromLeft = px - x;
+				const int fromRight = x + w - 1 - px;
+				straightSlot = fromLeft >= 0 && fromLeft < kStraightEdgeSlots ? &straightLeft[fromLeft]
+				    : fromRight >= 0 && fromRight < kStraightEdgeSlots ? &straightRight[fromRight]
+				                                                       : nullptr;
+			} else if (useAntialias &&
+			           static_cast<float>(px) + firstOffset >= straightLeftX &&
+			           static_cast<float>(px) + lastOffset < straightRightX) {
+				straightSlot = &straightRowCoverage;
+			}
+			if (straightSlot && *straightSlot < 0) {
+				const int known = roundedRectCoverageDecided(x, y, w, h, tl, tr, br, bl, px, sy,
+				                                             firstOffset, lastOffset, aaSampleCount);
+				*straightSlot = static_cast<std::int8_t>(
+				    known >= 0 ? known : roundedRectCoverage(x, y, w, h, tl, tr, br, bl, px, sy, aaSamples, kernelWidth));
+			}
+			std::uint8_t *cell = !straightSlot && coverageTable ? &coverageTable->cells[(sy - y) * w + (px - x)] : nullptr;
+			int decided = straightSlot ? *straightSlot
+			    : cell && *cell != 0xff ? *cell
 			    : useAntialias ? roundedRectCoverageDecided(x, y, w, h, tl, tr, br, bl, px, sy,
 			                                                firstOffset, lastOffset, aaSampleCount)
 			                   : -1;
@@ -4116,18 +4803,23 @@ void Canvas::fillRoundedRect(int x, int y, int w, int h, int tl, int tr, int br,
 			for (int px = inX1 + 1; px <= anyX1; ++px) paintCoverageEdge(px);
 			continue;
 		} else if (useAntialias) {
-			if (sx0 <= sx1) {
-				const int leftEdgeEnd = std::min(anyX1, sx0 + edgePad);
-				const int rightEdgeStart = std::max(anyX0, sx1 - edgePad);
-				if (leftEdgeEnd >= rightEdgeStart) {
-					for (int px = anyX0; px <= anyX1; ++px) paintCoverageEdge(px);
-				} else {
-					for (int px = anyX0; px <= leftEdgeEnd; ++px) paintCoverageEdge(px);
-					for (int px = rightEdgeStart; px <= anyX1; ++px) paintCoverageEdge(px);
-				}
-			} else {
+			// Coverage-test only the pixels within edgePad of the shape's edges;
+			// the solid interior below takes the rest. Measuring the band from
+			// the clipped span instead sampled coverage at both clip borders of
+			// every row, though the shape covers those pixels fully: a card
+			// background repainted under a dirty region inside it spent most
+			// of its time there.
+			const int solidX0 = ux0 + edgePad + 1;
+			const int solidX1 = ux1 - edgePad - 1;
+			if (sx0 > sx1 || solidX0 > solidX1) {
 				for (int px = anyX0; px <= anyX1; ++px) paintCoverageEdge(px);
+			} else {
+				const int leftEdgeEnd = std::min(anyX1, solidX0 - 1);
+				const int rightEdgeStart = std::max(anyX0, solidX1 + 1);
+				for (int px = anyX0; px <= leftEdgeEnd; ++px) paintCoverageEdge(px);
+				for (int px = rightEdgeStart; px <= anyX1; ++px) paintCoverageEdge(px);
 			}
+			if (sx0 > sx1) continue;  // no solid span (and ux0/ux1 may be unset)
 		} else if (sx0 > sx1) {
 			continue;
 		}
@@ -4136,8 +4828,8 @@ void Canvas::fillRoundedRect(int x, int y, int w, int h, int tl, int tr, int br,
 		// full opaque shape — fill it directly, with no per-pixel edge coverage
 		// (roundedRectSampleContains). AA on carves the antialiased edge band (edgePad)
 		// out of the solid fill and leaves those edges to the coverage passes above.
-		int fillX0 = useAntialias ? sx0 + edgePad + 1 : sx0;
-		int fillX1 = useAntialias ? sx1 - edgePad - 1 : sx1;
+		int fillX0 = useAntialias ? ux0 + edgePad + 1 : sx0;
+		int fillX1 = useAntialias ? ux1 - edgePad - 1 : sx1;
 		if (fillX0 < clip->x0) fillX0 = clip->x0;
 		if (fillX1 > clip->x1) fillX1 = clip->x1;
 		if (fillX0 < 0) fillX0 = 0;
@@ -4399,6 +5091,21 @@ void Canvas::drawImage(
 	std::uint8_t global_alpha = globalAlpha_;
 	if (global_alpha == 0) return;
 
+#if GEA_CANVAS_HW
+	// A large opaque image, copied or faded in, is one PPA job (canvas_hw.h).
+	if (!alpha && !flipRows_ && regionH_ <= 0 && canvas_hw::worth(row_w, sy1 - sy0 + 1)) {
+		const canvas_hw::Picture picture{pixels_, stride_, height_};
+		if (canvas_hw::usable(picture) &&
+		    (global_alpha == 255
+		         ? canvas_hw::copy(picture, dst_x, rowToPhysical(dy + sy0), row_w, sy1 - sy0 + 1, src, src_w, src_h, sx0, sy0)
+		         : canvas_hw::blendImage(picture, dst_x, rowToPhysical(dy + sy0), row_w, sy1 - sy0 + 1, src, src_w, src_h, sx0, sy0,
+		                                 global_alpha))) {
+			markDirty(dst_x, dy + sy0, dx + sx1, dy + sy1);
+			return;
+		}
+	}
+#endif
+
 	// Fast path: fully opaque drawImage (no per-pixel mask, no global alpha) -
 	// becomes a row-level memcpy, dropping the per-pixel function-call and
 	// clip-check overhead that dominated when many small tiles were drawn.
@@ -4517,7 +5224,9 @@ void Canvas::drawImage(
 				if (i > run_start) {
 					std::memcpy(dst_row + run_start, src_row + run_start, (size_t)(i - run_start) * sizeof(pixel::native_t));
 				}
-				if (i < row_w && alpha_row[i] != 0 && alpha_row[i] != 255) {
+				// Gradients and shadows can have a whole row of partial alpha.
+				// Stay in the blend loop until another copy/skip run starts.
+				while (i < row_w && alpha_row[i] != 0 && alpha_row[i] != 255) {
 					dst_row[i] = pixel::blendNative(src_row[i], dst_row[i], alpha_row[i]);
 					i++;
 				}
@@ -4540,10 +5249,202 @@ void Canvas::drawImage(
 
 void Canvas::drawImage(
 	const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h,
-	int dx, int dy, int dst_w, int dst_h)
+	int dx, int dy, int dst_w, int dst_h, bool pixelDouble, bool bilinearBlocks)
 {
 	if (!pixels_ || !src) return;
 	if (dst_w <= 0 || dst_h <= 0 || src_w <= 0 || src_h <= 0) return;
+
+	// One bilinear sample per 2x2 block at 8x magnification. Keep two
+	// nearest vertical interpolants in registers as the window advances.
+	if (bilinearBlocks && !alpha && globalAlpha_ == 255 && !imageTint_ &&
+	    dst_w == 8LL * src_w && dst_h == 8LL * src_h) {
+		const auto &clip = clipStack_[clipDepth_];
+		const int x0 = std::max(dx, std::max(0, int(clip.x0)));
+		const int y0 = std::max(dy, std::max(0, int(clip.y0)));
+		const int x1 = std::min(dx + dst_w, std::min(int(width_), int(clip.x1) + 1));
+		const int y1 = std::min(dy + dst_h, std::min(int(height_), int(clip.y1) + 1));
+		if (x0 >= x1 || y0 >= y1) return;
+#if GEA_CANVAS_HW
+		// Only the explicit block filter permits a hardware 8x resize.
+		// Preserve the normal scale policy for photographs and other images.
+		const canvas_hw::Picture picture{pixels_, stride_, height_};
+		// Strip displays can replay a fraction of the image into a small
+		// buffer. Scale only its source rows plus the filter neighbours,
+		// then copy the clipped result in the canvas's physical row order.
+		const auto resize = [&]() {
+			if (!GEA_CANVAS_HW_ENABLED || 1LL * dst_w * dst_h > 1024 * 1024) return false;
+			const int first = std::max(0, (y0 - dy) / 8 - 1);
+			const int end = std::min(src_h, (y1 - dy + 7) / 8 + 1);
+			const int rows = (end - first) * 8;
+			constexpr int factor = 8 * PPA_LL_SRM_SCALING_FRAG_MAX;
+			std::size_t bytes = 0;
+			auto *tile = canvas_hw::detail::scratch(0, std::size_t(dst_w) * rows, &bytes);
+			if (!tile || !canvas_hw::detail::srm(src, src_w, src_h, 0, first, src_w, end - first,
+			                                     canvas_hw::kSwap, tile, bytes, dst_w, rows, 0, 0, factor, factor, false))
+				return false;
+			for (int y = y0; y < y1; ++y)
+				canvas_hw::detail::rowFromScratch(pixels_ + rowToPhysical(y) * stride_ + x0,
+				    tile + (y - dy - first * 8) * dst_w + x0 - dx, x1 - x0);
+			canvas_hw::stats().scales++;
+			return true;
+		};
+		const bool accelerated = resize();
+		static std::atomic<unsigned> successes{0}, fallbacks{0};
+		const auto n = ++(accelerated ? successes : fallbacks);
+		if (n == 1 || n % 240 == 0)
+			std::printf("[block-scale] PPA=%u CPU=%u src=%dx%d clip=%dx%d region=%d aligned=%d\n",
+			            successes.load(), fallbacks.load(), src_w, src_h, x1-x0, y1-y0, regionH_, int(canvas_hw::usable(picture)));
+		if (accelerated) {
+			markDirtyClipped(x0, y0, x1 - 1, y1 - 1);
+			return;
+		}
+#endif
+		// Split green away from red and blue. Unsigned wrap is intentional:
+		// bits above the three channels disappear after the shift and mask.
+		const auto spread = [](pixel::native_t p) {
+			const auto v = std::uint32_t(pixel::standard565(pixel::fromNative(p)));
+			return (v | (v << 16)) & 0x07e0f81fu;
+		};
+		const auto mix = [](std::uint32_t a, std::uint32_t b, unsigned w) {
+			return (a + (((b - a) * w) >> 3)) & 0x07e0f81fu;
+		};
+		const auto pack = [](std::uint32_t v) {
+			return pixel::toNative(pixel::native565((v | (v >> 16)) & 0xffff));
+		};
+		// In this mode the caller has cleared to fillStyle, carried in the
+		// image colour field even when tint is zero. Test the complete filter
+		// footprint before omitting any stores.
+		const auto background = spread(imageTintColor_);
+		for (int y = y0; y < y1;) {
+			const int cy = (y - dy) >> 3;
+			const int phase = ((y - dy) >> 1) & 3;
+			const int adj = phase < 2 ? std::max(0, cy - 1) : std::min(src_h - 1, cy + 1);
+			const unsigned weight = (phase == 0 || phase == 3) ? 3 : 1;
+			const auto *a = src + cy * src_w;
+			const auto *b = src + adj * src_w;
+			const auto vertical = [&](int i) { return mix(spread(a[i]), spread(b[i]), weight); };
+			const bool two = ((y - dy) & 1) == 0 && y + 1 < y1;
+#if !GEA_PIXEL_STORAGE_PACKED
+			auto *row = pixels_ + rowToPhysical(y) * stride_;
+			auto *second = two ? pixels_ + rowToPhysical(y + 1) * stride_ : row;
+#endif
+			int i = (x0 - dx) >> 3;
+			auto prev = vertical(std::max(0, i - 1));
+			auto mid = vertical(i);
+			for (int x = dx + i * 8; x < x1; x += 8, ++i) {
+				const auto next = i + 1 < src_w ? vertical(i + 1) : mid;
+				if (prev == background && mid == background && next == background) continue;
+				const auto p0 = pack(mix(mid, prev, 3));
+				const auto p1 = pack(mix(mid, prev, 1));
+				const auto p2 = pack(mix(mid, next, 1));
+				const auto p3 = pack(mix(mid, next, 3));
+				prev = mid;
+				mid = next;
+#if !GEA_PIXEL_STORAGE_PACKED
+				if (x >= x0 && x + 8 <= x1
+#if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+				    && !landscapeRot_
+#endif
+				) {
+					for (auto *out : {row + x, second + x}) {
+						out[0] = out[1] = p0;
+						out[2] = out[3] = p1;
+						out[4] = out[5] = p2;
+						out[6] = out[7] = p3;
+					}
+					continue;
+				}
+#endif
+				const pixel::native_t samples[] = {p0, p1, p2, p3};
+				for (int k = std::max(x, x0); k < std::min(x + 8, x1); ++k) {
+					const auto color = samples[(k - x) >> 1];
+#if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+					if (landscapeRot_) {
+						rotSet(k, y, color);
+						if (two) rotSet(k, y + 1, color);
+						continue;
+					}
+#endif
+#if GEA_PIXEL_STORAGE_PACKED
+					pixel::packed::set(packedRow(rowToPhysical(y)), k, color);
+					if (two) pixel::packed::set(packedRow(rowToPhysical(y + 1)), k, color);
+#else
+					row[k] = second[k] = color;
+#endif
+				}
+			}
+			y += two ? 2 : 1;
+		}
+		markDirtyClipped(x0, y0, x1 - 1, y1 - 1);
+		return;
+	}
+
+	// Opaque ImageData at exactly 2x. Keep the source phase when a display
+	// strip or clip begins halfway through a pair. Never filter photo draws here.
+	if (pixelDouble && !alpha && globalAlpha_ == 255 && !imageTint_ &&
+	    dst_w == 2LL * src_w && dst_h == 2LL * src_h) {
+		const auto &clip = clipStack_[clipDepth_];
+		const int x0 = std::max(dx, std::max(0, int(clip.x0)));
+		const int y0 = std::max(dy, std::max(0, int(clip.y0)));
+		const int x1 = std::min(dx + dst_w, std::min(int(width_), int(clip.x1) + 1));
+		const int y1 = std::min(dy + dst_h, std::min(int(height_), int(clip.y1) + 1));
+		if (x0 >= x1 || y0 >= y1) return;
+		for (int y = y0; y < y1; ++y) {
+			const auto *row = src + ((y - dy) >> 1) * src_w;
+#if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+			if (landscapeRot_) {
+				for (int x = x0; x < x1; ++x) rotSet(x, y, row[(x - dx) >> 1]);
+				continue;
+			}
+#endif
+#if GEA_PIXEL_STORAGE_PACKED
+			auto *dst = packedRow(rowToPhysical(y));
+			for (int x = x0; x < x1; ++x) pixel::packed::set(dst, x, row[(x - dx) >> 1]);
+#else
+			auto *dst = pixels_ + rowToPhysical(y) * stride_;
+			int x = x0;
+			const auto *in = row + ((x - dx) >> 1);
+			// Expand both rows together. Resolve each physical row separately
+			// because consecutive logical rows can straddle the scroll origin.
+			if (((y - dy) & 1) == 0 && y + 1 < y1 && ((x - dx) & 1) == 0) {
+				auto *other = pixels_ + rowToPhysical(y + 1) * stride_;
+				for (; x + 1 < x1; x += 2) {
+					const auto color = *in++;
+					dst[x] = dst[x + 1] = color;
+					other[x] = other[x + 1] = color;
+				}
+				if (x < x1) dst[x] = other[x] = *in;
+				++y;
+				continue;
+			}
+			if ((x - dx) & 1) dst[x++] = *in++;
+			for (; x + 1 < x1; x += 2) {
+				const auto color = *in++;
+				dst[x] = color;
+				dst[x + 1] = color;
+			}
+			if (x < x1) dst[x] = *in;
+#endif
+		}
+		markDirtyClipped(x0, y0, x1 - 1, y1 - 1);
+		return;
+	}
+
+	// An image tint (setImageTint): the PPA mixes it into the source before it
+	// scales it; anywhere else the image is drawn and its box then mixed with
+	// the tint here. Either way a draw of a part gives the pixels the whole
+	// draw gives there.
+	if (imageTint_ && !alpha) {
+#if GEA_CANVAS_HW
+		if (globalAlpha_ == 255 && hwScaledBlit(src, src_w, src_h, dx, dy, dst_w, dst_h)) return;
+#endif
+		const std::uint8_t tint = imageTint_;
+		imageTint_ = 0;
+		drawImage(src, alpha, src_w, src_h, dx, dy, dst_w, dst_h);
+		imageTint_ = tint;
+		tintRect(dx, dy, dst_w, dst_h);
+		return;
+	}
 
 	// 1:1 scale: route to the unscaled blit and its opaque row-level memcpy
 	// fast path. Callers (e.g. a map at an integer zoom) often pass dst == src
@@ -4553,6 +5454,13 @@ void Canvas::drawImage(
 		drawImage(src, alpha, src_w, src_h, dx, dy);
 		return;
 	}
+
+#if GEA_CANVAS_HW
+	// An opaque image resampled by the PPA (canvas_hw.h): its scaler filters, so
+	// a magnified image comes back smooth at the cost of DMA instead of the
+	// bilinear loop below.
+	if (!alpha && globalAlpha_ == 255 && hwScaledBlit(src, src_w, src_h, dx, dy, dst_w, dst_h)) return;
+#endif
 
 	// Opaque nearest-neighbor fast path: map tiles (and other photos) load
 	// opaque with no alpha buffer, and mid-gesture scaling doesn't need
@@ -4605,6 +5513,11 @@ void Canvas::drawImage(
 				if (sx > src_w - 1) sx = src_w - 1;
 				sxMap[x - x0] = static_cast<std::int16_t>(sx);
 			}
+#if !GEA_PIXEL_STORAGE_PACKED
+			// Downsampling advances by at least one source pixel per column.
+			// Equal spans therefore imply a contiguous row, even after clipping.
+			const bool contiguous = sxMap[count - 1] - sxMap[0] == count - 1;
+#endif
 			for (int y = y0; y <= y1; y++) {
 				int sy = (((y - dy) * 2 + 1) * src_h) / (dst_h * 2);
 				if (sy > src_h - 1) sy = src_h - 1;
@@ -4640,7 +5553,25 @@ void Canvas::drawImage(
 				}
 #else
 				pixel::native_t *dst_row = &pixels_[rowToPhysical(y) * stride_ + x0];
-				if (!alpha_row) {
+				// A rounded PNG is usually opaque between its corner rows.
+				// Check the contiguous source interval in words before gathering
+				// pixels so the inner loop only streams colour and the index map.
+				// Restrict this to modest reductions where the scan is bounded.
+				if (alpha_row && count >= 32 && src_w <= 2 * dst_w) {
+					const auto *mask = alpha_row + sxMap[0];
+					const auto *end = alpha_row + sxMap[count - 1] + 1;
+					while (end - mask >= 4) {
+						std::uint32_t word;
+						std::memcpy(&word, mask, sizeof(word));
+						if (word != 0xffffffffu) break;
+						mask += 4;
+					}
+					while (mask < end && *mask == 255) ++mask;
+					if (mask == end) alpha_row = nullptr;
+				}
+				if (!alpha_row && contiguous) {
+					pixel::copyNative(dst_row, src_row + sxMap[0], count);
+				} else if (!alpha_row) {
 					for (int i = 0; i < count; i++) dst_row[i] = src_row[sxMap[i]];
 				} else {
 					for (int i = 0; i < count; i++) {
@@ -4662,7 +5593,7 @@ void Canvas::drawImage(
 	}
 
 	auto sourceAxis = [](int dest, int srcSize, int dstSize, int *i0, int *i1, int *frac) {
-		const int coord = (((dest * 2 + 1) * srcSize * 256) / (dstSize * 2)) - 128;
+		const int coord = static_cast<int>((int64_t(dest * 2 + 1) * srcSize * 256) / (dstSize * 2)) - 128;
 		if (coord <= 0 || srcSize == 1) {
 			*i0 = 0;
 			*i1 = 0;
@@ -4680,6 +5611,10 @@ void Canvas::drawImage(
 		*i0 = coord / 256;
 		*i1 = *i0 + 1;
 		*frac = coord - *i0 * 256;
+#if GEA_PIXEL_FORMAT_IS_8888
+		// Browser raster scaling quantizes bilinear phase to 1/16 of a texel.
+		*frac &= ~15;
+#endif
 	};
 
 	const ClipRect *clip = &clipStack_[clipDepth_];
@@ -4902,6 +5837,55 @@ void Canvas::drawImageRounded(
 	const int x1 = std::min(std::min(dx + dst_w - 1, width_ - 1), clip->x1);
 	const int y1 = std::min(std::min(dy + dst_h - 1, height_ - 1), clip->y1);
 	if (x0 > x1 || y0 > y1) return;
+
+#if GEA_CANVAS_HW
+	// The PPA resamples the whole rectangle; the pixels it lays over the four
+	// corners outside the rounding are put back from a copy taken first. Only a
+	// magnification can go to it (canvas_hw::scale).
+	if (!alpha && globalAlpha_ == 255 && dst_w > src_w && dst_h > src_h) {
+		const int rtl = clampedCornerRadius(tl, dst_w, dst_h), rtr = clampedCornerRadius(tr, dst_w, dst_h);
+		const int rbr = clampedCornerRadius(br, dst_w, dst_h), rbl = clampedCornerRadius(bl, dst_w, dst_h);
+		struct Corner { int lx, ly, size; } corners[4] = {
+			{0, 0, rtl}, {dst_w - rtr, 0, rtr}, {dst_w - rbr, dst_h - rbr, rbr}, {0, dst_h - rbl, rbl}};
+		std::size_t saved = 0;
+		for (const Corner &k : corners) saved += static_cast<std::size_t>(k.size) * k.size;
+		if (saved * 4 <= static_cast<std::size_t>(dst_w) * dst_h) {
+			pixel::native_t *keep = canvas_hw::cornerBuffer(saved);
+			if (keep) {
+				// Visible part of each corner square, in canvas coordinates.
+				auto span = [&](const Corner &k, int *cx0, int *cy0, int *cx1, int *cy1) {
+					*cx0 = std::max(x0, dx + k.lx);
+					*cy0 = std::max(y0, dy + k.ly);
+					*cx1 = std::min(x1, dx + k.lx + k.size - 1);
+					*cy1 = std::min(y1, dy + k.ly + k.size - 1);
+					return k.size > 0 && *cx0 <= *cx1 && *cy0 <= *cy1;
+				};
+				pixel::native_t *w = keep;
+				for (const Corner &k : corners) {
+					int cx0, cy0, cx1, cy1;
+					if (!span(k, &cx0, &cy0, &cx1, &cy1)) continue;
+					for (int py = cy0; py <= cy1; py++) {
+						std::memcpy(w, &pixels_[rowToPhysical(py) * stride_ + cx0], static_cast<std::size_t>(cx1 - cx0 + 1) * sizeof(pixel::native_t));
+						w += cx1 - cx0 + 1;
+					}
+				}
+				if (hwScaledBlit(src, src_w, src_h, dx, dy, dst_w, dst_h)) {
+					const pixel::native_t *r = keep;
+					for (const Corner &k : corners) {
+						int cx0, cy0, cx1, cy1;
+						if (!span(k, &cx0, &cy0, &cx1, &cy1)) continue;
+						for (int py = cy0; py <= cy1; py++) {
+							pixel::native_t *row = &pixels_[rowToPhysical(py) * stride_];
+							for (int px = cx0; px <= cx1; px++, r++)
+								if (!insideRoundedImageRect(px - dx, py - dy, dst_w, dst_h, tl, tr, br, bl)) row[px] = *r;
+						}
+					}
+					return;
+				}
+			}
+		}
+	}
+#endif
 
 	// CIRCLE fast path. A square destination of odd side 2r+1 with all four
 	// radii at r is exactly the disc (lx-r)^2 + (ly-r)^2 <= r^2 -- identical to

@@ -2,7 +2,32 @@
 #include "imu.h"
 #include "gea/embedded-host.h"
 
+namespace gea::platform::sensors {
+
+__attribute__((weak)) bool attitude(double &, double &, double &, double &) { return false; }
+
+}  // namespace gea::platform::sensors
+
 namespace gea::framework::sensors {
+
+namespace {
+
+struct Attitude {
+  double w = 0, x = 0, y = 0, z = 0;
+};
+
+Attitude currentAttitude() {
+  Attitude q;
+  if (!gea::platform::sensors::attitude(q.w, q.x, q.y, q.z)) return Attitude{};
+  return q;
+}
+
+}  // namespace
+
+double AccelerometerBackend::attitudeX() { return currentAttitude().x; }
+double AccelerometerBackend::attitudeY() { return currentAttitude().y; }
+double AccelerometerBackend::attitudeZ() { return currentAttitude().z; }
+double AccelerometerBackend::attitudeW() { return currentAttitude().w; }
 
 void AccelerometerBackend::init() {
   gea::platform::sensors::Accelerometer::init();

@@ -19,6 +19,16 @@ test("ordinary apps preserve all runtime assets unless exact exclusions are decl
   );
 });
 
+test("a trailing slash declares a whole folder compile-time only", () => {
+  assert.deepEqual(
+    [...compileTimeOnlyAssetPaths({ gea: { embeddedAssets: { compileTimeOnly: ["hd/", "assets/font.ttf"] } } })],
+    ["hd/", "assets/font.ttf"],
+  );
+  for (const entry of ["../hd/", "/hd/", "hd//", "./hd/"]) {
+    assert.throws(() => compileTimeOnlyAssetPaths({ gea: { embeddedAssets: { compileTimeOnly: [entry] } } }));
+  }
+});
+
 test("asset policy rejects traversal, absolute paths and malformed declarations", () => {
   for (const entry of [
     "",

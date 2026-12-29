@@ -34,6 +34,45 @@ using style_color_t = gea::framework::graphics::pixel::native_t;
 #endif
 inline constexpr int kMaxNodes = GEA_EMBEDDED_MAX_NODES;
 inline constexpr int kUnset = -32768;
+// Pixel position offsets (top/right/bottom/left) are int16 on every node, but a
+// <virtual-list> places its recycled rows at index * rowHeight, which passes
+// 32767 px within a few hundred rows. Setters store an out-of-range offset
+// modulo 65535 into [-32767, 32767] (kUnset is never produced from a real
+// offset; kUnset itself passes through as "not set"), and readers of a
+// list's slots unwrap it to the value nearest the list's visible window: slots
+// always sit within a few screens of it, far inside +/-32767.
+inline constexpr int kPositionPxPeriod = 65535;
+// The wrap and the unwrap are rare (only a <virtual-list> scrolled past 32767
+// px produces one) and need 64-bit division, a library call on Xtensa: keep
+// them out of line so the common in-range store and read stay a compare.
+inline int16_t encodePositionPxWrapped(int value)
+{
+	int wrapped = static_cast<int>((static_cast<long long>(value) + 32767) % kPositionPxPeriod);
+	if (wrapped < 0) wrapped += kPositionPxPeriod;
+	return static_cast<int16_t>(wrapped - 32767);
+}
+inline int16_t encodePositionPx(int value)
+{
+	if (__builtin_expect(value >= kUnset && value <= 32767, 1)) return static_cast<int16_t>(value);  // kUnset passes through
+	return encodePositionPxWrapped(value);
+}
+inline int decodePositionPxFar(int stored, long long distance)
+{
+	long long periods = distance / kPositionPxPeriod;
+	if (distance < 0 && distance % kPositionPxPeriod != 0) periods -= 1;
+	return static_cast<int>(stored + periods * kPositionPxPeriod);
+}
+// The value congruent to `stored` (mod 65535) nearest `reference`. Live slots
+// sit within a screen or two of the window, so the answer is almost always
+// within one period of `stored`; only a longer jump takes the division.
+inline int decodePositionPxNear(int stored, int reference)
+{
+	const long long distance = static_cast<long long>(reference) - stored + 32767;
+	if (distance >= 0 && distance < kPositionPxPeriod) return stored;
+	if (distance >= kPositionPxPeriod && distance < 2LL * kPositionPxPeriod) return stored + kPositionPxPeriod;
+	if (distance < 0 && distance >= -static_cast<long long>(kPositionPxPeriod)) return stored - kPositionPxPeriod;
+	return decodePositionPxFar(stored, distance);
+}
 // Internal value carrier for CSS z-index:auto; numeric stack levels stay int16.
 inline constexpr int kZIndexAuto = INT32_MIN;
 // Origins keep percentage permille values unchanged; absolute pixel lengths
@@ -71,6 +110,13 @@ inline constexpr int kMaxGridTracks = 8;
 // template are implicit (auto-sized), so only the layout locals grow.
 inline constexpr int kMaxGridLayoutTracks = 96;
 inline constexpr int kGridLineSpan = 65536;
+// RareStyle::bg_radial_gradient_units flags. With kRadialGradientPxStops the
+// from/to stops are absolute distances from the centre in 1/100 px (CSS
+// `radial-gradient(circle, red 1px, transparent 1.4px)`), so they do not
+// depend on the gradient box; otherwise they are permille of the radius.
+// kRadialGradientCircle marks the `circle` shape: equal radii in px.
+inline constexpr uint8_t kRadialGradientPxStops = 1;
+inline constexpr uint8_t kRadialGradientCircle = 2;
 
 #ifndef GEA_EMBEDDED_RARE_STYLE_SRAM_POOL_ENTRIES
 #define GEA_EMBEDDED_RARE_STYLE_SRAM_POOL_ENTRIES 0
@@ -88,6 +134,9 @@ inline constexpr int8_t kDisplayBlock = 0;
 inline constexpr int8_t kDisplayNone = 1;
 inline constexpr int8_t kDisplayGrid = 2;
 inline constexpr int8_t kDisplayFlex = 3;
+// `display: contents`: the element makes no box of its own and its children
+// take part in its parent's formatting (a flex row's items, a grid's cells).
+inline constexpr int8_t kDisplayContents = 4;
 inline constexpr int kPositionFixed = 3;
 inline bool isOutOfFlowPosition(int position) { return position == 1 || position == kPositionFixed; }
 // Existing alignment values occupy the low nibble. Overflow-position is
@@ -138,7 +187,8 @@ enum class NodeType : uint8_t {
 	Camera = 6,
 	Audio = 7,
 	Comment = 8,
-	DocumentFragment = 9
+	DocumentFragment = 9,
+	Lottie = 10
 };
 
 inline bool isStructuralNodeType(NodeType type)
@@ -156,11 +206,45 @@ inline bool isNativeButtonNodeType(NodeType type)
 	return type == NodeType::Button;
 }
 
+// One box-shadow layer beyond the two primary slots of RareStyle.
+struct BoxShadowLayer {
+	int16_t offset_x = 0;
+	int16_t offset_y = 0;
+	int16_t blur_radius = 0;
+	int16_t spread = 0;
+	style_color_t color = 0;
+	uint8_t alpha = 0;
+	uint8_t inset = 0;
+};
+inline bool operator==(const BoxShadowLayer &a, const BoxShadowLayer &b)
+{
+	return a.offset_x == b.offset_x && a.offset_y == b.offset_y && a.blur_radius == b.blur_radius &&
+	       a.spread == b.spread && a.color == b.color && a.alpha == b.alpha && a.inset == b.inset;
+}
+inline bool operator!=(const BoxShadowLayer &a, const BoxShadowLayer &b) { return !(a == b); }
+inline constexpr int kExtraBoxShadowLayers = 6;
+
 // Cold/rare style fields. Pooled by default (referenced via ComputedStyle::rare_style),
 // or embedded inline in ComputedStyle when GEA_EMBEDDED_RARE_STYLE_INLINE is set (defined
 // BEFORE ComputedStyle so it can be a by-value member).
 struct RareStyle {
 	bool operator==(const RareStyle &) const = default;
+#if GEA_UI_SVG
+	// SVG paint. Unset (0 / -1) means "inherit from the SVG parent"; the scene
+	// resolver walks the svg subtree, so no inheritance machinery runs for them.
+	int32_t svg_fill = 0;            // svg::encodePaint
+	int32_t svg_stroke = 0;          // svg::encodePaint
+	int32_t svg_stroke_width = -1;   // px * 100
+	int16_t svg_fill_opacity = -1;   // 0..1000
+	int16_t svg_stroke_opacity = -1; // 0..1000
+	int8_t svg_stroke_linecap = -1;  // svg::LineCap
+	int8_t svg_stroke_linejoin = -1; // svg::LineJoin
+	int8_t svg_fill_rule = -1;       // 0 nonzero, 1 evenodd
+#else
+	static constexpr int32_t svg_fill = 0, svg_stroke = 0, svg_stroke_width = -1;
+	static constexpr int16_t svg_fill_opacity = -1, svg_stroke_opacity = -1;
+	static constexpr int8_t svg_stroke_linecap = -1, svg_stroke_linejoin = -1, svg_fill_rule = -1;
+#endif
 	// Logical edges: block-start/end, inline-start/end.
 #if GEA_CSS_MARGIN_TRIM
 	uint8_t margin_trim = 0;
@@ -349,8 +433,32 @@ struct RareStyle {
 #endif
 #if GEA_CSS_BOX_SHADOW
 	uint8_t box_shadow_alpha = 0;
+	int16_t outset_shadow_offset_x = 0;
+	int16_t outset_shadow_offset_y = 0;
+	int16_t outset_shadow_blur_radius = 0;
+	int16_t outset_shadow_spread = 0;
+	style_color_t outset_shadow_color = 0;
+	uint8_t outset_shadow_alpha = 0;
+	// Every box-shadow layer after the first outset and the first inset, in
+	// authored order (CSS paints the first layer on top). The two slots above
+	// stay the first of each kind, so renderers that draw one shadow are
+	// unchanged. Filled from index 0; alpha 0 ends the list.
+	BoxShadowLayer extra_box_shadows[kExtraBoxShadowLayers] = {};
 #else
 	static constexpr uint8_t box_shadow_alpha = 0;
+	static constexpr int16_t outset_shadow_offset_x = 0;
+	static constexpr int16_t outset_shadow_offset_y = 0;
+	static constexpr int16_t outset_shadow_blur_radius = 0;
+	static constexpr int16_t outset_shadow_spread = 0;
+	static constexpr style_color_t outset_shadow_color = 0;
+	static constexpr uint8_t outset_shadow_alpha = 0;
+	static constexpr BoxShadowLayer extra_box_shadows[kExtraBoxShadowLayers] = {};
+#endif
+#if GEA_CSS_BLEND_MODES
+	// CSS mix-blend-mode, a MixBlendMode value (0 = normal).
+	uint8_t mix_blend_mode = 0;
+#else
+	static constexpr uint8_t mix_blend_mode = 0;
 #endif
 
 	// --- per-side borders (default white/opaque, matching NodeLifecycle::init;
@@ -360,7 +468,9 @@ struct RareStyle {
 #else
 	static constexpr int16_t border_side_width[4] = {};
 #endif
-	// 0: flat; 1: groove; 2: ridge; 3: inset; 4: outset.
+	// Per-side CSS border-style: 0 solid; 1 groove; 2 ridge; 3 inset; 4 outset;
+	// 5 dashed; 6 dotted (kBorderStyleDashed/kBorderStyleDotted). Only 1-4 are
+	// shaded relief; dashed/dotted are stroked by renderers that support them.
 #if GEA_CSS_BORDER_RELIEF
 	uint8_t border_relief[4] = {};
 #else
@@ -391,10 +501,16 @@ struct RareStyle {
 	//     center/extent 500/1000) ---
 #if GEA_CSS_BACKGROUND_LAYERS
 	uint16_t bg_image_layer_count = 1; // Includes none layers.
+	// A `url(...)` image layer: the interned URL text exactly as written (0 =
+	// none) and its index in the layer list. Renderers resolve and decode it.
+	uint16_t bg_url = 0;
+	uint16_t bg_url_layer = 0;
 	int32_t bg_size_list = -1, bg_position_list = -1, bg_repeat_list = -1;
 	int32_t bg_attachment_list = -1, bg_origin_list = -1;
 #else
 	static constexpr uint16_t bg_image_layer_count = 1; // Includes none layers.
+	static constexpr uint16_t bg_url = 0;
+	static constexpr uint16_t bg_url_layer = 0;
 	static constexpr int32_t bg_size_list = -1, bg_position_list = -1, bg_repeat_list = -1;
 	static constexpr int32_t bg_attachment_list = -1, bg_origin_list = -1;
 #endif
@@ -427,6 +543,11 @@ struct RareStyle {
 	uint8_t bg_radial_gradient_from_alpha = 255;
 	uint8_t bg_radial_gradient_to_alpha = 255;
 	uint16_t bg_radial_gradient_stop = 1000;
+	// Where the from colour ends: permille of the radius, or centi-px when
+	// bg_radial_gradient_units has kRadialGradientPxStops (then
+	// bg_radial_gradient_stop is centi-px too). See kRadialGradient* below.
+	uint16_t bg_radial_gradient_from_stop = 0;
+	uint8_t bg_radial_gradient_units = 0;
 	int16_t bg_radial_gradient_cx = 500;
 	int16_t bg_radial_gradient_cy = 500;
 	int16_t bg_radial_gradient_rx = 1000;
@@ -467,6 +588,8 @@ struct RareStyle {
 	static constexpr uint8_t bg_radial_gradient_from_alpha = 255;
 	static constexpr uint8_t bg_radial_gradient_to_alpha = 255;
 	static constexpr uint16_t bg_radial_gradient_stop = 1000;
+	static constexpr uint16_t bg_radial_gradient_from_stop = 0;
+	static constexpr uint8_t bg_radial_gradient_units = 0;
 	static constexpr int16_t bg_radial_gradient_cx = 500;
 	static constexpr int16_t bg_radial_gradient_cy = 500;
 	static constexpr int16_t bg_radial_gradient_rx = 1000;
@@ -494,12 +617,12 @@ inline int composedTranslateZ(const RareStyle &s) { return int(s.transform_trans
 inline int composedTranslateXPercent(const RareStyle &s) { return int(s.transform_translate_x_percent) + s.translate_x_percent; }
 inline int composedTranslateYPercent(const RareStyle &s) { return int(s.transform_translate_y_percent) + s.translate_y_percent; }
 
-#define GEA_CSS_RARE_STYLE (GEA_CSS_ASPECT_RATIO || GEA_CSS_BACKGROUND_LAYERS || GEA_CSS_BORDER_RELIEF || GEA_CSS_BOX_EXPRESSIONS || GEA_CSS_BOX_SHADOW || GEA_CSS_CONTAINMENT || GEA_CSS_FILTERS || GEA_CSS_FLEX_BASIS_EXPRESSIONS || GEA_CSS_FLEX_LINE_COUNT || GEA_CSS_GRID || GEA_CSS_JUSTIFY_SELF || GEA_CSS_LINE_HEIGHT_EXPRESSIONS || GEA_CSS_MARGIN_TRIM || GEA_CSS_SIDE_BORDERS || GEA_CSS_TRANSFORMS || GEA_EMBEDDED_RENDERER_LINEAR_GRADIENTS || GEA_EMBEDDED_RENDERER_RADIAL_GRADIENTS)
+#define GEA_CSS_RARE_STYLE (GEA_CSS_BLEND_MODES || GEA_CSS_ASPECT_RATIO || GEA_CSS_BACKGROUND_LAYERS || GEA_CSS_BORDER_RELIEF || GEA_CSS_BOX_EXPRESSIONS || GEA_CSS_BOX_SHADOW || GEA_CSS_CONTAINMENT || GEA_CSS_FILTERS || GEA_CSS_FLEX_BASIS_EXPRESSIONS || GEA_CSS_FLEX_LINE_COUNT || GEA_CSS_GRID || GEA_CSS_JUSTIFY_SELF || GEA_CSS_LINE_HEIGHT_EXPRESSIONS || GEA_CSS_MARGIN_TRIM || GEA_CSS_SIDE_BORDERS || GEA_CSS_TRANSFORMS || GEA_EMBEDDED_RENDERER_LINEAR_GRADIENTS || GEA_EMBEDDED_RENDERER_RADIAL_GRADIENTS || GEA_UI_SVG)
 static_assert(GEA_CSS_RARE_STYLE || std::is_empty<RareStyle>::value, "An unguarded rare field requires a reachability family");
 
 struct ComputedStyle {
 	bool operator==(const ComputedStyle &) const = default;
-	uint8_t display : 2;
+	uint8_t display : 3;
 	// True iff the `display` property was explicitly authored (a CSS rule or
 	// inline style set it), as opposed to the kDisplayBlock default. Lets the
 	// inline-formatting heuristic distinguish an explicit `display:block` on an
@@ -697,6 +820,10 @@ struct ComputedStyle {
 	static constexpr int16_t margin[4] = {};
 #endif
 
+	// Pixel offsets stay int16 (they are on every node). A <virtual-list> row's
+	// top passes 32767 px deep in a long list, so setters store offsets with
+	// encodePositionPx and readers of a list's slots unwrap them next to the
+	// list's scroll position (decodePositionPxNear).
 #if GEA_CSS_POSITION_PX_ALL
 	int16_t pos_offsets[4];
 #else
@@ -855,9 +982,18 @@ struct ComputedStyle {
 #endif
 #if GEA_CSS_IMAGE_FIT
 	int8_t image_fit;
+	int32_t object_position;
 #else
 	static constexpr int8_t image_fit = 0;
+	static constexpr int32_t object_position = 0;
 #endif
+	// Two signed coordinates. Even values are hundredths of a percent
+	// relative to center, odd values are absolute CSS pixels.
+	int objectOffset(int space, bool vertical, float dpr) const {
+		const int code = static_cast<int16_t>(static_cast<uint32_t>(object_position) >> (vertical ? 16 : 0));
+		if (code & 1) return static_cast<int>(((code - 1) / 2) * dpr);
+		return static_cast<int>((space * (10000.0 + code)) / 20000.0);
+	}
 	// CSS `backface-visibility`: 0 = visible (default), 1 = hidden. When hidden, a
 	// flat element's entire painted subtree is culled when its back faces the viewer.
 	// A preserve-3d element keeps its descendants' individual visibility.
@@ -885,6 +1021,15 @@ struct ComputedStyle {
 	int8_t text_transform;
 #else
 	static constexpr int8_t text_transform = 0;
+#endif
+	// CSS `letter-spacing` in hundredths of a layout pixel (0 = normal). Lengths
+	// (px, em, ...) resolve when the declaration applies, so the inherited value
+	// is the computed absolute length, as CSS specifies. Text measurement adds
+	// it after every character, which is what renderers draw.
+#if GEA_CSS_LETTER_SPACING
+	int16_t letter_spacing;
+#else
+	static constexpr int16_t letter_spacing = 0;
 #endif
 	// CSS `white-space`: 0 normal, 1 nowrap, 2 pre, 3 pre-wrap, 4 pre-line,
 	// 5 break-spaces. Inherited; space preservation and soft wrapping differ.
@@ -1069,13 +1214,65 @@ void resetRareStylePool();               // drops all entries (or no-op when emb
 inline bool styleHasBackgroundImage(const ComputedStyle &style)
 {
 	const auto &rare = rstyle(style);
-	return style.bg_fill != 0 || rare.bg_radial_gradient || rare.bg_overlay_gradient || rare.bg_grid_axes;
+	return style.bg_fill != 0 || rare.bg_radial_gradient || rare.bg_overlay_gradient || rare.bg_grid_axes || rare.bg_url != 0;
 }
 
-// Authored inheritance stays in the property override; ComputedStyle always
-// contains resolved device-pixel widths, so descendants never re-evaluate em.
-inline constexpr int kInheritedBorderWidth = -1;
-inline int computedBorderWidth(const ComputedStyle &style, int side)
+// CSS border-style, one bit per side: set = a style that draws (solid, double,
+// dashed, groove, ...), clear = none/hidden, which is the initial value. As in
+// CSS, a side whose style is none has a used border width of 0 whatever
+// border-width says, so `border-width: 2px` alone draws nothing and takes no
+// space. The bits sit in spare bits of border_color_flags rather than in a new
+// field: every declaration that can set a style (border, border-<side>,
+// border-style, border-<side>-style) also enables css-border-colors, so a build
+// without that field can never give a border a style, and its borders are 0.
+#if GEA_CSS_BORDER_COLORS && GEA_CSS_U8_BORDER_FLAGS
+// Without side borders only bit 4 (literal common color) is used.
+inline constexpr unsigned kBorderStyleFlagShift = 0;
+#else
+// Bits 0..8 hold the side color bindings.
+inline constexpr unsigned kBorderStyleFlagShift = 9;
+#endif
+inline constexpr unsigned kBorderStyleFlagMask = 0xFu << kBorderStyleFlagShift;
+
+inline bool borderSideHasStyle(const ComputedStyle &style, int side)
+{
+#if GEA_CSS_BORDER_COLORS
+	return (style.border_color_flags >> (kBorderStyleFlagShift + (side & 3))) & 1u;
+#else
+	(void)style; (void)side;
+	return false;
+#endif
+}
+
+// Bits 0..3 of the result: which sides have a style that draws.
+inline unsigned borderStyleSides(const ComputedStyle &style)
+{
+#if GEA_CSS_BORDER_COLORS
+	return (style.border_color_flags & kBorderStyleFlagMask) >> kBorderStyleFlagShift;
+#else
+	(void)style;
+	return 0;
+#endif
+}
+
+// side < 0 sets every side. Returns whether anything changed.
+inline bool setBorderSideStyle(ComputedStyle &style, int side, bool draws)
+{
+#if GEA_CSS_BORDER_COLORS
+	const unsigned bits = (side < 0 ? 0xFu : 1u << (side & 3)) << kBorderStyleFlagShift;
+	const unsigned previous = style.border_color_flags;
+	const unsigned next = draws ? previous | bits : previous & ~bits;
+	if (next == previous) return false;
+	style.border_color_flags = static_cast<decltype(style.border_color_flags)>(next);
+	return true;
+#else
+	(void)style; (void)side; (void)draws;
+	return false;
+#endif
+}
+
+// The width border-width set, before border-style is taken into account.
+inline int declaredBorderWidth(const ComputedStyle &style, int side)
 {
 #if GEA_CSS_SIDE_BORDERS
 	const int specific = rstyle(style).border_side_width[side];
@@ -1086,13 +1283,29 @@ inline int computedBorderWidth(const ComputedStyle &style, int side)
 #endif
 }
 
+// Authored inheritance stays in the property override; ComputedStyle always
+// contains resolved device-pixel widths, so descendants never re-evaluate em.
+inline constexpr int kInheritedBorderWidth = -1;
+// The used width: 0 on a side whose border-style is none.
+inline int computedBorderWidth(const ComputedStyle &style, int side)
+{
+	return borderSideHasStyle(style, side) ? declaredBorderWidth(style, side) : 0;
+}
+
+// The width every side draws when all four sides draw the same common border,
+// else 0 (sides that differ go through the per-side border path).
+inline int uniformBorderWidth(const ComputedStyle &style)
+{
+	return borderStyleSides(style) == 0xFu ? style.border_width : 0;
+}
+
 inline bool setComputedBorderWidth(ComputedStyle &style, int side, int value, const ComputedStyle *parent)
 {
 #if GEA_CSS_BORDER_WIDTHS
 #if GEA_CSS_SIDE_BORDERS
 	int widths[4];
 	for (int i = 0; i < 4; ++i) {
-		widths[i] = computedBorderWidth(style, i);
+		widths[i] = declaredBorderWidth(style, i);
 		if (side < 0 || side == i)
 			widths[i] = value == kInheritedBorderWidth ? (parent ? computedBorderWidth(*parent, i) : 0) : value;
 	}
@@ -1117,7 +1330,7 @@ inline bool setComputedBorderWidth(ComputedStyle &style, int side, int value, co
 	return true;
 #else
 	if (side >= 0) return false;
-	const int width = value == kInheritedBorderWidth ? (parent ? parent->border_width : 0) : value;
+	const int width = value == kInheritedBorderWidth ? (parent ? computedBorderWidth(*parent, 0) : 0) : value;
 	if (width == style.border_width) return false;
 	style.border_width = width;
 	return true;
@@ -1134,7 +1347,8 @@ inline bool setBorderColorBinding(ComputedStyle &style, int side, bool current)
 #if GEA_CSS_SIDE_BORDERS
 	const unsigned previous = style.border_color_flags;
 	unsigned next;
-	if (side < 0) next = current ? 0u : 16u; // shorthand resets every side
+	// The shorthand resets every side's color; border-style bits stay.
+	if (side < 0) next = (previous & kBorderStyleFlagMask) | (current ? 0u : 16u);
 	else {
 		next = previous | (1u << side);
 		if (current) next |= 1u << (side + 5);
@@ -1145,7 +1359,7 @@ inline bool setBorderColorBinding(ComputedStyle &style, int side, bool current)
 	return true;
 #else
 	if (side >= 0) return false;
-	const unsigned next = current ? 0u : 16u;
+	const unsigned next = (style.border_color_flags & kBorderStyleFlagMask) | (current ? 0u : 16u);
 	if (next == style.border_color_flags) return false;
 	style.border_color_flags = static_cast<uint16_t>(next);
 	return true;
@@ -1207,10 +1421,10 @@ inline bool borderUsesCurrentColor(const ComputedStyle &style)
 {
 #if GEA_CSS_SIDE_BORDERS
 	for (int side = 0; side < 4; ++side)
-		if ((style.border_width > 0 || rstyle(style).border_side_width[side] > 0) && borderColorIsCurrent(style, side)) return true;
+		if (computedBorderWidth(style, side) > 0 && borderColorIsCurrent(style, side)) return true;
 	return false;
 #else
-	return style.border_width > 0 && borderColorIsCurrent(style);
+	return computedBorderWidth(style, 0) > 0 && borderColorIsCurrent(style);
 #endif
 }
 
@@ -1218,12 +1432,7 @@ inline bool borderUsesCurrentColor(const ComputedStyle &style)
 // the content box or border box, but child origins always use these insets.
 inline int boxInset(const ComputedStyle &style, int side)
 {
-#if GEA_CSS_SIDE_BORDERS
-	const int sideWidth = rstyle(style).border_side_width[side];
-	return style.padding[side] + (sideWidth > style.border_width ? sideWidth : style.border_width);
-#else
-	return style.padding[side] + style.border_width;
-#endif
+	return style.padding[side] + computedBorderWidth(style, side);
 }
 inline int boxInsets(const ComputedStyle &style, bool horizontal)
 {
@@ -1338,15 +1547,24 @@ inline bool scrollsOverflowY(const ComputedStyle &style)
 #endif
 }
 
+// True when some side draws a border that the uniform common-border path cannot:
+// a per-side width, or a common width on only the sides that have a style.
 inline bool hasSideBorder(const ComputedStyle &style)
 {
 #if GEA_CSS_SIDE_BORDERS
-	if (style.rare_style < 0) return false;  // no RareStyle => no per-side borders
+	const unsigned sides = borderStyleSides(style);
+	if (sides == 0) return false;
+	if (style.border_width > 0 && sides != 0xFu) return true;
+#if !GEA_EMBEDDED_RARE_STYLE_INLINE
+	// Pooled mode: no entry => no per-side borders. Inline mode never assigns a
+	// handle (the fields live in the style itself), so the guard would drop every
+	// side border there.
+	if (style.rare_style < 0) return false;
+#endif
 	const RareStyle &r = rstyle(style);
-	return r.border_side_width[0] > 0 ||
-	       r.border_side_width[1] > 0 ||
-	       r.border_side_width[2] > 0 ||
-	       r.border_side_width[3] > 0;
+	for (int side = 0; side < 4; ++side)
+		if (r.border_side_width[side] > 0 && (sides & (1u << side))) return true;
+	return false;
 #else
 	(void)style;
 	return false;
@@ -1355,13 +1573,38 @@ inline bool hasSideBorder(const ComputedStyle &style)
 
 inline bool hasAnyBorder(const ComputedStyle &style)
 {
-	return style.border_width > 0 || hasSideBorder(style);
+	return uniformBorderWidth(style) > 0 || hasSideBorder(style);
 }
+
+constexpr uint8_t kBorderStyleDashed = 5;
+constexpr uint8_t kBorderStyleDotted = 6;
+// border-style none/hidden. Never stored in border_relief (which keeps 0 there);
+// it clears the side's bit in border_color_flags (see borderSideHasStyle).
+constexpr uint8_t kBorderStyleNone = 7;
+
+inline bool isShadedBorderRelief(int value) { return value >= 1 && value <= 4; }
 
 inline bool hasBorderRelief(const ComputedStyle &style)
 {
 	const auto &r = rstyle(style);
-	return r.border_relief[0] || r.border_relief[1] || r.border_relief[2] || r.border_relief[3];
+	return isShadedBorderRelief(r.border_relief[0]) || isShadedBorderRelief(r.border_relief[1]) ||
+	       isShadedBorderRelief(r.border_relief[2]) || isShadedBorderRelief(r.border_relief[3]);
+}
+
+// CSS border-style of one side (see RareStyle::border_relief for the codes).
+inline int borderSideStyle(const ComputedStyle &style, int side)
+{
+	return rstyle(style).border_relief[side & 3];
+}
+
+// True when any side is dashed or dotted.
+inline bool hasBrokenBorderStyle(const ComputedStyle &style)
+{
+	for (int side = 0; side < 4; ++side) {
+		const int value = borderSideStyle(style, side);
+		if (value == kBorderStyleDashed || value == kBorderStyleDotted) return true;
+	}
+	return false;
 }
 
 #ifndef GEA_EMBEDDED_SHARED_STYLES
@@ -1541,6 +1784,11 @@ struct RenderState {
 	// glyphs reach, so runs of different words — or different fonts — on one line
 	// end up at different heights. A run that owns its line keeps the centring.
 	uint8_t inline_baseline : 1;
+	// This box's text run wraps across its paragraph's line boxes (a <span>
+	// transparent to inline flow, or the run inside it). Its box is the whole
+	// width of every line it touches, so a background is painted per line by
+	// TextRenderer::record instead of over that box.
+	uint8_t inline_fragmented : 1;
 	// Only one paint shortcut may own this scratch space. Mixed changes use
 	// the ordinary dirty-region replay. The recolor destination is bg_color.
 	union {
@@ -1635,6 +1883,16 @@ struct Node {
 #endif
 	RenderState render;
 };
+
+// `<window>` is a detached viewport root: its subtree is ordinary tree content
+// (reconciled, styled and dispatched like any other), but it takes no part in
+// its parent's layout, painting or hit testing -- its computed `display` is
+// held at `none` (tree_style.cpp). A host that can show another window lays it
+// out as its own root with `Tree::computeLayout(node, w, h)` at that window's
+// size; a host that cannot shows nothing of it. The tag table interns "window"
+// at index 1 (style.cpp `tagTable`), so the test is one compare.
+inline constexpr int16_t kWindowTagId = 1;
+inline bool isDetachedRoot(const Node &node) { return node.tag_id == kWindowTagId; }
 
 // Structural DOM nodes never participate in visual layout, regardless of authored styles.
 inline bool isLayoutExcluded(const Node &node)

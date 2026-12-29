@@ -63,9 +63,16 @@ const geaGeolocationHostMethods = [
   'clearWatch',
 ]
 const geaInputHostMethods = ['consumeBackButton']
-const geaGpioHostMethods = ['configureOutput', 'configureInput', 'write', 'read']
+const geaGpioHostMethods = ['configureOutput', 'configureInput', 'write', 'read', 'open', 'get', 'set', 'close']
+const geaMenuHostMethods = ['create', 'item', 'separator', 'append', 'clear', 'setLabel', 'setEnabled', 'setChecked', 'setVisible', 'setSymbol', 'setSubmenu', 'release']
+const geaButtonsHostMethods = ['count', 'code', 'key', 'pin', 'pressed']
 const geaMagnetometerHostMethods = ['open', 'close', 'count', 'read']
+const geaLoRaWANHostMethods = ['join', 'joined', 'send', 'receive', 'downlinkPort', 'close', 'complete', 'listen', 'unsubscribe']
+const geaLoRaHostMethods = ['openSecure', 'sendTo', 'sender', 'available', 'open', 'send', 'receive', 'rssi', 'snr', 'close', 'complete', 'listen', 'unsubscribe']
 const geaEspNowHostMethods = ['open', 'isOpen', 'canSend', 'setMaxTxPower', 'getMaxTxPower', 'close', 'addPeer', 'send', 'receive']
+const geaIeee802154HostMethods = ['available', 'open', 'isOpen', 'close', 'setChannel', 'extendedAddress', 'send', 'sent', 'receive', 'rssi', 'lqi', 'dropped', 'measure', 'energy']
+const geaUsbDriveHostMethods = ['available', 'start', 'stop', 'isRunning', 'connected']
+const geaBluetoothSpeakerHostMethods = ['available', 'start', 'stop', 'isRunning', 'connected', 'playing', 'device', 'title', 'artist', 'album', 'play', 'pause', 'next', 'previous', 'volume', 'setVolume', 'seq']
 const geaUartHostMethods = ['open', 'isOpen', 'close', 'read', 'write', 'available', 'writable']
 const geaLedHostMethods = ['set', 'off', 'attach', 'setPixel', 'show', 'detach']
 const geaClockHostMethods = ['epochMs', 'setEpochMs']
@@ -73,6 +80,28 @@ const geaProfilerHostMethods = ['nowUs', 'nowCycles']
 const geaStorageHostMethods = ['getItem', 'setItem', 'removeItem', 'clear', 'key']
 const geaBatteryHostMethods = ['level', 'charging']
 const geaNotifyHostMethods = ['text', 'seq']
+const geaPhoneLinkHostMethods = ['start', 'stop', 'state', 'platform', 'peerName', 'passkey', 'forget', 'phoneTime', 'seq', 'next', 'kind', 'uid', 'appId', 'appName', 'title', 'subtitle', 'message', 'time', 'category', 'flags', 'positiveLabel', 'negativeLabel', 'performAction']
+const geaLocalNotificationsHostMethods = ['permission', 'requestPermission', 'post', 'cancelAll']
+const geaNotificationRelayHostMethods = ['supported', 'listenerEnabled', 'openListenerSettings', 'pair', 'paired', 'deviceName', 'forget', 'link', 'enabled', 'setEnabled', 'mutedApps', 'setMutedApps', 'forwardedCount', 'lastForwarded', 'appCount', 'appIdAt', 'appNameAt', 'sendTest']
+const geaSimdHostMethods = [
+  'sumWindowsU8',
+  'combine',
+  'interpolate',
+  'absolute',
+  'copy',
+  'pack',
+  'mask',
+  'widen',
+  'take',
+  'split565',
+  'join565',
+  'interleave',
+  'enlarge565',
+  'enlarge',
+  'blend565',
+  'lanes',
+  'play',
+]
 const geaDeviceControlHostMethods = ['exec']
 const geaNativeBenchHostMethods = [
   'loopOverhead', 'arrayRead', 'arrayWrite', 'closure', 'methodCalls', 'mathIntensive',
@@ -124,6 +153,8 @@ const geaMemoryHostMethods = [
   'allocationPsramBytes',
   'allocationSramPeakBytes',
   'allocationPsramPeakBytes',
+  'beginInternal',
+  'endInternal',
 ]
 
 const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntries([
@@ -150,8 +181,17 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ...geaMemoryHostMethods.map((method): [string, string[]] => [`gea::host::Memory.${method}`, geaHostDeclarations]),
       ...geaInputHostMethods.map((method): [string, string[]] => [`gea::host::Input.${method}`, geaHostDeclarations]),
       ...geaGpioHostMethods.map((method): [string, string[]] => [`gea::host::Gpio.${method}`, geaHostDeclarations]),
+      ...geaMenuHostMethods.map((method): [string, string[]] => [`gea::host::Menu.${method}`, geaHostDeclarations]),
+      ...geaButtonsHostMethods.map((method): [string, string[]] => [`gea::host::Buttons.${method}`, geaHostDeclarations]),
       ...geaMagnetometerHostMethods.map((method): [string, string[]] => [`gea::host::Magnetometer.${method}`, geaHostDeclarations]),
+      ...geaLoRaWANHostMethods.map((method): [string, string[]] => [`gea::host::LoRaWAN.${method}`, geaHostDeclarations]),
+      ...geaLoRaHostMethods.map((method): [string, string[]] => [`gea::host::LoRa.${method}`, geaHostDeclarations]),
       ...geaEspNowHostMethods.map((method): [string, string[]] => [`gea::host::EspNow.${method}`, geaHostDeclarations]),
+      ...geaIeee802154HostMethods.map((method): [string, string[]] => [`gea::host::Ieee802154.${method}`, geaHostDeclarations]),
+      ...geaUsbDriveHostMethods.map((method): [string, string[]] => [`gea::host::UsbDrive.${method}`, geaHostDeclarations]),
+      ...geaBluetoothSpeakerHostMethods.map((method): [string, string[]] => [`gea::host::BluetoothSpeaker.${method}`, geaHostDeclarations]),
+      ...['open', 'close', 'transfer'].map((method): [string, string[]] => [`gea::host::I2C.${method}`, geaHostDeclarations]),
+      ...['sleep', 'reason', 'external', 'radioSleep'].map((method): [string, string[]] => [`gea::host::DevicePower.${method}`, geaHostDeclarations]),
       ...geaUartHostMethods.map((method): [string, string[]] => [`gea::host::Uart.${method}`, geaHostDeclarations]),
       ...geaLedHostMethods.map((method): [string, string[]] => [`gea::host::Led.${method}`, geaHostDeclarations]),
       ...geaClockHostMethods.map((method): [string, string[]] => [`gea::host::Clock.${method}`, geaHostDeclarations]),
@@ -159,6 +199,10 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ...geaStorageHostMethods.map((method): [string, string[]] => [`gea::host::Storage.${method}`, geaHostDeclarations]),
       ...geaBatteryHostMethods.map((method): [string, string[]] => [`gea::host::Battery.${method}`, geaHostDeclarations]),
       ...geaNotifyHostMethods.map((method): [string, string[]] => [`gea::host::Notify.${method}`, geaHostDeclarations]),
+      ...geaPhoneLinkHostMethods.map((method): [string, string[]] => [`gea::host::PhoneLink.${method}`, geaHostDeclarations]),
+      ...geaLocalNotificationsHostMethods.map((method): [string, string[]] => [`gea::host::LocalNotifications.${method}`, geaHostDeclarations]),
+      ...geaNotificationRelayHostMethods.map((method): [string, string[]] => [`gea::host::NotificationRelay.${method}`, geaHostDeclarations]),
+      ...geaSimdHostMethods.map((method): [string, string[]] => [`gea::host::Simd.${method}`, geaHostDeclarations]),
       ...geaDeviceControlHostMethods.map((method): [string, string[]] => [`gea::host::DeviceControl.${method}`, geaHostDeclarations]),
       ...geaNativeBenchHostMethods.map((method): [string, string[]] => [`gea::host::native_bench::${method}`, geaNativeBenchDeclarations]),
       ...geaEpubArchiveHostMethods.map((method): [string, string[]] => [`gea::host::epub_archive::${method}`, geaEpubArchiveDeclarations]),
@@ -168,6 +212,10 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       [geaVirtualListRowHeightEmit, geaVirtualListDeclarations],
 
       ['gea::host::requestAnimationFrame', geaHostDeclarations],
+      ['gea::host::setTimeout', geaHostDeclarations],
+      ['gea::host::clearTimeout', geaHostDeclarations],
+      ['gea::host::setInterval', geaHostDeclarations],
+      ['gea::host::clearInterval', geaHostDeclarations],
       ['gea::host::fetch', geaHostDeclarations],
       ['gea::host::fetchAsync', geaHostDeclarations],
       ['gea::host::fetchUploadFileAsync', geaHostDeclarations],
@@ -181,7 +229,42 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ['gea::host::websocket::create_handle', geaHostDeclarations],
       ['gea::host::WebSocket', geaHostDeclarations],
       ['gea::host::http::create_typed_server', [...geaHostDeclarations, '#include "gea/http-native-runtime.h"']],
+      ['gea::host::Cryptography.sha256', geaHostDeclarations],
+      ['gea::host::Cryptography.hmacSha256', geaHostDeclarations],
+      ['gea::host::Cryptography.hkdfSha256', geaHostDeclarations],
+      ['gea::host::Cryptography.aesCtr', geaHostDeclarations],
+      ['gea::host::Cryptography.randomBytes', geaHostDeclarations],
+      ['gea::host::Cryptography.p256GenerateKey', geaHostDeclarations],
+      ['gea::host::Cryptography.p256SharedSecret', geaHostDeclarations],
+      ['gea::host::Cryptography.p256Supported', geaHostDeclarations],
+      ['gea::host::Opus.supported', geaHostDeclarations],
+      ['gea::host::Opus.createDecoder', geaHostDeclarations],
+      ['gea::host::Opus.decode', geaHostDeclarations],
+      ['gea::host::Opus.destroyDecoder', geaHostDeclarations],
+      ['gea::host::Files.dataDirectory', geaHostDeclarations],
+      ['gea::host::Files.makeDirectory', geaHostDeclarations],
+      ['gea::host::Files.exists', geaHostDeclarations],
+      ['gea::host::Files.size', geaHostDeclarations],
+      ['gea::host::Files.read', geaHostDeclarations],
+      ['gea::host::Files.append', geaHostDeclarations],
+      ['gea::host::Files.writeAt', geaHostDeclarations],
+      ['gea::host::Files.truncate', geaHostDeclarations],
+      ['gea::host::Files.remove', geaHostDeclarations],
+      ['gea::host::Files.rename', geaHostDeclarations],
+      ['gea::host::MenuBar.supported', geaHostDeclarations],
+      ['gea::host::MenuBar.install', geaHostDeclarations],
+      ['gea::host::MenuBar.setSymbol', geaHostDeclarations],
+      ['gea::host::MenuBar.shown', geaHostDeclarations],
+      ['gea::host::MenuBar.show', geaHostDeclarations],
+      ['gea::host::MenuBar.hide', geaHostDeclarations],
+      ['gea::host::MenuBar.setMenu', geaHostDeclarations],
+      ['gea::host::MenuBar.setAppMenu', geaHostDeclarations],
+      ['gea::host::MenuBar.showHelp', geaHostDeclarations],
       ['gea::host::Haptics.vibrate', geaHostDeclarations],
+      ['gea::host::BackgroundSession.start', geaHostDeclarations],
+      ['gea::host::BackgroundSession.stop', geaHostDeclarations],
+      ['gea::host::BackgroundSession.state', geaHostDeclarations],
+      ['gea::host::BackgroundSession.active', geaHostDeclarations],
       ['gea::host::HttpServer', geaHostDeclarations],
       ['gea::host::media::get_user_media_audio', geaHostDeclarations],
       ...geaGeolocationHostMethods.map((method): [string, string[]] => [`gea::host::navigator.geolocation.${method}`, geaHostDeclarations]),
@@ -237,12 +320,16 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ['gea::host::Display.setVSync', geaHostDeclarations],
       ['gea::host::Display.setTextRasterCache', geaHostDeclarations],
       ['gea::host::Display.invalidate', geaHostDeclarations],
+      ['gea::host::Display.sleep', geaHostDeclarations],
+      ['gea::host::Display.wake', geaHostDeclarations],
+      ['gea::host::Display.awake', geaHostDeclarations],
       ['gea::host::Display.pixelFormat', geaHostDeclarations],
       ['gea::host::Display.getPixelFormat', geaHostDeclarations],
       ['gea::host::Display.setPixelFormat', geaHostDeclarations],
       ['gea::host::Display.panelPixelFormat', geaHostDeclarations],
       ['gea::host::Display.getPanelPixelFormat', geaHostDeclarations],
       ['gea::host::Display.supportedPixelFormats', geaHostDeclarations],
+      ['gea::host::Display.safeAreaInsets', geaHostDeclarations],
       ['gea::host::Display.getSupportedPixelFormats', geaHostDeclarations],
       ['gea::host::Display.setAA', geaHostDeclarations],
       ['gea::host::Display.setFlushConfig', geaHostDeclarations],
@@ -285,6 +372,32 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ['gea::host::navigator.bluetooth.hidHost.reportLenAt', geaHostDeclarations],
       ['gea::host::navigator.bluetooth.hidHost.reportByteAt', geaHostDeclarations],
       ['gea::host::navigator.bluetooth.hidHost.clearReports', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.state', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.startScan', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.stopScan', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.scanning', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.scanCount', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.scanIdAt', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.scanNameAt', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.scanRssiAt', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.scanServicesAt', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.scanManufacturerDataAt', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.clearScan', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.connect', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.link', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.linkError', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.subscribe', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.subscribed', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.write', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.read', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.requestRead', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.select', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.central.disconnect', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.peripheral.channel.open', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.peripheral.channel.close', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.peripheral.channel.bound', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.peripheral.channel.send', geaHostDeclarations],
+      ['gea::host::navigator.bluetooth.peripheral.channel.read', geaHostDeclarations],
       ['gea::host::navigator.bluetooth.connections.count', geaHostDeclarations],
       ['gea::host::navigator.bluetooth.connections.kindAt', geaHostDeclarations],
       ['gea::host::navigator.bluetooth.connections.nameAt', geaHostDeclarations],
@@ -327,6 +440,10 @@ const rawGeaHostExternDeclarations: Record<string, string[]> = Object.fromEntrie
       ['gea::host::Accelerometer.gyroscopeX', geaHostDeclarations],
       ['gea::host::Accelerometer.gyroscopeY', geaHostDeclarations],
       ['gea::host::Accelerometer.gyroscopeZ', geaHostDeclarations],
+      ['gea::host::Accelerometer.attitudeX', geaHostDeclarations],
+      ['gea::host::Accelerometer.attitudeY', geaHostDeclarations],
+      ['gea::host::Accelerometer.attitudeZ', geaHostDeclarations],
+      ['gea::host::Accelerometer.attitudeW', geaHostDeclarations],
       ['gea::host::Camera.isAvailable', geaHostDeclarations],
       ['gea::host::Camera.hasPermission', geaHostDeclarations],
       ['gea::host::Camera.requestPermission', geaHostDeclarations],

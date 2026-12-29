@@ -3,6 +3,22 @@ set -euo pipefail
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# Compiler, runtime headers and jsdom default to the sibling checkouts or to
+# packages/core's own dependencies; the native tests compile with the built
+# Gea plugin.
+source "$TEST_DIR/test-env.sh"
+gea_require_compiler_runtime
+gea_require_plugin_build
+if [[ -n "${GEA_TEST_EXAMPLES_ROOT:-}" ]]; then cd "$GEA_TEST_EXAMPLES_ROOT"; fi
+
+run_native() {
+  if [[ "$OSTYPE" != darwin* ]] && grep -q -- '-framework' "$1"; then
+    echo "NOT RUN: ${1##*/} (requires macOS frameworks)"
+    return
+  fi
+  bash "$1"
+}
+
 # Keep the established order, then discover additional standalone tests so new
 # files cannot silently fall out of the full runner.
 NODE_TESTS=(
@@ -12,7 +28,6 @@ NODE_TESTS=(
   test_gea_embedded_compat_transform.mjs
   test_gea_native_style_plugin.mjs
   test_component_startup.mjs
-  test_gea_runtime_settings_gesture.mjs
   test_gea_vite_module_graph_assets.mjs
   test_generate_embedded_fonts.mjs
   test_radio_preinit_order.mjs
@@ -20,6 +35,7 @@ NODE_TESTS=(
   test_static_css_codegen.mjs
   test_viewgeometry_active_cache.mjs
   test_web_build_sources.mjs
+  test_simd_lanes.mjs
 )
 
 NATIVE_TESTS=(
@@ -28,14 +44,21 @@ NATIVE_TESTS=(
   run-bouncing-balls-regressions.sh
   run-text-sprite-cache.sh
   run-canvas-rounded-rect-alpha.sh
+  run-canvas-opaque-fill.sh
+  run-canvas-draw-rows.sh
   run-transformed-rounded-rect.sh
   run-renderer-features.sh
   run-rotated-projected-text.sh
+  run-unsized-text.sh
   run-position-storage.sh
   run-canvas-overlay.sh
   run-native-jpeg.sh
   run-image-lifetime.sh
+  run-scaled-image-cache.sh
   run-gea-retained-absolute-subtree.sh
+  run-node-pool-exhausted.sh
+  run-render-out-of-memory.sh
+  run-svg.sh
 )
 
 PIPELINES=(
@@ -74,12 +97,12 @@ done
 
 for test_script in "${NATIVE_TESTS[@]}"; do
   echo "==> $test_script"
-  bash "$TEST_DIR/$test_script"
+  run_native "$TEST_DIR/$test_script"
 done
 
 for pipeline in "${PIPELINES[@]}"; do
   echo "==> $pipeline"
-  bash "$TEST_DIR/$pipeline"
+  run_native "$TEST_DIR/$pipeline"
 done
 
 for path in "$TEST_DIR"/run-*.sh; do
@@ -89,7 +112,13 @@ for path in "$TEST_DIR"/run-*.sh; do
   esac
   case " ${NATIVE_TESTS[*]} ${PIPELINES[*]} " in *" $script "*) continue ;; esac
   echo "==> $script"
-  bash "$path"
+  run_native "$path"
+done
+
+for path in "$TEST_DIR"/run-*.mjs; do
+  [ -e "$path" ] || continue
+  echo "==> ${path##*/}"
+  node "$path"
 done
 
 echo "All standalone GEA tests and native example pipelines passed."

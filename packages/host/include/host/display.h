@@ -10,7 +10,30 @@
 
 namespace gea::host {
 
+// `Display.safeAreaInsets`: how far system UI drawn over the app (a status
+// bar, a notch) reaches in from each edge, in CSS px. A plain value copied
+// from the engine's insets, the ones CSS reads as env(safe-area-inset-*).
+struct SafeAreaInsets {
+  double top = 0;
+  double right = 0;
+  double bottom = 0;
+  double left = 0;
+
+  template <typename Value>
+  static SafeAreaInsets __gea_native_from_value(const Value &) { return {}; }
+};
+
 namespace detail {
+
+// A typed config record arrives as a native value or as an identity-
+// preserving Ref (geatsc passes object literals of interface type by Ref);
+// read the fields through the record either way. Without this a Ref matched
+// neither arm below and every field read as absent.
+template <typename T>
+decltype(auto) configRecord(const T &value) {
+  if constexpr (requires { value.operator->(); }) return *value;
+  else return (value);
+}
 
 template <typename Config>
 double displayFlushRows(const Config &config) {
@@ -148,6 +171,9 @@ struct DisplayFacade {
 
   double getBrightness() const { return gea::framework::display::DisplayBackend::brightness(); }
   void setBrightness(double brightness) const { gea::framework::display::DisplayBackend::setBrightness(brightness); }
+  void sleep() const { gea::framework::display::DisplayBackend::sleep(); }
+  void wake() const { gea::framework::display::DisplayBackend::wake(); }
+  bool awake() const { return gea::framework::display::DisplayBackend::awake(); }
   std::string orientation() const { return gea::framework::display::DisplayBackend::orientation(); }
   std::string getOrientation() const { return orientation(); }
   void setOrientation(const std::string &orientation) const { gea::framework::display::DisplayBackend::setOrientation(orientation); }
@@ -175,6 +201,10 @@ struct DisplayFacade {
     return gea::framework::display::DisplayBackend::supportedPixelFormats();
   }
   std::vector<std::string> getSupportedPixelFormats() const { return supportedPixelFormats(); }
+  SafeAreaInsets safeAreaInsets() const {
+    const auto insets = gea::embedded::ui::safeAreaInsets();
+    return {insets.top, insets.right, insets.bottom, insets.left};
+  }
   double getDevicePixelRatio() const {
 #if defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) && GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
     return 1.0;
@@ -198,17 +228,19 @@ struct DisplayFacade {
 	  void setAA(double samples) const { gea::framework::display::DisplayBackend::setAA(samples); }
 	  template <typename Config>
 	  void setFlushConfig(const Config &config) const {
+	    const auto &record = detail::configRecord(config);
 	    gea::framework::display::DisplayBackend::setFlushConfig(
-	      detail::displayFlushRows(config),
-	      detail::displayFlushDepth(config));
+	      detail::displayFlushRows(record),
+	      detail::displayFlushDepth(record));
 	  }
 	  template <typename Config>
 	  void setMemoryConfig(const Config &) const {}
 		  // E-paper refresh policy + custom waveform LUTs (no-op on non-e-paper
   // boards). Omitted fields keep their current value; an empty LUT array
   // restores the board's vendor waveform.
-  template <typename Config>
-  void setEpaperRefreshConfig(const Config &config) const {
+  template <typename ConfigArg>
+  void setEpaperRefreshConfig(const ConfigArg &configArg) const {
+    const auto &config = detail::configRecord(configArg);
     double fullEvery = -1.0;
     double hardCap = -1.0;
     double fastWindowMs = -1.0;
@@ -257,6 +289,27 @@ struct DisplayFacade {
       fullOnCover = detail::epaperConfigNumber(config.record_get_literal("fullOnCover"));
     if (fullOnCover >= 0.0)
       gea::framework::display::DisplayBackend::setEpaperFullOnCover(fullOnCover != 0.0);
+    // Optional per-pixel drive toggle: -1 = absent (leave unchanged), 0/1 = off/on.
+    double pixelDrive = -1.0;
+    if constexpr (requires { config.pixelDrive; })
+      pixelDrive = detail::epaperConfigNumber(config.pixelDrive);
+    else if constexpr (requires { config.record_get_literal("pixelDrive"); })
+      pixelDrive = detail::epaperConfigNumber(config.record_get_literal("pixelDrive"));
+    if (pixelDrive >= 0.0)
+      gea::framework::display::DisplayBackend::setEpaperPixelDrive(pixelDrive != 0.0);
+    // Pixel drive's cleaning thresholds in scans: -1 = absent (leave unchanged).
+    double cleanScans = -1.0;
+    double hardCapScans = -1.0;
+    if constexpr (requires { config.pixelDriveCleanScans; })
+      cleanScans = detail::epaperConfigNumber(config.pixelDriveCleanScans);
+    else if constexpr (requires { config.record_get_literal("pixelDriveCleanScans"); })
+      cleanScans = detail::epaperConfigNumber(config.record_get_literal("pixelDriveCleanScans"));
+    if constexpr (requires { config.pixelDriveHardCapScans; })
+      hardCapScans = detail::epaperConfigNumber(config.pixelDriveHardCapScans);
+    else if constexpr (requires { config.record_get_literal("pixelDriveHardCapScans"); })
+      hardCapScans = detail::epaperConfigNumber(config.record_get_literal("pixelDriveHardCapScans"));
+    if (cleanScans >= 0.0 || hardCapScans >= 0.0)
+      gea::framework::display::DisplayBackend::setEpaperPixelDriveCleaning(cleanScans, hardCapScans);
   }
   void epaperFullRefresh() const { gea::framework::display::DisplayBackend::epaperFullRefresh(); }
 };

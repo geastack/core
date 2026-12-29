@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022"],
+    "strict": true,
+    "noEmit": true,
+    "types": [],
+    "jsx": "preserve",
+    "baseUrl": ".",
+    "paths": {
+      "@geastack/core": ["../runtime.ts"]
+    }
+  },
+  "files": ["native-reactive-list-rows.tsx"]
+}

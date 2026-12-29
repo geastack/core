@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <deque>
 #include <mutex>
+#include <string>
 #include <thread>
 #if __has_include(<sanitizer/lsan_interface.h>)
 #include <sanitizer/lsan_interface.h>
@@ -119,6 +120,10 @@ extern "C" void __attribute__((weak)) gea_cycle_collection_defer_end() {
   gea::collectCyclesIfNeeded();
 }
 
+// No system shell: nothing runs between frames, no gesture yields early.
+extern "C" bool gea_runtime_between_frames(const gea::framework::RuntimeOptions &) { return false; }
+extern "C" bool gea_runtime_should_yield() { return false; }
+
 namespace gea::framework {
 bool Runtime::boot(const RuntimeOptions &) { return true; }
 namespace app {
@@ -127,6 +132,12 @@ ApplicationFramePhase phase = ApplicationFramePhase::Idle;
 ApplicationFramePhase applicationFramePhaseRead() { return phase; }
 void applicationFramePhaseSet(ApplicationFramePhase value) { phase = value; }
 struct Application {
+  static inline unsigned asyncCalls = 0;
+  static void microtaskCheckpoint() { assert(locked); }
+  static void asyncReady() {
+    assert(locked);
+    ++asyncCalls;
+  }
   static void frame(int) {
     // Application::frame owns this scope even for the direct-canvas runtime,
     // which intentionally has no input/poll prelude around it.
@@ -137,7 +148,7 @@ struct Application {
 };
 } // namespace app
 namespace events {
-enum class EventType { Touch, Frame, Timeout, SettingsToggle };
+enum class EventType { Touch, Frame, Timeout, Async };
 enum class TouchPhase { Down, Move, Up };
 enum class PointerEventType { KeyDown, KeyUp };
 struct Event {
@@ -149,6 +160,8 @@ struct Event {
 struct PointerEvent {
   PointerEventType type;
   int keyCode = 0;
+  std::string key;
+  std::string code;
   int targetId = -1;
   int currentTargetId = -1;
   bool bubbles = false;
@@ -169,7 +182,10 @@ namespace input {
 struct HardwareKeyEvent {
   bool pressed;
   int keyCode;
+  int button = -1;
 };
+const char *buttonCode(int) { return ""; }
+const char *buttonKey(int) { return ""; }
 int consumeRotaryDelta() {
   const int value = rotary;
   rotary = 0;
@@ -183,15 +199,6 @@ bool consumeKeyEvent(HardwareKeyEvent &event) {
   return true;
 }
 } // namespace input
-struct SettingsSurface {
-  static SettingsSurface &instance() {
-    static SettingsSurface value;
-    return value;
-  }
-  bool active() { return false; }
-  void handleTap(int, int) {}
-  void toggle() {}
-};
 namespace services {
 std::deque<events::Event> queuedEvents;
 struct AppState {
@@ -367,6 +374,14 @@ void testInputCollection() {
   verify();
   assert(callbackCount == 2 && postedFrames == 2 && collections == 4);
 
+#if !defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) || !GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
+  // Catch-up dispatch already owns a frame. A changed touch must still
+  // collect, but must not post another frame behind queued input.
+  dispatch_event(touch, {}, true);
+  verify();
+  assert(callbackCount == 3 && postedFrames == 2);
+#endif
+
   changed = false;
   dispatch_event(touch, {});
   verify();
@@ -441,8 +456,7 @@ void testUiPause() {
   };
   post(events::EventType::Touch, events::TouchPhase::Move);
   post(events::EventType::Frame);
-  post(events::EventType::SettingsToggle);
-  waitFor([&] { return received >= discarded + 3; });
+  waitFor([&] { return received >= discarded + 2; });
   assert(callbackCount == firstCallback && frames == firstFrame);
   assert(framePending &&
          "discarding a Frame leaves the scheduler's coalescing flag set");
@@ -548,6 +562,10 @@ void testUiPause() {
 }
 
 int main() {
+  using namespace gea::framework;
+  dispatch_event({events::EventType::Async, events::TouchPhase::Up}, {});
+  assert(app::Application::asyncCalls == 1 && !locked);
+  assert(!frames && !postedFrames && !storageFlushes);
 #if !GEA_EMBEDDED_NO_DISPLAY &&                                                \
     (!defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) ||                           \
      !GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT)

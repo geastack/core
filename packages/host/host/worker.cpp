@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "host/event_loop.h"
 #include "host/worker.h"
 
 #include <algorithm>
@@ -18,6 +19,8 @@
 #include "freertos/task.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#elif defined(GEA_HOST_COOPERATIVE_THREADS) && GEA_HOST_COOPERATIVE_THREADS
+#include "host/cooperative_threads.h"
 #else
 #include <thread>
 #endif
@@ -25,6 +28,13 @@
 namespace gea::host::workers {
 namespace {
 using Clock = std::chrono::steady_clock;
+#if defined(GEA_HOST_COOPERATIVE_THREADS) && GEA_HOST_COOPERATIVE_THREADS
+using ConditionVariable = gea::host::cooperative::ConditionVariable;
+// A worker's loop and its callbacks: the cooperative stack holds no more.
+constexpr std::size_t workerStackBytes = 16384;
+#else
+using ConditionVariable = std::condition_variable;
+#endif
 constexpr std::size_t maxQueueBytes = 2 * 1024 * 1024;
 constexpr std::size_t maxQueueEntries = 1024;
 thread_local std::shared_ptr<Context> activeContext;
@@ -33,6 +43,21 @@ std::atomic<std::uint64_t> timerIds{1};
 std::atomic<bool> mainCreated{false};
 std::atomic<bool> mainRetired{false};
 std::atomic<const char *> mainStage{"idle"};
+// Dedicated workers started and not yet finished, for retireProgramContexts.
+std::mutex liveMutex;
+ConditionVariable liveExited;
+std::vector<std::weak_ptr<Context>> liveWorkers;
+// The creator side of each Worker: its onmessage and onerror are closures over
+// the program's objects, which in turn hold the Worker. The collector cannot
+// trace that edge through native state, so a program that never terminates
+// its Worker anchors a cycle nothing reclaims (the Worker, its Context, ports
+// and their mutexes: ~5 KB of PSRAM and ~750 B of internal RAM per session).
+// retireProgramContexts drops those closures (`detach`).
+struct WorkerHandle {
+  std::weak_ptr<void> state;
+  std::function<void()> detach;
+};
+std::vector<WorkerHandle> liveHandles;
 struct Registry {
   std::mutex mutex;
   std::unordered_map<std::string, std::function<void()>> modules;
@@ -42,6 +67,16 @@ Registry &registry() {
   // Generated module registration and adapter installation run from static
   // initializers in other translation units, before their ordering is known.
   static Registry value;
+  return value;
+}
+// The registry as it stood before the running program registered into it.
+struct ProgramBaseline {
+  bool taken = false;
+  std::unordered_map<std::string, std::function<void()>> modules;
+  std::function<void(std::function<void()>)> realmRunner;
+};
+ProgramBaseline &programBaseline() {
+  static ProgramBaseline value;
   return value;
 }
 }
@@ -60,7 +95,7 @@ struct Context::State {
   int core;
   std::string name;
   std::mutex mutex;
-  std::condition_variable wake;
+  ConditionVariable wake;
   std::deque<Task> tasks;
   std::vector<Timer> timers;
   std::vector<std::function<void()>> cleanups;
@@ -69,7 +104,16 @@ struct Context::State {
   std::size_t bytes = 0;
   bool lastWasTimer = false;
   std::atomic<bool> stopping{false};
-  std::atomic<bool> started{false};
+  // Guarded by `mutex`, not atomic: a State lives on the heap, which on some
+  // targets (RP2350 PSRAM) has no exclusive monitor, so an atomic exchange
+  // there never completes. `stopping` is only ever loaded and stored.
+  bool started = false;
+  // Its task has returned from loop() (guarded by liveMutex).
+  bool exited = false;
+#ifdef ESP_PLATFORM
+  TaskHandle_t task = nullptr;
+  bool capsStack = false;
+#endif
   State(bool isMain, std::string label, int priority, int core)
       : main(isMain), priority(priority), core(core), name(std::move(label)) {}
 };
@@ -120,6 +164,7 @@ bool Context::post(std::function<void()> callback, std::size_t bytes) {
   state_->tasks.push_back({std::move(callback), bytes});
   state_->bytes += bytes;
   state_->wake.notify_one();
+  if (state_->main) gea::host::wakeApplication();
   return true;
 }
 void Context::setPump(std::function<void()> pump) {
@@ -231,6 +276,10 @@ void Context::runPending(double budgetMs) {
     callback = nullptr;
     stage("check_budget");
   } while (Clock::now() < deadline);
+  if (state_->main) {
+    std::lock_guard lock(state_->mutex);
+    if (!state_->tasks.empty()) gea::host::wakeApplication();
+  }
 }
 void Context::loop(std::function<void()> entry) {
   ContextScope scope(shared_from_this());
@@ -238,6 +287,12 @@ void Context::loop(std::function<void()> entry) {
   { auto &state = registry(); std::lock_guard lock(state.mutex); runner = state.realmRunner; }
   auto body = [this, entry = std::move(entry)]() mutable {
   post(std::move(entry));
+#if defined(ESP_PLATFORM) && defined(GEA_DEDICATED_WORKER_YIELD_MS)
+  // Dispatch still checks timers and shutdown between turns. An application
+  // can opt into a longer interval between blocking yields on its JS worker.
+  const auto yieldInterval = std::chrono::milliseconds(GEA_DEDICATED_WORKER_YIELD_MS);
+  auto busySince = Clock::now();
+#endif
   while (!state_->stopping) {
     const auto turnStart = Clock::now();
     constexpr double turnBudgetMs = 4;
@@ -255,7 +310,13 @@ void Context::loop(std::function<void()> entry) {
       // and excludes lower-priority transport/UI tasks on FreeRTOS.
       if (now - turnStart >= std::chrono::milliseconds(4)) {
 #ifdef ESP_PLATFORM
+#if defined(GEA_DEDICATED_WORKER_YIELD_MS)
+        if (state_->name == "gea_worker" && now - busySince < yieldInterval) continue;
+        busySince = now;
+#endif
         vTaskDelay(1);
+#elif defined(GEA_HOST_COOPERATIVE_THREADS) && GEA_HOST_COOPERATIVE_THREADS
+        gea::host::cooperative::yield();
 #else
         std::this_thread::yield();
 #endif
@@ -271,6 +332,9 @@ void Context::loop(std::function<void()> entry) {
       for (const auto &timer : state_->timers) deadline = std::min(deadline, timer.due);
       state_->wake.wait_until(lock, deadline);
     }
+#if defined(ESP_PLATFORM) && defined(GEA_DEDICATED_WORKER_YIELD_MS)
+    busySince = Clock::now();
+#endif
   }
   finish();
   };
@@ -326,7 +390,11 @@ void retireMainContext() {
 }
 
 void Context::start(std::function<void()> entry) {
-  if (state_->main || state_->started.exchange(true)) throw std::runtime_error("Worker already started");
+  {
+    std::lock_guard lock(state_->mutex);
+    if (state_->main || state_->started) throw std::runtime_error("Worker already started");
+    state_->started = true;
+  }
   auto context = shared_from_this();
 #ifdef ESP_PLATFORM
   struct Start {
@@ -341,6 +409,11 @@ void Context::start(std::function<void()> entry) {
       std::unique_ptr<Start> start(static_cast<Start *>(argument));
       capsStack = start->capsStack;
       start->context->loop(std::move(start->entry));
+      {
+        std::lock_guard lock(liveMutex);
+        start->context->state_->exited = true;
+      }
+      liveExited.notify_all();
     }
 #if CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
     if (capsStack) {
@@ -360,14 +433,27 @@ void Context::start(std::function<void()> entry) {
   // stack out of scarce DMA-capable RAM, including on repeated connections.
   // Publish allocation ownership before creation: the task can run immediately.
   start->capsStack = true;
-  result = xTaskCreatePinnedToCoreWithCaps(taskEntry, state_->name.c_str(),
-      16384, start, state_->priority, nullptr, core, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  externalStack = result == pdPASS;
+  state_->capsStack = true;
+#if defined(GEA_DEDICATED_WORKER_INTERNAL_STACK_BYTES)
+  // Opt in only after measuring the dedicated worker's high-water mark
+  // and verifying the remaining internal heap can service display DMA.
+  if (state_->name == "gea_worker") {
+    result = xTaskCreatePinnedToCoreWithCaps(taskEntry, state_->name.c_str(),
+        GEA_DEDICATED_WORKER_INTERNAL_STACK_BYTES, start, state_->priority, &state_->task,
+        core, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  }
+#endif
+  if (result != pdPASS) {
+    result = xTaskCreatePinnedToCoreWithCaps(taskEntry, state_->name.c_str(),
+        16384, start, state_->priority, &state_->task, core, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    externalStack = result == pdPASS;
+  }
 #endif
   if (result != pdPASS) {
     start->capsStack = false;
+    state_->capsStack = false;
     result = xTaskCreatePinnedToCore(taskEntry, state_->name.c_str(),
-        16384, start, state_->priority, nullptr, core);
+        16384, start, state_->priority, &state_->task, core);
   }
   if (result != pdPASS) {
     ESP_LOGE("gea_worker", "task allocation failed name=%s stack=16384 internal_free=%u internal_largest=%u",
@@ -380,13 +466,123 @@ void Context::start(std::function<void()> entry) {
   }
   ESP_LOGI("gea_worker", "started name=%s core=%d priority=%d stack=%s", state_->name.c_str(), state_->core, state_->priority,
       externalStack ? "psram" : "internal");
+  {
+    std::lock_guard lock(liveMutex);
+    std::erase_if(liveWorkers, [](const auto &worker) { return worker.expired(); });
+    liveWorkers.push_back(context);
+  }
 #else
-  std::thread([context, entry = std::move(entry)]() mutable { context->loop(std::move(entry)); }).detach();
+  {
+    std::lock_guard lock(liveMutex);
+    std::erase_if(liveWorkers, [](const auto &worker) { return worker.expired(); });
+    liveWorkers.push_back(context);
+  }
+  auto body = [context, entry = std::move(entry)]() mutable {
+    context->loop(std::move(entry));
+    {
+      std::lock_guard lock(liveMutex);
+      context->state_->exited = true;
+    }
+    liveExited.notify_all();
+  };
+#if defined(GEA_HOST_COOPERATIVE_THREADS) && GEA_HOST_COOPERATIVE_THREADS
+  if (!gea::host::cooperative::start(std::move(body), workerStackBytes)) {
+    state_->stopping = true;
+    throw std::runtime_error("Cannot create worker thread");
+  }
+#else
+  std::thread(std::move(body)).detach();
+#endif
 #endif
 }
 
+void beginProgramContexts() {
+  auto &state = registry();
+  auto &baseline = programBaseline();
+  std::lock_guard lock(state.mutex);
+  baseline.modules = state.modules;
+  baseline.realmRunner = state.realmRunner;
+  baseline.taken = true;
+}
+
+std::size_t retireProgramContexts(std::uint32_t timeoutMs) {
+  std::vector<std::shared_ptr<Context>> workers;
+  std::vector<WorkerHandle> handles;
+  {
+    std::lock_guard lock(liveMutex);
+    for (const auto &weak : liveWorkers)
+      if (auto worker = weak.lock(); worker && !worker->state_->exited) workers.push_back(std::move(worker));
+    liveWorkers.clear();
+    handles.swap(liveHandles);
+  }
+  // Outside the lock: dropping a handler may destroy the program objects it
+  // held, and with them the last reference to their Worker.
+  for (auto &handle : handles)
+    if (handle.detach && !handle.state.expired()) handle.detach();
+  handles.clear();
+  for (const auto &worker : workers) worker->stop();
+  const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
+  std::size_t deleted = 0;
+  for (const auto &worker : workers) {
+    std::unique_lock lock(liveMutex);
+    if (liveExited.wait_until(lock, deadline, [&] { return worker->state_->exited; })) continue;
+    // Blocked inside the program's code: it can never be allowed to run again.
+    ++deleted;
+#ifdef ESP_PLATFORM
+    ESP_LOGE("gea_worker", "worker %s did not stop within %u ms; deleting its task", worker->state_->name.c_str(),
+        static_cast<unsigned>(timeoutMs));
+    worker->state_->exited = true;
+    lock.unlock();
+#if CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+    if (worker->state_->capsStack) vTaskDeleteWithCaps(worker->state_->task);
+    else
+#endif
+      vTaskDelete(worker->state_->task);
+#else
+    std::fprintf(stderr, "[Worker:%s] did not stop within %u ms\n", worker->state_->name.c_str(), static_cast<unsigned>(timeoutMs));
+#endif
+  }
+  // The program's module entries and realm runner are its code: back to what
+  // the registry held before it, destroying its entries outside the lock.
+  if (auto &baseline = programBaseline(); baseline.taken) {
+    auto modules = baseline.modules;
+    auto realmRunner = baseline.realmRunner;
+    {
+      auto &state = registry();
+      std::lock_guard lock(state.mutex);
+      std::swap(state.modules, modules);
+      std::swap(state.realmRunner, realmRunner);
+    }
+    baseline.taken = false;
+  }
+  // The main Context outlives programs: release what this one queued there.
+  if (mainCreated.load(std::memory_order_acquire) && !mainRetired.load(std::memory_order_acquire)) {
+    auto context = Context::main();
+    std::deque<Context::State::Task> tasks;
+    std::vector<Context::State::Timer> timers;
+    std::vector<std::function<void()>> cleanups;
+    {
+      std::lock_guard lock(context->state_->mutex);
+      tasks.swap(context->state_->tasks);
+      timers.swap(context->state_->timers);
+      cleanups.swap(context->state_->cleanups);
+      context->state_->bytes = 0;
+    }
+    tasks.clear();
+    timers.clear();
+    for (auto it = cleanups.rbegin(); it != cleanups.rend(); ++it) {
+      try { if (*it) (*it)(); }
+      catch (...) { std::fputs("[Worker:main] program cleanup failed; continuing\n", stderr); }
+    }
+  }
+  return deleted;
+}
+
 std::size_t MessageData::byteSize() const {
-  return std::visit([](const auto &value) { return value.size(); }, value);
+  return std::visit([](const auto &value) -> std::size_t {
+    if constexpr (std::is_same_v<std::decay_t<decltype(value)>, std::nullptr_t>) return 0;
+    else return value.size();
+  }, value);
 }
 struct MessagePort::Endpoint {
   std::mutex mutex;
@@ -632,12 +828,34 @@ Worker Worker::create(const std::string &url) {
   Worker worker;
   worker.state_ = std::make_shared<State>();
   auto state = worker.state_;
+#if defined(ESP_PLATFORM) && portNUM_PROCESSORS > 1
+  // On the core its creator is not on. ESP-IDF places an unpinned task woken
+  // from core 0 on core 0 whenever it outranks the task running there, so a
+  // worker posted to by the UI task (pinned to the boot core, priority 5)
+  // preempted that task on its own core and left the second core idle: a
+  // two-way split measured exactly as slow as one core doing all of it.
+  state->context = Context::create("gea_worker", 8, static_cast<int>(xPortGetCoreID() ^ 1));
+#else
   state->context = Context::create("gea_worker");
+#endif
   state->creator = Context::current();
   MessageChannel channel;
   state->port = channel.port1;
   auto target = channel.port2.transfer();
   std::weak_ptr<State> weak = state;
+  {
+    std::lock_guard lock(liveMutex);
+    std::erase_if(liveHandles, [](const auto &handle) { return handle.state.expired(); });
+    liveHandles.push_back({state, [weak] {
+      auto state = weak.lock();
+      if (!state) return;
+      // Released after `state`: the last reference to it may be inside them.
+      auto onError = std::move(state->onError);
+      state->onError = nullptr;
+      state->port.close();
+      state.reset();
+    }});
+  }
   state->context->setErrorHandler([weak, creator = state->creator](const std::string &error) {
     // Only the creator task may acquire a strong State reference: the last
     // reference owns callbacks containing non-atomic, realm-local compiler Refs.
@@ -666,7 +884,20 @@ void Worker::setOnError(std::function<void(const std::string &)> callback) const
 }
 void Worker::terminate() const {
   if (!state_) return;
+  // A terminated worker reports nothing more: its error handler (a closure
+  // over the program's objects, which hold this Worker) goes with it.
+  auto onError = std::move(state_->onError);
+  state_->onError = nullptr;
   state_->port.close();
   state_->context->stop();
 }
 }  // namespace gea::host::workers
+
+// A loaded program unloading, before its globals are released and its cycles
+// collected (GeaOS's program switch): its workers stop and the handlers they
+// hold over its objects are dropped, so those objects are ordinary garbage by
+// the time the collection runs.
+extern "C" void gea_host_workers_release_program(std::uint32_t timeoutMs) {
+  if (const std::size_t deleted = gea::host::workers::retireProgramContexts(timeoutMs))
+    std::fprintf(stderr, "[Worker] deleted %u worker task(s) that did not stop\n", static_cast<unsigned>(deleted));
+}

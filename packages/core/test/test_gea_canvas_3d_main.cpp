@@ -1,6 +1,7 @@
 // Test harness for canvas-3d compiled via:
 // gea IR backend -> geatsc -> native retained UI -> display-backed canvas.
 
+#include "ui/signal.h"
 #include <algorithm>
 #include <csignal>
 #include <cstddef>
@@ -201,7 +202,18 @@ extern "C" double gea_host_image_load_asset_path(const char * /*path*/) {
   return -1.0;
 }
 
+// This display-only harness has no image store and cannot transfer a pin.
+extern "C" double gea_host_image_acquire_asset_path(const char *path, bool *owned) {
+  if (owned) *owned = false;
+  return gea_host_image_load_asset_path(path);
+}
+
 namespace gea::host {
+// <lottie> reads its program through the host's asset lookup; this app has none.
+bool programAssetLookup(const char *, const unsigned char **, unsigned long *) {
+  return false;
+}
+
 AudioDestinationProperty::operator AudioDestinationNode() const {
   return AudioDestinationNode(1.0);
 }
@@ -546,6 +558,7 @@ int main() {
   reset_display_pixels();
   __gea_top_level();
   gea::framework::app::generated::drainMicrotasks();
+  gea::embedded::ui::flushDeferredSubscribers();
   gea::embedded::ui::Document::instance().refreshMountedIfDirty();
 
   auto &tree = gea::embedded::ui::Tree::instance();
@@ -576,11 +589,44 @@ int main() {
   const auto before_frame = gPanelPixels;
   gea::host::runAnimationFrameCallbacks(16.67);
   gea::framework::app::generated::drainMicrotasks();
+  gea::embedded::ui::flushDeferredSubscribers();
   gea::embedded::ui::Document::instance().refreshMountedIfDirty();
   gea::host::runAnimationFrameCallbacks(33.34);
   gea::framework::app::generated::drainMicrotasks();
+  gea::embedded::ui::flushDeferredSubscribers();
   gea::embedded::ui::Document::instance().refreshMountedIfDirty();
   if (!expect_painted_scene("animated", &before_frame)) return 1;
+
+  // Rotation changes the silhouette. Track the bright cube's center instead
+  // of comparing individual pixels, excluding the FPS counter at the top.
+  const auto cube_y = [] {
+    int count = 0;
+    double sum = 0;
+    for (int i = 0; i < kDisplayPixels; ++i) {
+      const int y = i / gea::platform::display::kWidth;
+      if (y < 40) continue;
+      int r, g, b;
+      unpack_panel_pixel(gPanelPixels[i], &r, &g, &b);
+      if (r + g + b > 180) {
+        sum += y;
+        ++count;
+      }
+    }
+    return count ? sum / count : -1.0;
+  };
+  const double start = cube_y();
+  dispatch_touch_start(canvas, canvasNode.layout.width / 2, canvasNode.layout.height / 2);
+  double peak = start;
+  for (int frame = 1; frame <= 26; ++frame) {
+    gea::host::runAnimationFrameCallbacks(33.34 + frame * 16.67);
+    gea::framework::app::generated::drainMicrotasks();
+    gea::embedded::ui::flushDeferredSubscribers();
+    gea::embedded::ui::Document::instance().refreshMountedIfDirty();
+    if (frame == 10) peak = cube_y();
+  }
+  const double landed = cube_y();
+  std::fprintf(stderr, "canvas-3d jump y: %.1f -> %.1f -> %.1f\n", start, peak, landed);
+  if (peak < 0 || start - peak < 20 || landed - peak < 20) return 1;
 
   alarm(0);
   return 0;

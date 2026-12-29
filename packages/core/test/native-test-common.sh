@@ -10,6 +10,13 @@
 #
 #   cd /path/to/examples && bash /path/to/core/packages/core/test/run-tests.sh
 
+# What every pipeline here compiles with: the same compiler, runtime headers
+# and packages whether a script runs under run-tests.sh or on its own. An app
+# pipeline run on its own used to skip this and compile with whatever
+# @geastack/compiler packages/core has installed, which can be weeks behind
+# the compiler checkout next to it, so one test gave two answers.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/test-env.sh"
+
 gea_require_app_project() {
   GEA_APP_PROJECT="$(pwd -P)"
   [ -d "$GEA_APP_PROJECT/apps" ] && return 0
@@ -30,6 +37,44 @@ gea_require_apple_root() {
   exit 0
 }
 
+# The companion app is in geastack/companion, above core in the stack like
+# apple. GEA_COMPANION_APP_DIR names its app directory; a companion checkout
+# next to core is the default. The tests generate its C++ themselves, the way
+# the app pipelines do, so they need its dependencies installed and nothing
+# from a target build.
+gea_require_companion_app() {
+  GEA_COMPANION_APP_DIR="${GEA_COMPANION_APP_DIR:-$ROOT/../companion/examples/gea-companion}"
+  if [ ! -f "$GEA_COMPANION_APP_DIR/index.tsx" ]; then
+    echo "SKIP: set GEA_COMPANION_APP_DIR to the gea-companion app directory, or clone geastack/companion next to core" >&2
+    exit 0
+  fi
+  if [ ! -d "$GEA_COMPANION_APP_DIR/node_modules" ]; then
+    echo "SKIP: the companion app's dependencies are not installed; run 'npm install' in $GEA_COMPANION_APP_DIR" >&2
+    exit 0
+  fi
+}
+
+# Generate the companion's C++ into $1 as the macOS target compiles it.
+gea_generate_companion_sources() {
+  local out_dir="$1"
+  mkdir -p "$out_dir"
+  node "$ROOT/packages/core/scripts/build-gea-vite-geatsc.mjs" \
+    --app-dir "$GEA_COMPANION_APP_DIR" \
+    --entry index.tsx \
+    --out-dir "$out_dir" \
+    --gea-embedded-compat \
+    --gea-ir-backend \
+    --allow-any \
+    --apple-platform macos
+}
+
+# Tests that link Apple frameworks build only on macOS.
+gea_require_macos() {
+  [ "$(uname -s)" = Darwin ] && return 0
+  echo "SKIP: links Apple frameworks, so it builds only on macOS" >&2
+  exit 0
+}
+
 gea_native_sources() {
   local engine_root="${GEA_NATIVE_TEST_ENGINE_ROOT:-$ROOT/packages/engine}"
   local host_root="$ROOT/packages/host"
@@ -38,7 +83,10 @@ gea_native_sources() {
     "$engine_root/canvas.cpp"
     "$engine_root/bitmap_font.cpp"
     "$ROOT/packages/core/events.cpp"
+    # The engine's font lookups ask the loaded program first (program::loaded()).
+    "$ROOT/packages/core/program.cpp"
     "$engine_root/image_store.cpp"
+    "$engine_root/lottie_player.cpp"
     "$host_root/host/image.cpp"
     "$host_root/host/media.cpp"
     "$host_root/host/fetch.cpp"
@@ -61,6 +109,7 @@ gea_native_sources() {
     "$engine_root/ui/input_render.cpp"
     "$engine_root/ui/layout.cpp"
     "$engine_root/ui/layout_snapshot.cpp"
+    "$engine_root/ui/lottie_element.cpp"
     "$engine_root/ui/node.cpp"
     "$engine_root/ui/selector.cpp"
     "$engine_root/ui/node_lifecycle.cpp"
@@ -194,7 +243,7 @@ gea_build_native_test() {
   # lld-link takes a second such unit's weak reference for a duplicate
   # definition unless the strong one has been seen before it (see
   # native_test_platform_display.cpp). Order does not matter elsewhere.
-  local -a platform_display_sources=()
+  local -a platform_display_sources=("$ROOT/packages/core/test/native_test_repaint_hook.cpp")
   if [[ "${GEA_NATIVE_TEST_INCLUDE_HOST:-1}" != "0" ]]; then
     test_host_sources+=("$ROOT/packages/core/test/native_test_host.cpp")
     platform_display_sources+=("$ROOT/packages/core/test/native_test_platform_display.cpp")
@@ -325,7 +374,11 @@ gea_build_native_test() {
   )
   # Section GC at link time, in this host's spelling (native-host.sh).
   local -a symbol_map_flags=()
-  mapfile -t symbol_map_flags < <(gea_native_symbol_map_flags "$output_bin")
+  # A read loop, not mapfile: macOS ships bash 3.2.
+  local symbol_map_flag
+  while IFS= read -r symbol_map_flag; do
+    symbol_map_flags+=("$symbol_map_flag")
+  done < <(gea_native_symbol_map_flags "$output_bin")
   GEA_NATIVE_LINK_FLAGS=(
     ${extra_link_flags[@]+"${extra_link_flags[@]}"}
     ${GEA_HOST_LINK_GC[@]+"${GEA_HOST_LINK_GC[@]}"}

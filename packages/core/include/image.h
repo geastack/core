@@ -45,7 +45,17 @@ enum class ImageFormat {
 	Jpeg = 1,
 	Png = 2,
 	Gif = 3,
+	Svg = 4,
 };
+
+// A still resampled once to one destination size (ImageStore::scaledPixels).
+struct ImageScaledVariant {
+	int width = 0;
+	int height = 0;
+	pixel::native_t *pixels = nullptr;
+	std::uint8_t *alpha = nullptr;
+};
+constexpr int kImageScaledVariants = 2;
 
 struct ImageSlot {
 	int width = 0;
@@ -82,6 +92,15 @@ struct ImageSlot {
 	// Preserve whether the source has no alpha channel so materialization can
 	// discard the synthetic all-255 alpha plane and use the opaque blit path.
 	bool deferredOpaque = false;
+	// Where a deferred decode came from, kept after it materializes so
+	// releaseIdleDecodes() can drop the pixels and decode again on next use.
+	const std::uint8_t *sourceData = nullptr;
+	int sourceLength = 0;
+	bool sourceOpaque = false;
+
+	// Copies of the still resampled to the sizes it is drawn at. A retained
+	// command may point into one, so a variant lives as long as the base pixels.
+	ImageScaledVariant scaled[kImageScaledVariants]{};
 };
 
 class ImageStore {
@@ -100,6 +119,15 @@ public:
 	// during idle frames so a later first-draw (e.g. switching weather cities)
 	// doesn't bunch every decode into a single visible hitch.
 	bool materializeOneDeferred();
+	// Drop the decoded pixels of large deferred stills that nothing references
+	// (no node, no recorded display command); the encoded bytes stay in flash,
+	// so the next draw decodes them again. A full-screen backdrop shown once at
+	// boot otherwise holds its framebuffer-sized decode for the life of the app.
+	// Call once per frame, never between a release and the re-retain that
+	// follows it (a style recompute), so a still in use is not thrown away.
+	// A still whose pixels were read since the previous call (a canvas
+	// drawImage holds no reference) is in use too and stays decoded.
+	void releaseIdleDecodes();
 	// Register an externally-owned native-format pixel buffer. `takeOwnership`
 	// transfers ownership to the store (freed on dispose) — used by the iOS
 	// camera capture, which hands over a freshly-allocated RGBA8888 still.
@@ -109,6 +137,12 @@ public:
 	// app rewrites in place. The present diff never treats such an image as
 	// unchanged from the previous frame.
 	bool pixelsMayChange(const pixel::native_t *pixels) const;
+	bool pixelsMayChange(const pixel::native_t *pixels, int hint) const
+	{
+		if (pixels && hint >= 0 && hint < kImageMax && used_[hint] && images_[hint].pixels == pixels)
+			return images_[hint].mutablePixels;
+		return pixelsMayChange(pixels);
+	}
 
 	int width(int id) const;
 	int height(int id) const;
@@ -126,9 +160,19 @@ public:
 	// Pins keep decoded pixels alive for nodes and retained render commands.
 	bool retain(int id);
 	void release(int id);
-	int idForPixels(const pixel::native_t *pixels) const;
+	// Matches the base pixels and any scaled variant of a slot.
+	int idForPixels(const pixel::native_t *pixels, int hint = -1) const;
+	// The still `id` resampled to w x h, made on first use with the exact
+	// bilinear filter Canvas::drawImage applies when magnifying, so a magnified
+	// image costs a plain blit per frame instead of a filter pass. False (draw
+	// scaled instead) for animated or app-written images, minification, a size
+	// over the budget, or when the slot already holds its variants.
+	bool scaledPixels(int id, int w, int h, const pixel::native_t **pixels, const std::uint8_t **alpha);
 	void dispose(int id);
 	void disposeAll();
+	// Every slot, pinned or not: for an app being torn down whole, whose tree
+	// (every legitimate pin) is already gone.
+	void disposeEverything();
 	ImageFormat detectFormat(const std::uint8_t *data, int length) const;
 
 private:
@@ -146,6 +190,7 @@ private:
 	int decodeNextGifFrame(ImageSlot &image);
 	// dispose() body without taking slotMutex_ (callers hold it).
 	void disposeLocked(int id);
+	static void releaseScaledVariants(ImageSlot &image);
 
  public:
 	// Rotate a SQUARE opaque image 90deg so its pixels match the portrait
@@ -159,6 +204,11 @@ private:
 	ImageSlot images_[kImageMax]{};
 	bool used_[kImageMax]{};
 	unsigned references_[kImageMax]{};
+	// Pixels read since the last releaseIdleDecodes(). A canvas that draws a
+	// still every frame holds no reference; without this its full-screen
+	// backdrop was freed after each frame and decoded again on the next draw
+	// (a 480x502 PNG: 114 ms of a 148 ms frame on the ESP32-S31).
+	mutable bool touched_[kImageMax]{};
 	bool retired_[kImageMax]{};
 	// Guards slot ALLOCATION and DISPOSAL only (reservation-style): the async
 	// tile loader decodes on the second core while the frame task blits and
@@ -174,6 +224,7 @@ private:
 class ImageReference {
 public:
 	ImageReference() = default;
+	int id() const { return id_; }
 	explicit ImageReference(int id) : id_(ImageStore::instance().retain(id) ? id : -1) {}
 	ImageReference(const ImageReference &other) : ImageReference(other.id_) {}
 	ImageReference(ImageReference &&other) noexcept : id_(other.id_) { other.id_ = -1; }

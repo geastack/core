@@ -59,7 +59,7 @@ export interface ReactiveArrayFieldInfo {
 // Reactive ARRAY fields with primitive elements (`cells: string[]`). The field
 // stays a plain `std::vector<T>` (so all geatsc-compiled method bodies — element
 // reads, vector_set writes, the record_get_property fallback — keep compiling
-// untouched); reactivity comes from a companion `Signal<double> <name>__rev`
+// untouched); reactivity comes from a companion `Signal<void> <name>__rev`
 // that mutation helpers tick and the keyed-list renderer subscribes to.
 export function reactiveArrayFieldInfo(component: GeaIrComponent): ReactiveArrayFieldInfo[] {
   const out: ReactiveArrayFieldInfo[] = []
@@ -194,7 +194,7 @@ export function rewriteReactiveComponentFields(source: string, components: GeaIr
         const declPattern = new RegExp(
           `(\\bmutable\\s+std::vector<${escapeRegExp(arrayField.elementCppType)}>\\s+${escapeRegExp(ident)}\\s*\\{\\s*\\};)`,
         )
-        body = body.replace(declPattern, `$1\n  mutable gea::embedded::ui::Signal<double> ${rev}{};`)
+        body = body.replace(declPattern, `$1\n  mutable gea::embedded::ui::Signal<void> ${rev}{};`)
         // Route element writes through the notify wrapper so the keyed-list
         // renderer re-renders. Only vector_set for now (the only mutation geatsc
         // emits for `arr[i] = v`); other mutators (push/splice) get wrapped when

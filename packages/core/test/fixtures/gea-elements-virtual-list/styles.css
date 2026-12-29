@@ -1,0 +1,15 @@
+.app {
+  width: 100vw;
+  height: 100vh;
+}
+
+.rows {
+  position: relative;
+  overflow: scroll;
+  width: 100vw;
+  height: 400px;
+}
+
+.row-label {
+  font-size: 16px;
+}

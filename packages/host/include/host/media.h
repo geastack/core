@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <vector>
 #include "host/video_pixels.h"
 
@@ -77,6 +78,19 @@ struct GeaAudioBlob {
 
 struct MediaRecorderDataEvent {
   GeaAudioBlob data;
+};
+
+// One row of `navigator.mediaDevices.enumerateDevices()`.
+struct MediaDeviceInfo {
+  std::string deviceId;
+  std::string kind;
+  std::string label;
+  std::string groupId;
+  // Input channels the device has (0 when the platform cannot tell); a Gea extension over the browser's list.
+  double channelCount = 0;
+
+  template <typename Value>
+  static MediaDeviceInfo __gea_native_from_value(const Value &) { return {}; }
 };
 
 namespace media {
@@ -195,6 +209,10 @@ class TrackPcmReader {
 };
 
 NativeMediaStreamHandle get_user_media_audio();
+// Captures from `deviceId` (an `audioinput` id from enumerate_devices; "" or "default" is the system default).
+NativeMediaStreamHandle get_user_media_audio(const std::string &deviceId);
+// As above, recording only input `channel` (0-based) of that device; a negative channel mixes them all.
+NativeMediaStreamHandle get_user_media_audio(const std::string &deviceId, int channel);
 NativeMediaRecorderHandle create_recorder(NativeMediaStreamHandle stream, const std::string &path, const std::string &mimeType);
 std::string recorder_state(NativeMediaRecorderHandle handle);
 std::string recorder_mime_type(NativeMediaRecorderHandle handle);
@@ -237,13 +255,104 @@ std::string recorder_mime_from_options(const Options &options) {
       options, [](const auto &record) -> decltype(record.mimeType) { return record.mimeType; }, "audio/wav");
 }
 
-// Overload accepting a MediaStreamConstraints-shaped record (from
-// `navigator.mediaDevices.getUserMedia({...})`). The fields aren't acted on
-// yet — there's no per-device picker on the embedded target — but accepting
-// the arg lets the geatsc-emitted call site link. The single-arg form
-// dispatches to the no-arg implementation.
+// The capture devices this platform has: the system default input first, as deviceId "default", then every
+// audio input. The platform supplies the inputs (platform_input_devices); a target without one returns nothing.
+std::vector<MediaDeviceInfo> enumerate_devices();
+std::vector<MediaDeviceInfo> platform_input_devices();
+
+// The input the newest capture asked for ("" is the system default). The platform capture reads it when it
+// starts, and a request for a different device restarts a running capture on that device.
+std::string requested_input_device();
+// The input channel (0-based) the newest capture asked for; negative mixes every channel.
+int requested_input_channel();
+void platform_input_device_changed();
+
+// `deviceId` out of a MediaStreamConstraints-shaped value from
+// `navigator.mediaDevices.getUserMedia({...})`, whatever layers geatsc wraps it in: an optional, a record
+// reference, the `boolean | { deviceId, ... }` union of `audio`, and ConstrainDeviceId's
+// `string | { exact, ideal }`. Anything without one is "".
+template <typename Value>
+std::string constraint_device_id(const Value &value);
+
+// A tagged union's `is<I>()` names no arm past its last one, so the walk stops at `arity`.
+template <std::size_t Arm, typename Union>
+std::string constraint_device_id_arm(const Union &value) {
+  if constexpr (Arm >= Union::arity) {
+    return {};
+  } else {
+    if (value.template is<Arm>()) return constraint_device_id(value.template get<Arm>());
+    return constraint_device_id_arm<Arm + 1>(value);
+  }
+}
+
+template <typename Value>
+std::string constraint_device_id(const Value &value) {
+  if constexpr (std::is_same_v<std::decay_t<Value>, bool> || std::is_arithmetic_v<std::decay_t<Value>>) {
+    return {};
+  } else if constexpr (std::is_constructible_v<std::string, const Value &>) {
+    return std::string(value);
+  } else if constexpr (requires { value.has_value(); *value; }) {
+    return value.has_value() ? constraint_device_id(*value) : std::string();
+  } else if constexpr (requires { value.get(); *value; }) {
+    return value.get() ? constraint_device_id(*value) : std::string();
+  } else if constexpr (requires { std::decay_t<Value>::arity; value.template is<0>(); }) {
+    return constraint_device_id_arm<0>(value);
+  } else if constexpr (requires { value.audio; }) {
+    return constraint_device_id(value.audio);
+  } else if constexpr (requires { value.deviceId; }) {
+    return constraint_device_id(value.deviceId);
+  } else if constexpr (requires { value.exact; value.ideal; }) {
+    const auto exact = constraint_device_id(value.exact);
+    return exact.empty() ? constraint_device_id(value.ideal) : exact;
+  } else if constexpr (requires { value.exact; }) {
+    return constraint_device_id(value.exact);
+  } else if constexpr (requires { value.ideal; }) {
+    return constraint_device_id(value.ideal);
+  } else {
+    return {};
+  }
+}
+
+// The `channel` (a Gea extension: the 0-based input channel to record) out of the same constraints; -1 when
+// absent, which mixes every channel.
+template <typename Value>
+int constraint_channel(const Value &value);
+
+template <std::size_t Arm, typename Union>
+int constraint_channel_arm(const Union &value) {
+  if constexpr (Arm >= Union::arity) {
+    return -1;
+  } else {
+    if (value.template is<Arm>()) return constraint_channel(value.template get<Arm>());
+    return constraint_channel_arm<Arm + 1>(value);
+  }
+}
+
+template <typename Value>
+int constraint_channel(const Value &value) {
+  if constexpr (std::is_same_v<std::decay_t<Value>, bool>) {
+    return -1;
+  } else if constexpr (std::is_arithmetic_v<std::decay_t<Value>>) {
+    return value >= 0 ? static_cast<int>(value) : -1;
+  } else if constexpr (requires { value.has_value(); *value; }) {
+    return value.has_value() ? constraint_channel(*value) : -1;
+  } else if constexpr (requires { value.get(); *value; }) {
+    return value.get() ? constraint_channel(*value) : -1;
+  } else if constexpr (requires { std::decay_t<Value>::arity; value.template is<0>(); }) {
+    return constraint_channel_arm<0>(value);
+  } else if constexpr (requires { value.audio; }) {
+    return constraint_channel(value.audio);
+  } else if constexpr (requires { value.channel; }) {
+    return constraint_channel(value.channel);
+  } else {
+    return -1;
+  }
+}
+
 template <typename Constraints>
-NativeMediaStreamHandle get_user_media_audio(const Constraints &) { return get_user_media_audio(); }
+NativeMediaStreamHandle get_user_media_audio(const Constraints &constraints) {
+  return get_user_media_audio(constraint_device_id(constraints), constraint_channel(constraints));
+}
 
 }  // namespace media
 

@@ -5,6 +5,15 @@ namespace gea::chips::axp2101 {
 namespace {
 
 // Register numbers and field layouts are the AXP2101's own, from its datasheet.
+// PMU status 1: bit 5 VBUS good, bit 3 battery present.
+constexpr std::uint8_t kStatus1 = 0x00;
+constexpr std::uint8_t kStatus1VbusGood = 1u << 5;
+constexpr std::uint8_t kStatus1BatteryPresent = 1u << 3;
+// PMU status 2: bits 6:5 battery current direction (0 standby, 1 charge,
+// 2 discharge).
+constexpr std::uint8_t kStatus2 = 0x01;
+constexpr std::uint8_t kBatteryDirectionCharge = 1;
+constexpr std::uint8_t kBatteryDirectionDischarge = 2;
 constexpr std::uint8_t kInputVoltageLimit = 0x15;
 constexpr std::uint8_t kInputCurrentLimit = 0x16;
 constexpr std::uint8_t kSystemPowerDownVoltage = 0x24;
@@ -15,6 +24,13 @@ constexpr std::uint8_t kAdcSystemHigh = 0x3A;
 constexpr std::uint8_t kAdcSystemLow = 0x3B;
 constexpr std::uint8_t kInterruptStatusFirst = 0x48;
 constexpr std::uint8_t kInterruptStatusCount = 3;
+constexpr std::uint8_t kInterruptEnable1 = 0x41;
+constexpr std::uint8_t kInterruptStatus1 = 0x49;
+// Bits of kInterruptEnable1 / kInterruptStatus1: the PWRON key's edges. The
+// key pulls PWRON low, so the falling edge is the press.
+constexpr std::uint8_t kPowerKeyRose = 0;
+constexpr std::uint8_t kPowerKeyFell = 1;
+constexpr std::uint8_t kPowerKeyEdges = (1u << kPowerKeyRose) | (1u << kPowerKeyFell);
 constexpr std::uint8_t kChargeCurrentSetting = 0x62;
 constexpr std::uint8_t kBatteryDetectControl = 0x68;
 constexpr std::uint8_t kBatteryPercent = 0xA4;
@@ -78,7 +94,27 @@ bool PowerManagementUnit::enableBatteryDetection() {
 	return bus_.writeRegister(kBatteryDetectControl, kBatteryDetectEnable);
 }
 
+bool PowerManagementUnit::batteryConnected() {
+	std::uint8_t status = 0;
+	return bus_.readRegister(kStatus1, status) && (status & kStatus1BatteryPresent) != 0;
+}
+
+// Charging, or held full on external power: the battery is not the supply.
+// The gauge's own sense of it, as the other boards' Power::charging() reads.
+bool PowerManagementUnit::charging() {
+	std::uint8_t status1 = 0;
+	std::uint8_t status2 = 0;
+	if (!bus_.readRegister(kStatus1, status1) || !bus_.readRegister(kStatus2, status2)) return false;
+	if ((status1 & kStatus1BatteryPresent) == 0) return false;
+	const std::uint8_t direction = (status2 >> 5) & 0x03;
+	if (direction == kBatteryDirectionCharge) return true;
+	return direction != kBatteryDirectionDischarge && (status1 & kStatus1VbusGood) != 0;
+}
+
 int PowerManagementUnit::batteryPercent() {
+	// No cell on the connector: the fuel gauge register holds a stale or zero
+	// figure, so report no battery rather than an empty one.
+	if (!batteryConnected()) return -1;
 	std::uint8_t value = 0;
 	if (!bus_.readRegister(kBatteryPercent, value)) return -1;
 
@@ -142,6 +178,22 @@ bool PowerManagementUnit::clearInterrupts() {
 		ok = bus_.writeRegister(static_cast<std::uint8_t>(kInterruptStatusFirst + i), 0xFF) && ok;
 	}
 	return ok;
+}
+
+bool PowerManagementUnit::enablePowerKeyEdges() {
+	// Drop any edge latched before the enable, then let the latches arm.
+	return bus_.writeRegister(kInterruptStatus1, kPowerKeyEdges) &&
+	       updateBits(kInterruptEnable1, kPowerKeyEdges, kPowerKeyEdges);
+}
+
+bool PowerManagementUnit::takePowerKeyEdges(bool &fell, bool &rose) {
+	std::uint8_t status = 0;
+	if (!bus_.readRegister(kInterruptStatus1, status)) return false;
+	fell = (status >> kPowerKeyFell) & 1u;
+	rose = (status >> kPowerKeyRose) & 1u;
+	const std::uint8_t latched = status & kPowerKeyEdges;
+	if (!latched) return true;
+	return bus_.writeRegister(kInterruptStatus1, latched);
 }
 
 }  // namespace gea::chips::axp2101

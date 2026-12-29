@@ -6,27 +6,65 @@
 #include "tree_events.h"
 #include <type_traits>
 #include <cstdlib>
+#include <cstdint>
 #include "image.h"
 #include "canvas_element.h"
 #include "camera_element.h"
+#include "lottie_element.h"
 #include "node.h"
 #include "text.h"
 #include "view.h"
 
 #include <string>
 #include <vector>
+#include <memory>
+#include <mutex>
+#include <optional>
 
 namespace gea { template <typename Signature> struct CallableObject; }
 
 namespace gea::embedded::ui {
+
+struct DocumentSelection {
+	NodeHandle anchorNode;
+	NodeHandle focusNode;
+	std::uint32_t anchorOffset = 0;
+	std::uint32_t focusOffset = 0;
+};
+
+/** A live view of matching elements in the mounted document. */
+class ElementTagCollection {
+public:
+	ElementTagCollection() = default;
+	const void *identity() const { return filter_.get(); }
+	std::shared_ptr<const void> weakIdentityOwner() const { return filter_; }
+	std::uint32_t length() const;
+	NodeHandle item(double index) const;
+	std::optional<NodeHandle> indexed(std::uint32_t index) const;
+	NodeHandle namedItem(const std::string &name) const;
+
+private:
+	friend class Document;
+	struct Filter;
+	explicit ElementTagCollection(const std::string &qualifiedName);
+	std::shared_ptr<const Filter> filter_;
+};
 
 class Document {
 public:
 	static Document &instance();
 
 	ViewElement body() const;
+	NodeHandle documentElement() const;
+	NodeHandle head() const;
+	int viewportScrollX() const;
+	int viewportScrollY() const;
+	void scrollViewportTo(double x, double y) const;
 	// No guessed body fallback: null handle when no actual connected focus.
 	NodeHandle activeElement() const;
+	DocumentSelection selection() const;
+	void selectAllChildren(const NodeHandle &node);
+	void clearSelection();
 	ViewElement createView() const;
 	ViewElement createButton() const;
 	TextElement createText(const char *text = "") const;
@@ -42,6 +80,7 @@ public:
 	// idempotent getter instead of rebuilding the document on every call.
 	int mountedCanvasNode() const;
 	CameraElement createCamera() const;
+	LottieElement createLottie() const;
 	NodeHandle createAudio() const;
 	NodeHandle createComment(const char *text = "") const;
 	NodeHandle createComment(const std::string &text) const { return createComment(text.c_str()); }
@@ -54,7 +93,9 @@ public:
 	// (e.g. the <input> VirtualKeyboard focus hook) still see it. Returns the
 	// TYPED handle — boxing happens only if the caller stores it dynamically.
 	NodeHandle createElement(const char *tag) const;
+	NodeHandle createIFrame() const;
 	NodeHandle createElement(const std::string &tag) const { return createElement(tag.c_str()); }
+	NodeHandle createElementNS(const std::string &namespaceUri, const std::string &qualifiedName) const;
 	NodeHandle getElementById(const char *id) const;
 	// geatsc's `nativeDocumentMethods` binding for `document.getElementById(...)`
 	// passes its argument through untouched (see `createElement`'s identical
@@ -70,6 +111,7 @@ public:
 	NodeHandle querySelector(const std::string &selector) const { return querySelector(NodeHandle::selectorText(selector)); }
 	std::vector<NodeHandle> querySelectorAll(const char *selector) const;
 	std::vector<NodeHandle> querySelectorAll(const std::string &selector) const { return querySelectorAll(NodeHandle::selectorText(selector)); }
+	ElementTagCollection getElementsByTagName(const std::string &qualifiedName) const;
 	ViewElement ensureAppRoot(const char *id = "app") const;
 
 	// Platforms set this before Application::init to control the size of
@@ -83,6 +125,7 @@ public:
 	static bool directCanvasContextUsed();
 
 	void clear() const;
+	std::shared_ptr<void> propertyStorage(const std::shared_ptr<void> &initial = {}) const;
 	void mount(NodeHandle root, int width, int height) const;
 	void refresh(NodeHandle root, int width, int height) const;
 	void refreshMountedIfDirty() const;
@@ -98,7 +141,8 @@ public:
  void addEventListener(const std::string &type,
                        const gea::CallableObject<Result(Argument)> &handler,
                        bool capture = false, bool once = false) const {
-  if (documentEventListenersRetiring()) return;
+  // EventTarget accepts a name even if this host has no source of that event.
+  if (documentEventListenersRetiring() || !documentEventTypeIsSupported(type.c_str())) return;
   static_assert(std::is_constructible_v<std::decay_t<Argument>,
                 const gea::framework::events::PointerEvent &>,
                 "native document listener needs an installed event carrier");
@@ -112,7 +156,7 @@ public:
  void addEventListener(const std::string &type,
                        const gea::CallableObject<Result()> &handler,
                        bool capture = false, bool once = false) const {
-  if (documentEventListenersRetiring()) return;
+  if (documentEventListenersRetiring() || !documentEventTypeIsSupported(type.c_str())) return;
   const auto held = handler;
   if (!addDocumentEventListener(type.c_str(), handler.functionObjectIdentity().get(),
       gea::framework::events::explicitEventCallback([](auto& held, gea::framework::events::PointerEvent &) { held.call(); }, held), capture, once)) std::abort();
@@ -139,6 +183,9 @@ public:
 
 private:
 	Document() = default;
+	mutable std::mutex propertyStorageMutex_;
+	mutable std::shared_ptr<void> propertyStorage_;
+	mutable DocumentSelection selection_;
 };
 
 // Bracket the initial app mount. Between these calls, per-node class-style

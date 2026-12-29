@@ -139,12 +139,22 @@
 #define GEA_CSS_TEXT_TRANSFORM 1
 #endif
 
+#ifndef GEA_CSS_LETTER_SPACING
+#define GEA_CSS_LETTER_SPACING 1
+#endif
+
 #ifndef GEA_CSS_VISIBILITY
 #define GEA_CSS_VISIBILITY 1
 #endif
 
 #ifndef GEA_CSS_POINTER_EVENTS
 #define GEA_CSS_POINTER_EVENTS 1
+#endif
+
+// CSS `mix-blend-mode`. Stored and handed to renderers that composite with
+// blend modes (the macOS renderer); others draw such a node normally.
+#ifndef GEA_CSS_BLEND_MODES
+#define GEA_CSS_BLEND_MODES 1
 #endif
 
 #ifndef GEA_CSS_MASK

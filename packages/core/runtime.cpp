@@ -2,7 +2,6 @@
 #include "runtime.h"
 
 #include "app.h"
-#include "apps.h"
 #include "display.h"
 #include "input.h"
 #include "memory.h"
@@ -17,10 +16,10 @@
 #include "services/frame_scheduler.h"
 #include "services/network_services.h"
 #include "services/runtime_log.h"
-#include "services/settings_surface.h"
 #include "services/storage_service.h"
 
 #include "host/storage.h"
+#include "ethernet.h"
 #include "wifi.h"
 
 #if __has_include("wifi_config.h")
@@ -51,9 +50,14 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 
 extern "C" void gea_cycle_collection_defer_begin() __attribute__((weak));
 extern "C" void gea_cycle_collection_defer_end() __attribute__((weak));
+// The firmware program's stylesheet registration (app_main.cpp calls it at
+// boot); a switch back to the firmware program registers it again.
+void gea_plugin_cpp_register_prelude() __attribute__((weak));
 
 namespace gea::framework {
 
@@ -132,6 +136,15 @@ private:
 	bool active_;
 };
 
+// Service asynchronous callbacks on the same thread and under
+// the same lock as frame callbacks, without ticking animations or rendering.
+void dispatch_async()
+{
+	services::AppState::lock();
+	app::Application::asyncReady();
+	services::AppState::unlock();
+}
+
 #if defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) && GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
 
 void run_app_frame(int timestampMs, void *context)
@@ -144,6 +157,7 @@ void run_app_frame(int timestampMs, void *context)
 
 void dispatch_event(const events::Event &event, const RuntimeOptions &)
 {
+	if (event.type == events::EventType::Async) return dispatch_async();
 	if (event.type != events::EventType::Frame) return;
 	services::FrameScheduler::FrameCallbacks frameCallbacks{};
 	frameCallbacks.frame = run_app_frame;
@@ -151,6 +165,10 @@ void dispatch_event(const events::Event &event, const RuntimeOptions &)
 }
 
 #else
+
+// Declarative [data-anim] animations start on the first frame after a program
+// mounts; a program switch mounts a new tree and clears this again.
+bool g_animationsScanned = false;
 
 void dispatch_rotary_input()
 {
@@ -161,7 +179,8 @@ void dispatch_rotary_input()
 }
 
 // Hardware-button key presses (boards without touch — e.g. the e-paper's
-// BOOT/PWR buttons) queued via input::queueKeyDown. A focused <input> gets the
+// BOOT/PWR buttons) queued via input::queueKeyDown, and named board buttons
+// queued via input::queueButton. A focused <input> gets the
 // key first through its per-node keydown listener; then the document-level
 // keydown handler runs (hardware buttons / app-level shortcuts bound on a
 // non-input element), unless the input consumed it.
@@ -173,6 +192,12 @@ void dispatch_key_input()
 		events::PointerEvent event{};
 		event.type = key.pressed ? events::PointerEventType::KeyDown : events::PointerEventType::KeyUp;
 		event.keyCode = key.keyCode;
+		// A board button names itself in `code`; `key` is its default alias.
+		if (key.button >= 0) {
+			event.code = input::buttonCode(key.button);
+			const char *alias = input::buttonKey(key.button);
+			event.key = *alias ? alias : "Unidentified";
+		}
 		event.bubbles = true;
 		event.cancelable = true;
 
@@ -193,40 +218,29 @@ void run_app_frame(int timestampMs, void *context)
 	services::BatteryService::poll(static_cast<int>(nowMs));
 	// A firmware image contains one application, mounted once before the frame
 	// loop. Start its declarative animations on the first frame.
-	static bool animationsScanned = false;
-	if (!animationsScanned) {
-		animationsScanned = true;
+	if (!g_animationsScanned) {
+		g_animationsScanned = true;
 		gea::css::DeclarativeAnimations::scanAndStart(nowMs);
 	}
 
 	// Start CSS tracks added by later conditional mounts, retaining existing timelines.
 	gea::embedded::ui::StyleSheet::instance().startCssAnimations(nowMs);
 	gea::css::AnimationEngine::instance().tick(nowMs);
-	// Render-only while settings overlays the frozen application.
-	const bool refreshOnly = SettingsSurface::instance().active();
-	if (refreshOnly)
-		gea::embedded::ui::Document::instance().refreshMountedIfDirty();
-	else {
-		dispatch_rotary_input();
-		dispatch_key_input();
-		app::Application::frame(timestampMs);
-	}
+	dispatch_rotary_input();
+	dispatch_key_input();
+	app::Application::frame(timestampMs);
 }
 
-void dispatch_event(const events::Event &event, const RuntimeOptions &options)
+void dispatch_event(const events::Event &event, const RuntimeOptions &options, bool frameImminent = false)
 {
 	switch (event.type) {
 	case events::EventType::Touch: {
-		if (SettingsSurface::instance().active()) {   // settings is modal: taps go to it
-			if (event.touchPhase == events::TouchPhase::Up)
-				SettingsSurface::instance().handleTap(event.x, event.y);
-			break;
-		}
 		services::AppState::lock();
 		bool touchChangedScene;
 		{
 			InputCycleCollectionDeferral deferCycleCollection;
 			touchChangedScene = events::TouchRuntime::dispatchEvent(event);
+			if (touchChangedScene) app::Application::microtaskCheckpoint();
 		}
 		services::AppState::unlock();
 		// Input-triggered render: a touch that actually ran handlers (down / real
@@ -242,7 +256,7 @@ void dispatch_event(const events::Event &event, const RuntimeOptions &options)
 		// it would render off-TE (tearing, since the present no longer waits for VBlank)
 		// and add a second producer. The touch handler already updated pan state; the next
 		// TE edge (≤16.6ms) renders it. Only post the extra frame in the non-TE path.
-		if (touchChangedScene && !services::FrameScheduler::vsyncDriven()) {
+		if (touchChangedScene && !frameImminent && !services::FrameScheduler::vsyncDriven()) {
 			events::Event frameEvent{};
 			frameEvent.type = events::EventType::Frame;
 			services::FrameScheduler::sendEvent(frameEvent, 0);
@@ -273,6 +287,7 @@ void dispatch_event(const events::Event &event, const RuntimeOptions &options)
 		// false after the window and the loop quiesces — no busy-render on a hold.
 		for (;;) {
 			if (Runtime::uiPauseRequested()) break;
+			if (gea_runtime_should_yield()) break;
 #if defined(ESP_PLATFORM) && defined(GEA_NATIVE_DEBUGGER) && GEA_NATIVE_DEBUGGER
 			if (services::FrameScheduler::debuggerFrameRate() > 0) break;
 #endif
@@ -284,14 +299,13 @@ void dispatch_event(const events::Event &event, const RuntimeOptions &options)
 			// next frame exactly one VBlank later, which is the whole point. Back-to-back
 			// would render off-TE (tearing) and re-introduce a second cadence.
 			if (services::FrameScheduler::vsyncDriven() || (!catchUp && !activeDrag)) break;
-			// Service any queued input INLINE (touch dispatch is microseconds) and
-			// keep going, instead of returning to the timer-paced outer loop.
-			// drainFramesAndCheckInput() leaves a non-Frame event at the queue
-			// front, so receiveEvent() returns it immediately without blocking.
+			// The frame below is already scheduled. The ESP scheduler snapshots
+			// its queue so moves arriving during dispatch cannot starve paint.
+			// Leave subsequent input in FIFO order, including releases.
 			while (!Runtime::uiPauseRequested() && services::FrameScheduler::drainFramesAndCheckInput()) {
 				events::Event pending{};
 				if (!services::FrameScheduler::receiveEvent(&pending)) break;
-				dispatch_event(pending, options);
+				dispatch_event(pending, options, true);
 			}
 			if (Runtime::uiPauseRequested()) break;
 			services::FrameScheduler::runFrame(frameCallbacks);
@@ -303,13 +317,11 @@ void dispatch_event(const events::Event &event, const RuntimeOptions &options)
 		break;
 	}
 
-	case events::EventType::Timeout:
+	case events::EventType::Async:
+		dispatch_async();
 		break;
 
-	case events::EventType::SettingsToggle:
-		services::AppState::lock();
-		SettingsSurface::instance().toggle();
-		services::AppState::unlock();
+	case events::EventType::Timeout:
 		break;
 	}
 }
@@ -317,6 +329,32 @@ void dispatch_event(const events::Event &event, const RuntimeOptions &options)
 #endif
 
 }  // namespace
+
+#if !defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) || !GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
+void Runtime::unmountApp() { app::Application::unmount(); }
+
+void Runtime::registerFirmwarePrelude()
+{
+	if (gea_plugin_cpp_register_prelude) gea_plugin_cpp_register_prelude();
+}
+
+void Runtime::mountApp(const RuntimeOptions &options)
+{
+	g_animationsScanned = false;
+#if defined(ESP_PLATFORM)
+	services::AppRunner::initApplication(options.width, options.height);
+#else
+	app::Application::init(options.width, options.height, GEA_EMBEDDED_CSS_LAYOUT_DEVICE_PIXEL_RATIO);
+#endif
+}
+
+void Runtime::presentFrame(const RuntimeOptions &options)
+{
+	events::Event frame{};
+	frame.type = events::EventType::Frame;
+	dispatch_event(frame, options);
+}
+#endif
 
 void Runtime::requestUiPause(bool paused)
 {
@@ -467,8 +505,13 @@ bool Runtime::boot(const RuntimeOptions &options)
 	services::HeapProbe::log("runtime:after_display_init");
 #endif
 
+	// A wired port comes up with the board: it needs no credentials and no
+	// radio memory, and the PHY's supply rail is on once the display's is.
+	network::ethernet().start();
+
 #if GEA_EMBEDDED_WIFI_EARLY_CONNECT
-	if (GEA_EMBEDDED_WIFI_SSID[0] != '\0') {
+	// A board with a wired port keeps the radio for an app that asks for it.
+	if (GEA_EMBEDDED_WIFI_SSID[0] != '\0' && !network::ethernet().present()) {
 		// Both radios need large contiguous internal allocations, and BLE has the
 		// stricter one-shot controller allocation, so it is claimed first above.
 		// WiFi comes up AFTER Display::init(), not before it. The elastic-RAM
@@ -593,6 +636,9 @@ void Runtime::run(const RuntimeOptions &options)
 			dispatch_event(refresh, options);
 			continue;
 		}
+#if !defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) || !GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
+		if (gea_runtime_between_frames(options)) continue;
+#endif
 		events::Event event{};
 		if (services::FrameScheduler::receiveEvent(&event)) {
 			if (uiPauseRequested()) discardPausedEvent(event);
@@ -603,3 +649,13 @@ void Runtime::run(const RuntimeOptions &options)
 }
 
 }  // namespace gea::framework
+
+// A single app has nothing to do between frames and never yields a gesture
+// early. A system shell that switches programs defines both (runtime.h).
+extern "C" __attribute__((weak)) bool gea_runtime_between_frames(const gea::framework::RuntimeOptions &options)
+{
+	(void)options;
+	return false;
+}
+
+extern "C" __attribute__((weak)) bool gea_runtime_should_yield() { return false; }

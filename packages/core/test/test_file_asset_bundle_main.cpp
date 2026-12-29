@@ -5,6 +5,7 @@
 
 namespace gea::platform::storage {
 bool ensureMounted() { return true; }
+std::string hostPath(const std::string &path) { return path; }
 } // namespace gea::platform::storage
 
 int main(int argc, char **argv) {

@@ -3,10 +3,26 @@
 // TSX -> vite-plugin-gea JS -> geatsc C++.
 
 #include "app.h"
+#include "canvas.h"
+#include "display_underlay.h"
+#include "image.h"
+#include "program.h"
+#include "css/engine.h"
 #include "gea_perf_config.h"  // GEA_EMBEDDED_PERF master + per-subsystem perf flags
 #include "gea/embedded.h"
 #include "host/backends.h"
+#include "host/event_loop.h"
+#include "host/gpio.h"
+#include "host/menu.h"
+#if __has_include("host/lora.h")
+#include "host/lora.h"
+#endif
+#include "host/system.h"
 #include "host/worker.h"
+#include "ui/canvas_element.h"
+#include "ui/node_features.h"
+#include "ui/signal.h"
+#include <cstdio>
 #include "ui/style.h"
 #include "ui/tree_internal.h"  // Tree::mount for the post-mount clean repaint in init()
 
@@ -29,13 +45,38 @@ namespace gea::framework::app::generated {
 void drainMicrotasks();
 }  // namespace gea::framework::app::generated
 
-extern "C" void gea_cycle_collection_defer_begin() __attribute__((weak));
-extern "C" void gea_cycle_collection_defer_end() __attribute__((weak));
-extern "C" bool gea_embedded_assets_prepare() __attribute__((weak));
+// Optional hooks a generated program defines weakly. A COFF linker cannot pair
+// a weak reference with a weak definition (each names its own default), so a
+// target that links a default for every such hook (lld-link /alternatename)
+// sets GEA_LINKED_HOOK_DEFAULTS and the references become ordinary ones.
+#if defined(GEA_LINKED_HOOK_DEFAULTS) && GEA_LINKED_HOOK_DEFAULTS
+#define GEA_PROGRAM_HOOK
+#elif defined(__APPLE__)
+#define GEA_PROGRAM_HOOK __attribute__((weak_import))
+#else
+#define GEA_PROGRAM_HOOK __attribute__((weak))
+#endif
+extern "C" void gea_cycle_collection_defer_begin() GEA_PROGRAM_HOOK;
+extern "C" void gea_cycle_collection_defer_end() GEA_PROGRAM_HOOK;
+extern "C" bool gea_embedded_assets_prepare() GEA_PROGRAM_HOOK;
+// Releases every image decode of the outgoing program's bundled assets
+// (host/image.cpp). Weak: a host without the image service has none.
+extern "C" void gea_host_image_dispose_assets() __attribute__((weak));
 
 namespace gea::framework::app {
 
 namespace {
+
+void drainProgramMicrotasks()
+{
+	// The firmware's own program keeps code running over a loaded one (GeaOS
+	// mounts Home's status bar over every app, and its timers write Home's
+	// stores). Each image queues microtasks in its own queue, so the
+	// firmware's is drained too: draining only the program's held the
+	// firmware's microtasks back for as long as an app ran.
+	if (const auto *loaded = program::loaded()) loaded->drainMicrotasks();
+	generated::drainMicrotasks();
+}
 
 // May be unused when all per-frame perf consumers are compiled out
 // (GEA_FRAME_PHASE_TIMING==0 and GEA_FRAME_PERF_LOG==0): phaseClockUs() returns
@@ -47,6 +88,34 @@ namespace {
 #else
 	using Clock = std::chrono::steady_clock;
 	return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();
+#endif
+}
+
+// View bindings queue on write and run here, once each, against final values
+// (see `flushDeferredSubscribers`). GEA_BINDING_FLUSH_LOG=1 prints the time
+// spent per frame, so a benchmark that times only the writing loop can add back
+// the work this moved out of it.
+#ifndef GEA_BINDING_FLUSH_LOG
+#define GEA_BINDING_FLUSH_LOG 0
+#endif
+
+void flushDeferredBindings(std::uint32_t &ran, std::int64_t &spentUs)
+{
+	const std::int64_t startUs = nowUs();
+	const std::uint32_t count = gea::embedded::ui::flushDeferredSubscribers();
+	if (count == 0) return;
+	ran += count;
+	spentUs += nowUs() - startUs;
+}
+
+void reportDeferredBindings(std::uint32_t ran, std::int64_t spentUs)
+{
+#if GEA_BINDING_FLUSH_LOG
+	if (ran == 0) return;
+	std::printf("bindflush runs=%u us=%lld\n", static_cast<unsigned>(ran), static_cast<long long>(spentUs));
+#else
+	(void)ran;
+	(void)spentUs;
 #endif
 }
 
@@ -90,22 +159,21 @@ private:
 
 }  // namespace
 
-void Application::init(int width, int height, double devicePixelRatio)
+void Application::prepareMount(int width, int height, double devicePixelRatio)
 {
     // File-backed static symbols must be populated before generated code can
     // construct an image directly from them. Embedded assets need no hook.
-    if (gea_embedded_assets_prepare) gea_embedded_assets_prepare();
-	// Top-level construction allocates the entire native object graph. Keep the
-	// generated collector at a host safepoint until initialization has unwound,
-	// just as Application::frame does for animation callbacks.
-	FrameCycleCollectionDeferral deferCycleCollection;
+    if (const auto *loaded = program::loaded()) {
+        if (loaded->assetsPrepare) loaded->assetsPrepare();
+    } else if (gea_embedded_assets_prepare) {
+        gea_embedded_assets_prepare();
+    }
 #if defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) && GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
 	(void)width;
 	(void)height;
 	(void)devicePixelRatio;
 	gea::host::resetAnimationFrameCallbacks();
 	gea::host::resetScheduledTimers();
-	__gea_top_level();
 #else
 	if (width > 0 && height > 0) {
 		gea::embedded::ui::Document::setPreferredMountSize(width, height);
@@ -134,8 +202,16 @@ void Application::init(int width, int height, double devicePixelRatio)
 	// and recomputing each node's class styles per setTagName/setClassName/
 	// appendChild is O(nodes^2 x rules). endStyleMountBatch() does one full pass.
 	gea::embedded::ui::beginStyleMountBatch();
-	__gea_top_level();
+#endif
+}
+
+void Application::finishMount(bool mounted)
+{
+#if defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) && GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
+	(void)mounted;
+#else
 	gea::embedded::ui::endStyleMountBatch();
+	if (!mounted) return;
 	gea::embedded::ui::Document::instance().refreshMountedIfDirty();
 
 	// The initial mount inside __gea_top_level() ran while the style batch was
@@ -150,6 +226,47 @@ void Application::init(int width, int height, double devicePixelRatio)
 		const int root = tree.mountedRoot();
 		if (root >= 0) tree.mount(root, tree.mountedWidth(), tree.mountedHeight());
 	}
+#endif
+}
+
+void Application::init(int width, int height, double devicePixelRatio)
+{
+	FrameCycleCollectionDeferral deferCycleCollection;
+	prepareMount(width, height, devicePixelRatio);
+	if (const auto *loaded = program::loaded()) loaded->topLevel();
+	else __gea_top_level();
+	finishMount(true);
+	// Initialization can run on a separate bootstrap task. Deliver its queued
+	// promises on the application task as soon as the event loop starts.
+	gea::host::wakeApplication();
+}
+
+void Application::unmount()
+{
+#if defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) && GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
+	gea::host::resetAnimationFrameCallbacks();
+	gea::host::resetScheduledTimers();
+#else
+	gea::host::resetAnimationFrameCallbacks();
+	gea::host::resetScheduledTimers();
+	gea_cpp_clear_microtasks();
+	gea::css::AnimationEngine::instance().clear();
+	gea::embedded::ui::Document::instance().clear();
+	gea::embedded::ui::StyleSheet::instance().clear();
+	gea::embedded::ui::CanvasRenderingContext2D::releaseAllStates();
+#endif
+	gea::host::gpio::pendingCallbacks = nullptr;
+	gea::host::menu::reset();
+	gea::framework::display::Underlay::clear();
+	gea::framework::graphics::Canvas::invalidateTextRasterCache();
+	gea::framework::graphics::Canvas::releaseShapeCaches();
+	if (gea_host_image_dispose_assets) gea_host_image_dispose_assets();
+#if !defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) || !GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
+	// The app's tree is gone, and with it every node's pin on an image: what
+	// is still decoded is held only by the app's own objects, which go with it
+	// (a program loaded at runtime is freed next). Keeping those decodes would
+	// strand a full-screen image per app ever launched.
+	gea::framework::graphics::ImageStore::instance().disposeEverything();
 #endif
 }
 
@@ -262,6 +379,32 @@ void recordFramePhase(ApplicationFramePhase phase, int64_t durationUs)
 
 }  // namespace
 
+void Application::microtaskCheckpoint()
+{
+	drainProgramMicrotasks();
+}
+
+// A paused UI discards wakeups, so the resume frame also pumps these queues.
+void Application::asyncReady()
+{
+	FrameCycleCollectionDeferral deferCycleCollection;
+	drainProgramMicrotasks();
+	gea::host::runEventLoopTasks(drainProgramMicrotasks);
+	gea::host::gpio::runCallbacks();
+	gea::host::menu::runCallbacks();
+#ifdef GEA_NATIVE_RADIO_QUEUE
+	gea::host::pumpRadioEvents();
+#endif
+	drainProgramMicrotasks();
+#if (!defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) || !GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) && \
+    (!defined(GEA_EMBEDDED_NETWORK_SERVICES_DISABLED) || !GEA_EMBEDDED_NETWORK_SERVICES_DISABLED)
+	gea::host::websocket::runCallbacks();
+	gea::host::rtc::runCallbacks();
+	gea::host::http::runRequests();
+	drainProgramMicrotasks();
+#endif
+}
+
 void Application::frame(int timestampMs)
 {
 	// Generated callbacks keep native references in ordinary C++ stack locals.
@@ -270,10 +413,25 @@ void Application::frame(int timestampMs)
 	FrameCycleCollectionDeferral deferCycleCollection;
 #if defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) && GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
 	applicationFramePhaseSet(ApplicationFramePhase::DrainMicrotasks);
-	generated::drainMicrotasks();
+	drainProgramMicrotasks();
+	// Pin edges and menu clicks first, so state they change renders in this frame.
+	gea::host::gpio::runCallbacks();
+	gea::host::menu::runCallbacks();
+#ifdef GEA_NATIVE_RADIO_QUEUE
+	gea::host::pumpRadioEvents();
+#elif __has_include("host/lora.h")
+	gea::host::LoRa.pump(gea::host::LoRa.driver);
+	gea::host::LoRaWAN.pump(gea::host::LoRaWAN.driver);
+#endif
 	applicationFramePhaseSet(ApplicationFramePhase::AnimationFrameCallbacks);
-	gea::host::runAnimationFrameCallbacks(timestampMs);
-	generated::drainMicrotasks();
+	gea::host::runAnimationFrameCallbacks(timestampMs, drainProgramMicrotasks);
+	drainProgramMicrotasks();
+	{
+		std::uint32_t ran = 0;
+		std::int64_t spentUs = 0;
+		flushDeferredBindings(ran, spentUs);
+		reportDeferredBindings(ran, spentUs);
+	}
 	applicationFramePhaseSet(ApplicationFramePhase::Idle);
 #else
 #if GEA_FRAME_PERF_LOG
@@ -291,16 +449,33 @@ void Application::frame(int timestampMs)
 	// pass before layout/render; it is cheap when no class change was deferred.
 	gea::embedded::ui::beginStyleMountBatch();
 
+	// Writes made between frames (input handlers, timers) apply first.
+	std::uint32_t deferredRan = 0;
+	std::int64_t deferredUs = 0;
+	flushDeferredBindings(deferredRan, deferredUs);
+
 	int64_t startUs = phaseClockUs();
 	applicationFramePhaseSet(ApplicationFramePhase::DrainMicrotasks);
-	generated::drainMicrotasks();
+	drainProgramMicrotasks();
 	recordFramePhase(ApplicationFramePhase::DrainMicrotasks, phaseClockUs() - startUs);
+
+	// Pin edges (Gpio/Digital callbacks): after the microtasks, before rAF, so
+	// state they change renders in this frame. Their microtasks drain with rAF's.
+	// Menu clicks (MenuItem onClick) run at the same point, for the same reason.
+	gea::host::gpio::runCallbacks();
+	gea::host::menu::runCallbacks();
+#ifdef GEA_NATIVE_RADIO_QUEUE
+	gea::host::pumpRadioEvents();
+#elif __has_include("host/lora.h")
+	gea::host::LoRa.pump(gea::host::LoRa.driver);
+	gea::host::LoRaWAN.pump(gea::host::LoRaWAN.driver);
+#endif
 
 	startUs = phaseClockUs();
 	applicationFramePhaseSet(ApplicationFramePhase::AnimationFrameCallbacks);
-	gea::host::runAnimationFrameCallbacks(timestampMs);
+	gea::host::runAnimationFrameCallbacks(timestampMs, drainProgramMicrotasks);
 	applicationFramePhaseSet(ApplicationFramePhase::CallbackMicrotasks);
-	generated::drainMicrotasks();
+	drainProgramMicrotasks();
 	recordFramePhase(ApplicationFramePhase::AnimationFrameCallbacks, phaseClockUs() - startUs);
 	// The build already proves whether network services are reachable. Keep their
 	// callback pumps out of offline frame loops, while still servicing local workers.
@@ -316,10 +491,12 @@ void Application::frame(int timestampMs)
 #else
 	gea::host::workers::Context::runMainPending();
 #endif
+#if !defined(GEA_UI_VIDEO_NODES) || GEA_UI_VIDEO_NODES
 	applicationFramePhaseSet(ApplicationFramePhase::VideoPresentation);
 	startUs = phaseClockUs();
 	gea::host::video::presentFrames();
 	recordFramePhase(ApplicationFramePhase::VideoPresentation, phaseClockUs() - startUs);
+#endif
 #if !defined(GEA_EMBEDDED_NETWORK_SERVICES_DISABLED) || !GEA_EMBEDDED_NETWORK_SERVICES_DISABLED
 	applicationFramePhaseSet(ApplicationFramePhase::HttpRequests);
 	startUs = phaseClockUs();
@@ -330,6 +507,9 @@ void Application::frame(int timestampMs)
 	// and render below see final styles. Measured as its own phase: a city/theme
 	// class change near the root cascades a full-subtree recompute here, and it was
 	// previously invisible (folded into `app=` but in no phase counter).
+	flushDeferredBindings(deferredRan, deferredUs);
+	reportDeferredBindings(deferredRan, deferredUs);
+
 	startUs = phaseClockUs();
 	applicationFramePhaseSet(ApplicationFramePhase::StyleRecompute);
 	gea::embedded::ui::endStyleMountBatch();
@@ -358,7 +538,5 @@ void Application::frame(int timestampMs)
 #endif
 #endif
 }
-
-void Application::toggleSettings() {}
 
 }  // namespace gea::framework::app

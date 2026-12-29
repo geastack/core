@@ -5,8 +5,7 @@
 // them each frame, and applies the interpolated value to the target node via
 // ui::Style. Tick from the frame loop. Header-only (inline) so it links into any
 // TU that uses it without a build source-list change. The singleton lives in an
-// inline function-local static (one instance across all TUs). See
-// docs/geaos-grand-vision.md (M1).
+// inline function-local static (one instance across all TUs).
 
 #include <algorithm>
 #include <array>

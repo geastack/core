@@ -80,12 +80,39 @@ public:
 	static AudioContext sharedContext();
 	static int volume();
 	static void setVolume(int volume_percent);
+	// True on a board with a speaker path (volume() means something).
+	static bool hasOutput();
 	static bool playFile(const std::string &path);
+	// File playback with a position. One file plays at a time: playFile and
+	// playFileFrom replace whatever file was playing. playFileFrom starts
+	// `seconds` into the file (clamped to [0, length]); starting at or past the
+	// end reports success and finishes at once. Called while a file plays it
+	// re-schedules from the new offset (a seek).
+	// host/audio.cpp holds weak fallbacks for backends that cannot seek:
+	// playFileFrom plays from the start, the position reads 0, the duration
+	// NaN and the file never reports finished.
+	static bool playFileFrom(const std::string &path, double seconds);
+	// Seconds into the file last started with playFile/playFileFrom: live while
+	// it plays, held after stopPlayback(), its length once it has finished, 0
+	// when no file was started.
+	static double playbackPosition();
+	// Length of `path` in seconds, NaN when it cannot be opened or measured.
+	static double playbackDuration(const std::string &path);
+	// The file last started played to its end. False while it plays, after
+	// stopPlayback(), and before any file was started.
+	static bool playbackFinished();
 	static bool playPcm(const std::int16_t *samples, std::size_t sample_count, int sample_rate, int channels);
 	static void stopPlayback();
 	static void flushPlayback();
+	// Finite interleaved PCM at the source rate. A nonzero handle owns a
+	// snapshot until completion and can be cancelled with stopPcmStream.
+	static std::uint64_t playPcmClip(const std::int16_t *samples, std::size_t count, int rate, int channels);
 	// Continuous mono source at deviceSampleRate; zero means the platform could not attach it.
 	static std::uint64_t playPcmStream(std::function<std::size_t(std::int16_t*, std::size_t)> pull);
+	// The same with `channels` 1 or 2: a stereo source fills interleaved
+	// left/right frames (pull(out, frames) -> frames). A platform without a
+	// stereo output plays it folded to mono.
+	static std::uint64_t playPcmStream(std::function<std::size_t(std::int16_t*, std::size_t)> pull, int channels);
 	static void stopPcmStream(std::uint64_t stream);
 	static bool pcmStreamSettled(std::uint64_t stream);
 	// Maximum mixer and device buffering delays, in seconds.
@@ -102,6 +129,8 @@ public:
 	static bool flush();
 	static int volume();
 	static void setVolume(int volume_percent);
+	// False from a board's audio_absent/stub driver; true otherwise.
+	static bool present();
 	static double outputLatency(int sample_rate);
 };
 #endif

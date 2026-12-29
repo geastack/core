@@ -4,6 +4,8 @@
 #include "ui/node.h"
 #include "ui/tree_state.h"
 #include "ui/style.h"
+#include "ui/style_values.h"
+#include "ui/css_atom.h"
 #include "ui/tree_internal.h"
 #include "ui/internal.h"
 #include "ui/flex_balance.h"
@@ -485,12 +487,13 @@ void testCachedGridTemplateRulesApply()
 	expectEqual(rs.grid_column_type[3], 0, "grid-template-cache: column 3 auto");
 	expectEqual(rs.grid_column_value[0], 20, "grid-template-cache: column 0 px");
 	expectEqual(rs.grid_column_value[1], 20, "grid-template-cache: column 1 px");
-	expectEqual(rs.grid_column_value[2], 1, "grid-template-cache: column 2 fr value");
+	// Flexible tracks are stored in hundredths of an fr.
+	expectEqual(rs.grid_column_value[2], 100, "grid-template-cache: column 2 fr value");
 	expectEqual(rs.grid_row_count, 2, "grid-template-cache: row count");
 	expectEqual(rs.grid_row_type[0], 1, "grid-template-cache: row 0 fixed");
 	expectEqual(rs.grid_row_type[1], 2, "grid-template-cache: row 1 fr");
 	expectEqual(rs.grid_row_value[0], 12, "grid-template-cache: row 0 px");
-	expectEqual(rs.grid_row_value[1], 2, "grid-template-cache: row 1 fr value");
+	expectEqual(rs.grid_row_value[1], 200, "grid-template-cache: row 1 fr value");
 }
 
 void testStaticCustomLengthExpressionPreResolves()
@@ -2444,7 +2447,10 @@ void testStackingContextDescendants()
 	expectEqual(displayPixelAt(35, 35), nativeRgb565(0x07e0), "hoisted descendant paints inside ancestor overflow clip");
 	expectEqual(displayPixelAt(35, 45), nativeRgb565(0xf800), "hoisted descendant retains ancestor overflow clip");
 	expectEqual(tree.hitTestNode(35, 45), red, "hit testing retains the hoisted descendant's ancestor clip");
-	w.setProperty("pointer-events", "none"); tree.refresh(root, 120, 100);
+	w.setProperty("pointer-events", "none");
+	expectEqual(tree.node(wrapper).render.dirty, 0, "pointer exclusion does not invalidate paint");
+	expectEqual(tree.hitTestNode(35, 35), red, "pointer exclusion takes effect before repaint");
+	tree.refresh(root, 120, 100);
 	expectEqual(tree.hitTestNode(35, 35), red, "hoisted descendants retain ancestor pointer exclusion");
 }
 
@@ -3089,6 +3095,9 @@ void testComputedBorderInheritance()
 	sheet.registerRule("different-parent", "border-width", "3px 5px 7px 9px");
 	sheet.registerRule("inherit-border", "font-size", "40px");
 	sheet.registerRule("inherit-border", "border-width", "inherit");
+	// A border-width only counts once a border-style draws it (CSS initial style is none).
+	for (const char *rule : {"parent-border", "different-parent", "inherit-border", "side-overrides"})
+		sheet.registerRule(rule, "border-style", "solid");
 	const int root = makeDiv(-1, "parent-border"), first = makeDiv(root, "inherit-border"), second = makeDiv(root, "inherit-border");
 	auto r = NodeHandle(root).style(), a = NodeHandle(first).style(), b = NodeHandle(second).style();
 	sheet.registerRule("side-overrides", "border-width", "12px");
@@ -4744,6 +4753,159 @@ void testSharpInsetShadow()
 	}
 }
 
+// box-shadow keeps every layer: the first outset and first inset in the
+// primary slots, the rest in extra_box_shadows in authored order. Checked for
+// inline styles and class rules, and that `none` and a single compiled inset
+// layer clear what a multi-layer value left behind.
+// background-image: url(...) keeps the URL (a data: URL's `;base64` and an
+// SVG's quoted `url(#n)` included) for renderers to decode, and
+// mix-blend-mode is stored; both through inline styles, class rules and a
+// generated ::after, the shape of a full-window grain overlay.
+void testBackgroundUrlAndBlendMode()
+{
+	const std::string png = "data:image/png;base64,iVBORw0KGgo=";
+	const std::string svg = "data:image/svg+xml,%3Csvg%3E%3Crect filter='url(%23n)'/%3E%3C/svg%3E";
+	for (bool cached : {false, true}) {
+		resetNativeHost();
+		StyleSheet::instance().clear();
+		setNativeDisplaySize(80, 80);
+		setViewportMetrics(80, 80, 1.0);
+		auto &tree = Tree::instance();
+		auto &sheet = StyleSheet::instance();
+		const int root = makeDiv(-1, nullptr);
+		NodeHandle(root).style().width(80);
+		NodeHandle(root).style().height(80);
+		const int box = makeDiv(root, "url-case");
+		auto style = NodeHandle(box).style();
+		style.setProperty("width", "20px");
+		style.setProperty("height", "20px");
+		tree.mount(root, 80, 80);
+		const auto apply = [&](const char *property, const std::string &value) {
+			if (cached) sheet.registerRule("url-case", property, value);
+			else style.setProperty(property, value.c_str());
+			tree.refresh(root, 80, 80);
+		};
+		const auto rare = [&]() -> const RareStyle & { return rstyle(tree.node(box).style); };
+		const char *label = cached ? "class rule" : "inline";
+
+		apply("background-image", "url('" + png + "')");
+		expectEqual(rare().bg_url != 0 ? 1 : 0, 1, label);
+		expectEqual(cssAtomString(rare().bg_url) == png ? 1 : 0, 1, "data URL kept whole, ;base64 included");
+		expectEqual(rare().bg_url_layer, 0, "url layer index");
+		expectEqual(styleHasBackgroundImage(tree.node(box).style) ? 1 : 0, 1, "a url layer is a background image");
+
+		apply("background-image", "linear-gradient(#000, #fff), url(\"" + svg + "\")");
+		expectEqual(cssAtomString(rare().bg_url) == svg ? 1 : 0, 1, "quoted URL holding parentheses");
+		expectEqual(rare().bg_url_layer, 1, "second layer");
+		expectEqual(rare().bg_image_layer_count, 2, "both layers counted");
+
+		apply("background-image", "none");
+		expectEqual(rare().bg_url, 0, "none clears the url");
+
+		apply("mix-blend-mode", "multiply");
+		expectEqual(rare().mix_blend_mode, 1, "multiply");
+		apply("mix-blend-mode", "soft-light");
+		expectEqual(rare().mix_blend_mode, 9, "soft-light");
+		apply("mix-blend-mode", "normal");
+		expectEqual(rare().mix_blend_mode, 0, "normal");
+	}
+
+	resetNativeHost();
+	StyleSheet::instance().clear();
+	setNativeDisplaySize(80, 80);
+	setViewportMetrics(80, 80, 1.0);
+	auto &tree = Tree::instance();
+	auto &sheet = StyleSheet::instance();
+	sheet.registerSelectorRule(".grain-host::after", "content", "''");
+	sheet.registerSelectorRule(".grain-host::after", "position", "fixed");
+	sheet.registerSelectorRule(".grain-host::after", "inset", "0");
+	sheet.registerSelectorRule(".grain-host::after", "opacity", "0.16");
+	sheet.registerSelectorRule(".grain-host::after", "mix-blend-mode", "multiply");
+	sheet.registerSelectorRule(".grain-host::after", "background-size", "14px 14px");
+	// A real tile is ~190 KB of base64; the value must survive whole.
+	const std::string bigPng = "data:image/png;base64," + std::string(190000, 'A');
+	sheet.registerSelectorRule(".grain-host::after", "background-image", "url('" + bigPng + "')");
+	const int root = makeDiv(-1, nullptr);
+	NodeHandle(root).style().width(80);
+	NodeHandle(root).style().height(80);
+	const int host = makeDiv(root, "grain-host");
+	tree.mount(root, 80, 80);
+	tree.refresh(root, 80, 80);
+	const int after = tree.generatedPseudoChild(host, false);
+	expectEqual(after >= 0 ? 1 : 0, 1, "::after generated");
+	if (after >= 0) {
+		const auto &node = tree.node(after);
+		expectEqual(cssAtomString(rstyle(node.style).bg_url) == bigPng ? 1 : 0, 1, "::after url");
+		expectEqual(rstyle(node.style).mix_blend_mode, 1, "::after blend mode");
+		expectEqual(node.layout.width, 80, "::after covers the viewport");
+		const BackgroundPlacement placement = StyleValues::backgroundPlacement(node.style, after, rstyle(node.style).bg_url_layer, 0, 0, node.layout.width, node.layout.height);
+		expectEqual(placement.width, 14, "::after background-size");
+	}
+}
+
+void testBoxShadowLayers()
+{
+	for (bool cached : {false, true}) {
+		resetNativeHost();
+		StyleSheet::instance().clear();
+		setNativeDisplaySize(80, 80);
+		setViewportMetrics(80, 80, 1.0);
+		auto &tree = Tree::instance();
+		auto &sheet = StyleSheet::instance();
+		const int root = makeDiv(-1, nullptr);
+		NodeHandle(root).style().width(80);
+		NodeHandle(root).style().height(80);
+		const int box = makeDiv(root, "layers-case");
+		auto style = NodeHandle(box).style();
+		style.setProperty("width", "20px");
+		style.setProperty("height", "20px");
+		tree.mount(root, 80, 80);
+		const auto apply = [&](const char *value) {
+			if (cached) sheet.registerRule("layers-case", "box-shadow", value);
+			else style.setProperty("box-shadow", value);
+			tree.refresh(root, 80, 80);
+		};
+		const auto rare = [&]() -> const RareStyle & { return rstyle(tree.node(box).style); };
+		const char *label = cached ? "class rule" : "inline";
+
+		apply("0 5px 10px rgba(0,0,0,0.5), 0 0 0 2px #ff0000, inset 0 1px 1px #ffffff, "
+		      "-7px -5px 3px -2px #00ff00, inset 0 -1px 2px #0000ff");
+		expectEqual(rare().outset_shadow_offset_y, 5, label);
+		expectEqual(rare().outset_shadow_blur_radius, 10, label);
+		expectEqual(rare().outset_shadow_alpha >= 127 && rare().outset_shadow_alpha <= 128 ? 1 : 0, 1, "first outset alpha");
+		expectEqual(rare().box_shadow_inset, 1, "first inset kept in primary slot");
+		expectEqual(rare().box_shadow_offset_y, 1, "first inset offset");
+		expectEqual(rare().box_shadow_alpha, 255, "first inset alpha");
+		const auto &x = rare().extra_box_shadows;
+		expectEqual(x[0].alpha, 255, "second outset layer kept");
+		expectEqual(x[0].inset, 0, "second outset layer is outset");
+		expectEqual(x[0].spread, 2, "second outset spread");
+		expectEqual(static_cast<int>(x[0].color), static_cast<int>(StyleValues::pixelFromStyleValue(
+		    static_cast<int>(gea::framework::graphics::pixel::nativeStyleValue(255, 0, 0)))), "second outset color");
+		expectEqual(x[1].offset_x, -7, "negative offset x round-trips");
+		expectEqual(x[1].offset_y, -5, "negative offset y round-trips");
+		expectEqual(x[1].blur_radius, 3, "extra blur");
+		expectEqual(x[1].spread, -2, "negative spread round-trips");
+		expectEqual(x[1].inset, 0, "third outset layer is outset");
+		expectEqual(x[2].inset, 1, "second inset layer kept as inset");
+		expectEqual(x[2].offset_y, -1, "second inset offset");
+		expectEqual(x[2].blur_radius, 2, "second inset blur");
+		expectEqual(x[3].alpha, 0, "list ends after the authored layers");
+
+		apply("inset 0 2px 0 #000000");
+		expectEqual(rare().box_shadow_offset_y, 2, "single inset replaces layers");
+		expectEqual(rare().outset_shadow_alpha, 0, "single inset clears the outset slot");
+		expectEqual(rare().extra_box_shadows[0].alpha, 0, "single inset clears extra layers");
+
+		apply("0 1px 2px #000000, 0 3px 4px #000000");
+		expectEqual(rare().extra_box_shadows[0].offset_y, 3, "two outset layers");
+		apply("none");
+		expectEqual(rare().outset_shadow_alpha, 0, "none clears the outset slot");
+		expectEqual(rare().box_shadow_alpha, 0, "none clears the inset slot");
+		expectEqual(rare().extra_box_shadows[0].alpha, 0, "none clears extra layers");
+	}
+}
+
 void testAlignmentShorthands()
 {
 	resetNativeHost();
@@ -5291,13 +5453,61 @@ void testAutomaticFlexGrowIntrinsicSize()
 	    tree.node(card).layout.y + tree.node(card).layout.height, "following controls fit inside auto-height card padding");
 }
 
+// A transcript highlights the word being spoken by giving its <span> a background. A box-less span is laid
+// out as a transparent run in the paragraph's line boxes; with a background it becomes a box. Adding the
+// class after mount must lay the line out exactly as mounting with the class does -- a paint-only refresh
+// left the span at its transparent-run geometry and the highlighted word vanished.
+void testInlineHighlightRelayout()
+{
+	struct Geometry { int x, y, w, h, tx, ty, tw; };
+	auto build = [](bool highlightAtMount, bool toggle) {
+		resetNativeHost(); StyleSheet::instance().clear(); setViewportMetrics(300, 300, 1.0);
+		StyleSheet::instance().registerRule("word-now", "background-color", "#00ff00");
+		auto &tree = Tree::instance();
+		const int root = makeDiv(-1, nullptr);
+		auto style = NodeHandle(root).style();
+		style.width(60); style.set(Property::FontId, 9101); style.set(Property::FontSize, 10); style.setProperty("line-height", "10px");
+		int target = -1, targetText = -1;
+		for (int i = 0; i < 6; ++i) {
+			const int word = makeSpan(root, i == 3 && highlightAtMount ? "word-now" : "");
+			auto text = Document::instance().createText(i == 5 ? "XX" : "XX "); NodeHandle(word).appendChild(text);
+			if (i == 3) { target = word; targetText = text.id(); }
+		}
+		tree.mount(root, 300, 300);
+		if (toggle) { tree.setClassName(target, "word-now"); tree.refresh(root, 300, 300); }
+		const auto &n = tree.node(target).layout; const auto &t = tree.node(targetText).layout;
+		return Geometry{n.x, n.y, n.width, n.height, t.x, t.y, t.width};
+	};
+	const Geometry mounted = build(true, false), toggled = build(false, true);
+	expectEqual(toggled.x, mounted.x, "highlight class added after mount lays the span out at the mounted x");
+	expectEqual(toggled.y, mounted.y, "highlight class added after mount lays the span out at the mounted y");
+	expectEqual(toggled.w, mounted.w, "highlight class added after mount gives the span its mounted width");
+	expectEqual(toggled.h, mounted.h, "highlight class added after mount gives the span its mounted height");
+	expectEqual(toggled.tx, mounted.tx, "highlighted word's text keeps the mounted x");
+	expectEqual(toggled.ty, mounted.ty, "highlighted word's text keeps the mounted y");
+	expectEqual(toggled.tw, mounted.tw, "highlighted word's text keeps the mounted width");
+}
+
 int main(int argc, char **argv)
 {
+	if (argc > 1 && std::strcmp(argv[1], "inline-highlight") == 0) {
+		testInlineHighlightRelayout();
+		return gFailures ? 1 : 0;
+	}
+	if (argc > 1 && std::strcmp(argv[1], "box-shadow-layers") == 0) {
+		testBoxShadowLayers();
+		return gFailures ? 1 : 0;
+	}
+	if (argc > 1 && std::strcmp(argv[1], "background-url") == 0) {
+		testBackgroundUrlAndBlendMode();
+		return gFailures ? 1 : 0;
+	}
 	if (argc > 1 && std::strcmp(argv[1], "automatic-flex-size") == 0) {
 		testAutomaticFlexGrowIntrinsicSize();
 		return gFailures ? 1 : 0;
 	}
 	testBoxSizingAndDeferredCalc();
+	testInlineHighlightRelayout();
 	testBaselineAlignment();
 	testSelfRelativeAlignment();
 	testForcedLineBreaks();
@@ -5348,6 +5558,8 @@ int main(int argc, char **argv)
 	testBorderWidthShorthandPixels();
 	testBorderCurrentColor();
 	testSharpInsetShadow();
+	testBoxShadowLayers();
+	testBackgroundUrlAndBlendMode();
 	testAlignmentShorthands();
 	testDistributedAlignment();
 	testFloatReferenceGeometry();

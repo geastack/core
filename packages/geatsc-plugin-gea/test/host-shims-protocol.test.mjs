@@ -5,6 +5,46 @@ import ts from "typescript";
 
 import { createGeaHostShims } from "../dist/host-shims.js";
 
+test("native touch list getters return arrays of declared TouchPoint values", () => {
+  const shims = createGeaHostShims();
+  const touchPoint = shims.nativeTypes.TouchPoint;
+  assert.ok(shims.nativeNonNullableCarriers.includes(touchPoint));
+  for (const name of ["touches", "targetTouches", "changedTouches"]) {
+    const row = shims.nativeMemberPropertyGetters[name].find((getter) =>
+      getter.receiverTypes.includes("TouchEvent"),
+    );
+    assert.ok(row);
+    assert.equal(row.resultArrayElementDeclaration, "TouchPoint");
+    assert.equal(row.returnType, `gea::Ref<gea::ArrayObject<${touchPoint}>>`);
+    assert.ok(row.emit.includes(`event.${name}Length`));
+  }
+  for (const name of ["identifier", "target", "screenX", "screenY", "clientX", "clientY", "pageX", "pageY"]) {
+    assert.ok(shims.nativeMemberPropertyGetters[name].some((row) =>
+      row.receiverTypes.includes(touchPoint),
+    ));
+  }
+});
+
+test("devicePixelRatio reads the native display scale", () => {
+  const declaration = fileURLToPath(
+    new URL("../../core/index.d.ts", import.meta.url),
+  );
+  const program = ts.createProgram([declaration], {
+    lib: ["lib.es2022.d.ts"],
+    skipLibCheck: true,
+    types: [],
+  });
+  const checker = program.getTypeChecker();
+  const source = program.getSourceFile(declaration);
+  const symbol = checker.resolveName("devicePixelRatio", source, ts.SymbolFlags.Value, false);
+  assert.ok(symbol);
+  assert.equal(checker.getTypeOfSymbolAtLocation(symbol, source), checker.getNumberType());
+  assert.equal(
+    createGeaHostShims().embeddedHostConstants?.devicePixelRatio?.emit,
+    "gea::host::Display.getDevicePixelRatio()",
+  );
+});
+
 test("native animation frames declare integer timestamps while retaining numeric request handles", () => {
   const declaration = fileURLToPath(
     new URL("../../core/index.d.ts", import.meta.url),
@@ -55,6 +95,7 @@ test("every declared event parameter type lowers to the engine event, including 
     "PressEventArgument",
     "TouchEvent",
     "RotaryEvent",
+    "WheelEvent",
     "InputEvent",
     "KeyEvent",
   ]) {
@@ -192,23 +233,23 @@ test('event targets expose native attribute reads', () => {
   assert.ok(method.emit.includes('std::string({arg0}).c_str()'));
 });
 
-// firstChild participates in ordinary native component traversal. Its static
-// result must retain the NodeHandle identity/null carrier, including comments.
-test("firstChild is a nullable SDK Node and its native getter stays typed", () => {
+test("DOM traversal getters return nullable SDK Nodes and retain the native handle", () => {
   const declaration = fileURLToPath(new URL("../../core/index.d.ts", import.meta.url));
   const program = ts.createProgram([declaration], {strict:true, skipLibCheck:true, lib:["lib.es2022.d.ts"]});
   const checker=program.getTypeChecker(), source=program.getSourceFile(declaration);
   const symbol=checker.getExportsOfModule(checker.getSymbolAtLocation(source)).find(s=>s.name==="Node");
   const node=checker.getDeclaredTypeOfSymbol(symbol);
-  const first=checker.getTypeOfSymbolAtLocation(checker.getPropertyOfType(node,"firstChild"),source);
-  assert.ok(first.isUnion());
-  assert.ok(first.types.some(type=>type.flags & ts.TypeFlags.Null));
-  assert.equal(first.types.filter(type=>!(type.flags & ts.TypeFlags.Null)).length,1);
-  assert.ok(first.types.filter(type=>!(type.flags & ts.TypeFlags.Null)).every(type=>type===node));
-  const rows=createGeaHostShims().nativeMemberPropertyGetters.firstChild;
-  assert.ok(rows.length>0);
-  assert.ok(rows.every(row=>row.returnType==="gea::embedded::ui::NodeHandle"));
-  assert.ok(rows.every(row=>row.emit==="({receiver}).firstChildHandle()"));
+  const getters = createGeaHostShims().nativeMemberPropertyGetters;
+  for (const name of ["firstChild", "previousSibling"]) {
+    const result = checker.getTypeOfSymbolAtLocation(checker.getPropertyOfType(node, name), source);
+    assert.ok(result.isUnion(), name);
+    assert.ok(result.types.some(type => type.flags & ts.TypeFlags.Null), name);
+    assert.deepEqual(result.types.filter(type => !(type.flags & ts.TypeFlags.Null)), [node], name);
+    const rows = getters[name];
+    assert.ok(rows.length > 0, name);
+    assert.ok(rows.every(row => row.returnType === "gea::embedded::ui::NodeHandle"), name);
+    assert.ok(rows.every(row => row.emit === `({receiver}).${name}Handle()`), name);
+  }
 });
 
 test("insertBefore states the actual Node return, nullable reference and direct native method", () => {
@@ -229,4 +270,12 @@ test("insertBefore states the actual Node return, nullable reference and direct 
   assert.ok(rows.length>0);
   assert.ok(rows.every(row=>row.returnType==="gea::embedded::ui::NodeHandle"));
   assert.ok(rows.every(row=>row.emit==="({receiver}).insertBefore({arg0}, {arg1})"));
+});
+
+test("all display imports can request full-frame damage", () => {
+  const shims = createGeaHostShims();
+  for (const name of ["Display", "display", "__gea_Display"]) {
+    assert.equal(shims.hostNamespaceMethods[name].invalidate, "gea::host::Display.invalidate");
+    assert.ok(shims.hostNamespaceNoThrowMethods[name].includes("invalidate"));
+  }
 });

@@ -7,6 +7,7 @@
 #undef GEA_CPP_VALUE_AVAILABLE
 #endif
 #include "host/image.h"
+#include "program.h"
 
 #include "display.h"
 #include "gea/embedded-host.h"
@@ -55,10 +56,28 @@ namespace gea::platform::storage {
 namespace {
 bool (*g_mount_provider)() = nullptr;
 bool (*g_fallback_mount_provider)() = nullptr;
+std::string (*g_read_path_provider)(const std::string &) = nullptr;
+std::string (*g_path_provider)(const std::string &) = nullptr;
 } // namespace
+void setPathProvider(std::string (*provider)(const std::string &)) {
+  g_path_provider = provider;
+}
+std::string hostPath(const std::string &path) {
+  return g_path_provider ? g_path_provider(path) : path;
+}
 void setMountProvider(bool (*provider)()) { g_mount_provider = provider; }
 void setFallbackMountProvider(bool (*provider)()) {
   g_fallback_mount_provider = provider;
+}
+void setReadPathProvider(std::string (*provider)(const std::string &)) {
+  g_read_path_provider = provider;
+}
+static std::FILE *openRead(const std::string &path) {
+  if (std::FILE *file = std::fopen(hostPath(path).c_str(), "rb"))
+    return file;
+  if (g_read_path_provider)
+    return std::fopen(g_read_path_provider(path).c_str(), "rb");
+  return nullptr;
 }
 bool ensureMounted() {
   auto provider =
@@ -67,12 +86,31 @@ bool ensureMounted() {
 }
 } // namespace gea::platform::storage
 
+// Optional hooks a generated program defines weakly. A COFF linker cannot pair
+// a weak reference with a weak definition (each names its own default), so a
+// target that links a default for every such hook (lld-link /alternatename)
+// sets GEA_LINKED_HOOK_DEFAULTS and the references become ordinary ones.
+#if defined(GEA_LINKED_HOOK_DEFAULTS) && GEA_LINKED_HOOK_DEFAULTS
+#define GEA_PROGRAM_HOOK
+#else
+#define GEA_PROGRAM_HOOK __attribute__((weak))
+#endif
+
 namespace gea::host {
 
 extern "C" bool gea_embedded_asset_lookup(const char *path,
                                           const unsigned char **data,
                                           unsigned long *length)
-    __attribute__((weak));
+    GEA_PROGRAM_HOOK;
+
+// The running program's bundled assets: a loaded program's own registry
+// (program.h), then the one linked into the firmware -- UI the firmware draws
+// over a program names the firmware's own assets.
+bool programAssetLookup(const char *path, const unsigned char **data, unsigned long *length) {
+  if (const auto *loaded = gea::framework::program::loaded())
+    if (loaded->assetLookup && loaded->assetLookup(path, data, length)) return true;
+  return gea_embedded_asset_lookup && gea_embedded_asset_lookup(path, data, length);
+}
 
 namespace {
 
@@ -81,6 +119,13 @@ gea::framework::graphics::ImageStore &store() {
 }
 
 int integer(double value) { return static_cast<int>(value); }
+
+// Bundled-asset decodes by the asset's (stable, flash) address: see
+// ImageService::loadBytesPtr and gea_host_image_dispose_assets.
+std::unordered_map<const void *, int> &assetCache() {
+  static std::unordered_map<const void *, int> cache;
+  return cache;
+}
 
 // An absolute filesystem path: `/...`, and on Windows also a drive path
 // (`C:/...`, `C:\...`) or a UNC path (`\\server\...`), which is how an
@@ -96,6 +141,15 @@ bool isAbsoluteFilePath(const char *path) {
 #else
   return false;
 #endif
+}
+
+// Storage is ready for `path`: an SD-card path needs the card mounted; a path
+// on any other volume (the flash apps volume, /nand, SPIFFS) is read as is, so
+// a board with no card slot still shows images from its own storage.
+bool storageReadyFor(const std::string &path) {
+  if (gea::platform::storage::ensureMounted())
+    return true;
+  return path.compare(0, 7, "/sdcard") != 0;
 }
 
 // mkdir -p of the parent directories in `path` (FAT/VFS); existing dirs are
@@ -154,7 +208,7 @@ void mapReadTask(void *arg) {
 
 std::vector<std::uint8_t> readWholeFile(const std::string &path) {
   std::vector<std::uint8_t> out;
-  std::FILE *f = std::fopen(path.c_str(), "rb");
+  std::FILE *f = gea::platform::storage::openRead(path);
   if (!f)
     return out;
   std::fseek(f, 0, SEEK_END);
@@ -190,7 +244,7 @@ double ImageService::loadBytesPtr(const std::uint8_t *data,
   // One decode per asset; an <img> that remounts reuses the same slot instead
   // of leaking a fresh decode each time. The embedded symbol address is stable,
   // so it's a safe cache key.
-  static std::unordered_map<const void *, int> cache;
+  auto &cache = assetCache();
   const auto cached = cache.find(data);
   if (cached != cache.end())
     return static_cast<double>(cached->second);
@@ -205,10 +259,10 @@ double ImageService::loadAssetPath(const char *path) const {
   if (!path)
     return -1.0;
   // First: a bundled/flash asset (the common <img src="/logo.png"> case).
-  if (gea_embedded_asset_lookup) {
+  {
     const unsigned char *data = nullptr;
     unsigned long length = 0;
-    if (gea_embedded_asset_lookup(path, &data, &length))
+    if (programAssetLookup(path, &data, &length))
       return loadBytesPtr(data, static_cast<std::size_t>(length));
   }
   // Fallback: an absolute filesystem path (e.g. an EPUB cover extracted to the
@@ -240,11 +294,12 @@ bool ImageService::writeFile(const std::string &path,
   bool result = false;
   gea::platform::onInternalStack([&] {
     if (path.empty() || bytes.empty() ||
-        !gea::platform::storage::ensureMounted())
+        !storageReadyFor(path))
       return;
-    makeParentDirs(path);
+    const std::string host = gea::platform::storage::hostPath(path);
+    makeParentDirs(host);
     gea::platform::storage::FileOperations files;
-    result = gea::platform::storage::writeFileAtomically(path, bytes, files);
+    result = gea::platform::storage::writeFileAtomically(host, bytes, files);
   });
   return result;
 }
@@ -252,8 +307,8 @@ bool ImageService::writeFile(const std::string &path,
 bool ImageService::removeFile(const std::string &path) const {
   bool result = false;
   gea::platform::onInternalStack([&] {
-    if (!path.empty() && gea::platform::storage::ensureMounted())
-      result = std::remove(path.c_str()) == 0;
+    if (!path.empty() && storageReadyFor(path))
+      result = std::remove(gea::platform::storage::hostPath(path).c_str()) == 0;
   });
   return result;
 }
@@ -262,7 +317,7 @@ std::vector<std::uint8_t>
 ImageService::readFile(const std::string &path) const {
   std::vector<std::uint8_t> result;
   gea::platform::onInternalStack([&] {
-    if (!path.empty() && gea::platform::storage::ensureMounted())
+    if (!path.empty() && storageReadyFor(path))
       result = readWholeFile(path);
   });
   return result;
@@ -286,9 +341,9 @@ std::vector<std::uint8_t> ImageService::readFileRange(const std::string &path,
   std::vector<std::uint8_t> out;
   gea::platform::onInternalStack([&] {
     if (path.empty() || offset < 0 || length <= 0 ||
-        !gea::platform::storage::ensureMounted())
+        !storageReadyFor(path))
       return;
-    std::FILE *f = std::fopen(path.c_str(), "rb");
+    std::FILE *f = gea::platform::storage::openRead(path);
     if (!f)
       return;
     if (std::fseek(f, static_cast<long>(offset), SEEK_SET) == 0) {
@@ -303,10 +358,11 @@ std::vector<std::uint8_t> ImageService::readFileRange(const std::string &path,
 std::string ImageService::listFiles(const std::string &path) const {
   std::string out;
   gea::platform::onInternalStack([&] {
-    if (path.empty() || !gea::platform::storage::ensureMounted())
+    if (path.empty() || !storageReadyFor(path))
       return;
 #ifdef GEA_HOST_HAS_DIRENT
-    DIR *dir = opendir(path.c_str());
+    const std::string host = gea::platform::storage::hostPath(path);
+    DIR *dir = opendir(host.c_str());
     if (!dir)
       return;
     while (const dirent *entry = readdir(dir)) {
@@ -315,7 +371,7 @@ std::string ImageService::listFiles(const std::string &path) const {
       bool regular = entry->d_type == DT_REG;
       if (entry->d_type == DT_UNKNOWN) {
         struct stat st{};
-        const std::string full = path + "/" + entry->d_name;
+        const std::string full = host + "/" + entry->d_name;
         regular = stat(full.c_str(), &st) == 0 && S_ISREG(st.st_mode);
       }
       if (!regular)
@@ -425,6 +481,16 @@ void GeaEmbeddedImage::dispose() const { store().dispose(id); }
 
 } // namespace gea::host
 
+// Drops every bundled-asset decode: each slot is disposed (now, or when the
+// last node showing it lets go) and the next load of that asset decodes into a
+// fresh slot. For a program that unloads one screen's images to show
+// another's, so the asset cache does not keep every image it ever showed.
+extern "C" void gea_host_image_dispose_assets() {
+  auto &cache = gea::host::assetCache();
+  for (const auto &entry : cache) gea::host::store().dispose(entry.second);
+  cache.clear();
+}
+
 extern "C" double gea_host_image_load_asset_path(const char *path) {
   return gea::host::image.loadAssetPath(path);
 }
@@ -434,10 +500,10 @@ extern "C" double gea_host_image_load_asset_path(const char *path) {
 extern "C" double gea_host_image_acquire_asset_path(const char *path, bool *owned) {
   *owned = false;
   if (!path) return -1.0;
-  if (gea::host::gea_embedded_asset_lookup) {
+  {
     const unsigned char *data = nullptr;
     unsigned long length = 0;
-    if (gea::host::gea_embedded_asset_lookup(path, &data, &length))
+    if (gea::host::programAssetLookup(path, &data, &length))
       return gea::host::image.loadBytesPtr(data, length);
   }
   if (!gea::host::isAbsoluteFilePath(path)) return -1.0;

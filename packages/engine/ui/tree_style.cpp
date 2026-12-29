@@ -5,6 +5,7 @@
 #include "node_lifecycle.h"
 #include "refresh_perf.h"
 #include "style_values.h"
+#include "svg_element.h"
 #include "tree_state.h"
 
 // Skip the inline-style record for Left/Top (see setStyleValue). Default off: keep the
@@ -178,9 +179,11 @@ bool isLayoutProperty(Property prop)
 	case Property::Visibility:
 	case Property::WhiteSpace:
 	case Property::TextOverflow:
+	case Property::LetterSpacing:
 #if GEA_UI_IMAGE_NODES
 	case Property::ImageId:
 #endif
+	case Property::ObjectPosition:
 	case Property::ImageFit:
 		return true;
 	default:
@@ -286,8 +289,15 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 		if (prop == Property::Color) { overrides.remove(Property::Color); overrides.remove(Property::ColorAlpha); }
 		overrides.set(prop, value);
 	}
+	// A `<window>` keeps `display: none` in the tree it is part of; the display
+	// its rules and inline style give it applies only to its own root pass.
+	if (prop == Property::Display && gea::embedded::ui::isDetachedRoot(state.nodes[node])) {
+		setDetachedRootDisplay(node, value);
+		return;
+	}
 	Node *n = &state.nodes[node];
 	ComputedStyle &style = n->mutableStyle();
+	bool stableImageSize = false;
 	int changed = 0;
 	int prevOpacity = -1;
 	// These previous-bg values feed ONLY the BackgroundColor solid-recolor fast path
@@ -619,8 +629,8 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 	case Property::Position:         if (value == kPositionFixed) state.fixedPositionUsed = true; if (style.position != value) { style.position = value; changed = 1; } break;
 	case Property::Top:
 #if GEA_CSS_POSITION_TOP
-		if (GEA_CSS_POSITION_PX_0(style) != value || GEA_CSS_POSITION_PERCENT_0(style) != kUnset) {
-			GEA_CSS_POSITION_PX_0(style) = value;
+		if (GEA_CSS_POSITION_PX_0(style) != encodePositionPx(value) || GEA_CSS_POSITION_PERCENT_0(style) != kUnset) {
+			GEA_CSS_POSITION_PX_0(style) = encodePositionPx(value);
 #if GEA_CSS_POSITION_TOP_PERCENT
 			GEA_CSS_POSITION_PERCENT_0(style) = kUnset;
 #endif
@@ -630,8 +640,8 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 		break;
 	case Property::Right:
 #if GEA_CSS_POSITION_RIGHT
-		if (GEA_CSS_POSITION_PX_1(style) != value || GEA_CSS_POSITION_PERCENT_1(style) != kUnset) {
-			GEA_CSS_POSITION_PX_1(style) = value;
+		if (GEA_CSS_POSITION_PX_1(style) != encodePositionPx(value) || GEA_CSS_POSITION_PERCENT_1(style) != kUnset) {
+			GEA_CSS_POSITION_PX_1(style) = encodePositionPx(value);
 #if GEA_CSS_POSITION_RIGHT_PERCENT
 			GEA_CSS_POSITION_PERCENT_1(style) = kUnset;
 #endif
@@ -641,8 +651,8 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 		break;
 	case Property::Bottom:
 #if GEA_CSS_POSITION_BOTTOM
-		if (GEA_CSS_POSITION_PX_2(style) != value || GEA_CSS_POSITION_PERCENT_2(style) != kUnset) {
-			GEA_CSS_POSITION_PX_2(style) = value;
+		if (GEA_CSS_POSITION_PX_2(style) != encodePositionPx(value) || GEA_CSS_POSITION_PERCENT_2(style) != kUnset) {
+			GEA_CSS_POSITION_PX_2(style) = encodePositionPx(value);
 #if GEA_CSS_POSITION_BOTTOM_PERCENT
 			GEA_CSS_POSITION_PERCENT_2(style) = kUnset;
 #endif
@@ -652,8 +662,8 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 		break;
 	case Property::Left:
 #if GEA_CSS_POSITION_LEFT
-		if (GEA_CSS_POSITION_PX_3(style) != value || GEA_CSS_POSITION_PERCENT_3(style) != kUnset) {
-			GEA_CSS_POSITION_PX_3(style) = value;
+		if (GEA_CSS_POSITION_PX_3(style) != encodePositionPx(value) || GEA_CSS_POSITION_PERCENT_3(style) != kUnset) {
+			GEA_CSS_POSITION_PX_3(style) = encodePositionPx(value);
 #if GEA_CSS_POSITION_LEFT_PERCENT
 			GEA_CSS_POSITION_PERCENT_3(style) = kUnset;
 #endif
@@ -825,7 +835,8 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 #if GEA_CSS_SIDE_BORDERS
 	case Property::BorderTopWidth: changed |= setComputedBorderWidth(style, 0, value, n->parent >= 0 ? &state.nodes[n->parent].computedStyle() : nullptr); break;
 #endif
-#if GEA_CSS_BORDER_RELIEF
+	// border-style: whether the side draws at all (none is the initial value),
+	// then, where the build has them, the relief/dash codes (none stores 0).
 	case Property::BorderRelief:
 	case Property::BorderTopRelief:
 	case Property::BorderRightRelief:
@@ -833,13 +844,16 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 	case Property::BorderLeftRelief:
 		for (int side = 0; side < 4; ++side) {
 			if (prop != Property::BorderRelief && side != static_cast<int>(prop) - static_cast<int>(Property::BorderTopRelief)) continue;
-			if (rstyle(style).border_relief[side] != value) {
-				rstyleMut(style).border_relief[side] = static_cast<uint8_t>(value);
+			changed |= setBorderSideStyle(style, side, value != kBorderStyleNone);
+#if GEA_CSS_BORDER_RELIEF
+			const uint8_t relief = value == kBorderStyleNone ? 0 : static_cast<uint8_t>(value);
+			if (rstyle(style).border_relief[side] != relief) {
+				rstyleMut(style).border_relief[side] = relief;
 				changed = 1;
 			}
+#endif
 		}
 		break;
-#endif
 #if GEA_CSS_SIDE_BORDERS
 	case Property::BorderRightWidth: changed |= setComputedBorderWidth(style, 1, value, n->parent >= 0 ? &state.nodes[n->parent].computedStyle() : nullptr); break;
 	case Property::BorderBottomWidth: changed |= setComputedBorderWidth(style, 2, value, n->parent >= 0 ? &state.nodes[n->parent].computedStyle() : nullptr); break;
@@ -988,6 +1002,9 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 #if GEA_CSS_TEXT_TRANSFORM
 	case Property::TextTransform:   if (style.text_transform != value) { style.text_transform = value; changed = 1; } break;
 #endif
+#if GEA_CSS_LETTER_SPACING
+	case Property::LetterSpacing:   if (style.letter_spacing != value) { style.letter_spacing = static_cast<int16_t>(value); changed = 1; } break;
+#endif
 #if GEA_CSS_WHITE_SPACE
 	case Property::WhiteSpace:      if (style.white_space != static_cast<int8_t>(value)) { style.white_space = static_cast<int8_t>(value); changed = 1; } break;
 #endif
@@ -1002,6 +1019,11 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 #endif
 #if GEA_CSS_TRANSFORMS
 	case Property::Backface:        if (style.backface_hidden != static_cast<int8_t>(value)) { style.backface_hidden = static_cast<int8_t>(value); changed = 1; } break;
+#endif
+#if GEA_CSS_BLEND_MODES
+	case Property::MixBlendMode:
+		if (rstyle(style).mix_blend_mode != static_cast<uint8_t>(value)) { rstyleMut(style).mix_blend_mode = static_cast<uint8_t>(value); changed = 1; }
+		break;
 #endif
 #if GEA_CSS_POINTER_EVENTS
 	case Property::PointerEvents:   if (style.pointer_events != static_cast<int8_t>(value)) { style.pointer_events = static_cast<int8_t>(value); changed = 1; } break;
@@ -1059,6 +1081,7 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 #if GEA_UI_IMAGE_NODES
 	case Property::ImageId:
 		if (n->image_id != value) {
+			stableImageSize = LayoutEngine::imageSwapKeepsLayout(*n, value);
 			auto &images = gea::framework::graphics::ImageStore::instance();
 			images.retain(value);
 			images.release(n->image_id);
@@ -1068,6 +1091,7 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 		break;
 #endif
 #if GEA_CSS_IMAGE_FIT
+	case Property::ObjectPosition: if (style.object_position != value) { style.object_position = value; changed = 1; } break;
 	case Property::ImageFit:        if (style.image_fit != value) { style.image_fit = value; changed = 1; } break;
 #endif
 #if GEA_CSS_TRANSFORMS
@@ -1150,6 +1174,79 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 		if (rstyle(style).box_shadow_alpha != next) { rstyleMut(style).box_shadow_alpha = next; changed = 1; }
 		break;
 	}
+	case Property::OutsetShadowOffsetX: if (rstyle(style).outset_shadow_offset_x != value) { rstyleMut(style).outset_shadow_offset_x = value; changed = 1; } break;
+	case Property::OutsetShadowOffsetY: if (rstyle(style).outset_shadow_offset_y != value) { rstyleMut(style).outset_shadow_offset_y = value; changed = 1; } break;
+	case Property::OutsetShadowBlur: if (rstyle(style).outset_shadow_blur_radius != value) { rstyleMut(style).outset_shadow_blur_radius = value; changed = 1; } break;
+	case Property::OutsetShadowSpread: if (rstyle(style).outset_shadow_spread != value) { rstyleMut(style).outset_shadow_spread = value; changed = 1; } break;
+	case Property::OutsetShadowColor: {
+		const style_color_t next = StyleValues::pixelFromStyleValue(value);
+		if (rstyle(style).outset_shadow_color != next) { rstyleMut(style).outset_shadow_color = next; changed = 1; }
+		break;
+	}
+	case Property::OutsetShadowAlpha: {
+		const uint8_t next = static_cast<uint8_t>(value < 0 ? 0 : value > 255 ? 255 : value);
+		if (rstyle(style).outset_shadow_alpha != next) { rstyleMut(style).outset_shadow_alpha = next; changed = 1; }
+		break;
+	}
+	case Property::ExtraShadow0Offsets:
+	case Property::ExtraShadow0Size:
+	case Property::ExtraShadow0Color:
+	case Property::ExtraShadow0Alpha:
+	case Property::ExtraShadow1Offsets:
+	case Property::ExtraShadow1Size:
+	case Property::ExtraShadow1Color:
+	case Property::ExtraShadow1Alpha:
+	case Property::ExtraShadow2Offsets:
+	case Property::ExtraShadow2Size:
+	case Property::ExtraShadow2Color:
+	case Property::ExtraShadow2Alpha:
+	case Property::ExtraShadow3Offsets:
+	case Property::ExtraShadow3Size:
+	case Property::ExtraShadow3Color:
+	case Property::ExtraShadow3Alpha:
+	case Property::ExtraShadow4Offsets:
+	case Property::ExtraShadow4Size:
+	case Property::ExtraShadow4Color:
+	case Property::ExtraShadow4Alpha:
+	case Property::ExtraShadow5Offsets:
+	case Property::ExtraShadow5Size:
+	case Property::ExtraShadow5Color:
+	case Property::ExtraShadow5Alpha:
+	{
+		const int rel = static_cast<int>(prop) - static_cast<int>(Property::ExtraShadow0Offsets);
+		const int layer = rel / 4;
+		BoxShadowLayer next = rstyle(style).extra_box_shadows[layer];
+		switch (rel % 4) {
+		case 0:
+			next.offset_x = static_cast<int16_t>(value & 0xFFFF);
+			next.offset_y = static_cast<int16_t>((value >> 16) & 0xFFFF);
+			break;
+		case 1:
+			next.blur_radius = static_cast<int16_t>(value & 0x7FFF);
+			next.inset = (value & 0x8000) != 0 ? 1 : 0;
+			next.spread = static_cast<int16_t>((value >> 16) & 0xFFFF);
+			break;
+		case 2: next.color = StyleValues::pixelFromStyleValue(value); break;
+		default: next.alpha = static_cast<uint8_t>(value < 0 ? 0 : value > 255 ? 255 : value); break;
+		}
+		if (rstyle(style).extra_box_shadows[layer] != next) { rstyleMut(style).extra_box_shadows[layer] = next; changed = 1; }
+		break;
+	}
+#endif
+#if GEA_UI_SVG
+#define GEA_SVG_STYLE_FIELD(PROP, FIELD, TYPE) \
+	case Property::PROP: \
+		if (rstyle(style).FIELD != static_cast<TYPE>(value)) { rstyleMut(style).FIELD = static_cast<TYPE>(value); changed = 1; } \
+		break;
+	GEA_SVG_STYLE_FIELD(SvgFill, svg_fill, int32_t)
+	GEA_SVG_STYLE_FIELD(SvgStroke, svg_stroke, int32_t)
+	GEA_SVG_STYLE_FIELD(SvgStrokeWidth, svg_stroke_width, int32_t)
+	GEA_SVG_STYLE_FIELD(SvgFillOpacity, svg_fill_opacity, int16_t)
+	GEA_SVG_STYLE_FIELD(SvgStrokeOpacity, svg_stroke_opacity, int16_t)
+	GEA_SVG_STYLE_FIELD(SvgStrokeLinecap, svg_stroke_linecap, int8_t)
+	GEA_SVG_STYLE_FIELD(SvgStrokeLinejoin, svg_stroke_linejoin, int8_t)
+	GEA_SVG_STYLE_FIELD(SvgFillRule, svg_fill_rule, int8_t)
+#undef GEA_SVG_STYLE_FIELD
 #endif
 	default:
 		GEA_REFRESH_PERF(perf.treeSetStyleNoop++);
@@ -1160,6 +1257,11 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 		return;
 	}
 	GEA_REFRESH_PERF(perf.treeSetStyleChanged++);
+#if GEA_CSS_POINTER_EVENTS
+	// Hit testing reads the current style directly. A transparent input
+	// layer covering the viewport must not invalidate the pixels under it.
+	if (prop == Property::PointerEvents) return;
+#endif
 	if (isLayoutProperty(prop) || (isTransformProperty(prop) && state.fixedPositionUsed))
 		GEA_REFRESH_PERF(perf.treeSetStyleLayoutChanged++);
 	if (isTransformProperty(prop))
@@ -1168,6 +1270,14 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 		GEA_REFRESH_PERF(perf.treeSetStylePaintChanged++);
 	if (state.styleInvalidationSuppressionDepth > 0) return;
 	if (!nodeParticipatesInMountedTree(state, node)) return;
+#if GEA_UI_SVG
+	// SVG paint lives in the owning <svg>'s scene, not in this node's commands:
+	// repaint that one svg and nothing else (no layout, no list rebuild).
+	if (svg::isPaintProperty(prop)) {
+		svg::noteNodeChanged(node);
+		return;
+	}
+#endif
 	n->render.canvas_pixels_only_dirty = 0;
 	const bool hadRecolor = n->render.bg_recolor_pending;
 	const bool canRecolor = !n->render.dirty || hadRecolor;
@@ -1187,13 +1297,10 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 	// layout_dirty or displayListDirty (ImageId is otherwise treated as a layout
 	// property, which would force a full relayout + full display-list rebuild + a
 	// full-screen-coalesced re-raster — measured as the bulk of a ~350ms weather city
-	// switch's 18 icon swaps). An auto-sized <img> still falls through to the full
-	// path below, since its intrinsic size can move layout.
+	// switch's 18 icon swaps). An auto-sized image can use this path when both
+	// headers establish identical intrinsic dimensions.
 	if (prop == Property::ImageId) {
-		const bool fixedBox =
-			(style.width != kUnset || style.width_percent != kUnset) &&
-			(style.height != kUnset || style.height_percent != kUnset);
-		if (fixedBox) {
+		if (stableImageSize) {
 			n->render.dirty = 1;
 #if GEA_CSS_SCROLLING
 			n->render.non_scroll_dirty = 1;
@@ -1226,7 +1333,8 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 	// place: geometry is untouched, so they don't demand a relayout pass.
 	// Keep geometry dirt separate from transform dirt: coalescing both must
 	// not let a retained transform update suppress the required relayout.
-	if (isLayoutProperty(prop) || (isTransformProperty(prop) && state.fixedPositionUsed))
+	// Gaining or losing a background turns an inline <span> from a transparent run into a box: geometry.
+	if (isLayoutProperty(prop) || (isTransformProperty(prop) && state.fixedPositionUsed) || (isBgColorChange && previousHasBg != style.has_bg))
 		n->render.layout_dirty = 1;
 #if GEA_CSS_SCROLLING
 	n->render.non_scroll_dirty = 1;
@@ -1252,15 +1360,24 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 			// and recreating it during a fade. patchNodeAlpha returns false when
 			// no scope exists (for example, an initially opaque or culled node),
 			// so those cases still take the ordinary recording path below.
-			const auto *textCommand = n->type == NodeType::Text && n->first_child < 0 &&
-			                         DisplayList::instance().nodeCommandCount(node) == 1
-			                             ? DisplayList::instance().nodeCommandAt(node, 0) : nullptr;
-			const bool plainText = textCommand && textCommand->type == DisplayCommandType::DrawText &&
+			auto &list = DisplayList::instance();
+			const int commands = n->type == NodeType::Text && n->first_child < 0 ? list.nodeCommandCount(node) : 0;
+			const bool scoped = commands == 3 && style.text_alpha != 255 &&
+			                    list.nodeCommandAt(node, 0)->type == DisplayCommandType::SetAlpha &&
+			                    list.nodeCommandAt(node, 2)->type == DisplayCommandType::SetAlpha;
+			const bool plainText = (scoped || commands == 1) &&
+			                       list.nodeCommandAt(node, scoped ? 1 : 0)->type == DisplayCommandType::DrawText &&
 			                       n->layout.height >= std::max(16, static_cast<int>(style.font_size)) &&
 			                       n->layout.height >= style.line_height;
 			if ((stayLocal || plainText) &&
-			    DisplayList::instance().patchNodeAlpha(node, static_cast<uint8_t>(style.opacity)))
+			    DisplayList::instance().patchNodeAlpha(node, static_cast<uint8_t>(style.opacity))) {
+				// Scopes the node records inside its own range (a translucent
+				// border, a text alpha) hold absolute values from the old opacity:
+				// re-record the node so they follow the new one.
+				if (DisplayList::instance().nodeRangeHasAlphaScope(node))
+					tree.markNodeDisplayCommandsDirty(node);
 				return;
+			}
 			// Crossing the 255 boundary (scope appears/disappears) or a non-leaf:
 			// a leaf toggling strictly 0↔255 re-records locally; otherwise rebuild.
 			const bool toggleOnly = (prevOpacity == 0 || prevOpacity == 255) &&
@@ -1274,7 +1391,13 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 		           prop == Property::BoxShadowBlur ||
 		           prop == Property::BoxShadowSpread ||
 		           prop == Property::BoxShadowColor ||
-		           prop == Property::BoxShadowAlpha) {
+		           prop == Property::BoxShadowAlpha ||
+		           prop == Property::OutsetShadowOffsetX ||
+		           prop == Property::OutsetShadowOffsetY ||
+		           prop == Property::OutsetShadowBlur ||
+		           prop == Property::OutsetShadowSpread ||
+		           (static_cast<int>(prop) >= static_cast<int>(Property::OutsetShadowOffsetX) &&
+		            static_cast<int>(prop) <= static_cast<int>(Property::ExtraShadow5Alpha))) {
 			forceFull = true;
 		}
 		if (forceFull) {
@@ -1306,8 +1429,16 @@ void setStyleValue(Tree &tree, int node, Property prop, int value, bool recordIn
 		// reflows or reorders → full rebuild.
 		const bool absLeafSize = (prop == Property::Width || prop == Property::Height) &&
 		                         style.position == 1 && n->first_child < 0 && n->type != NodeType::Text;
+		// An absolute box WITH children resizing (a progress fill cropping its
+		// artwork) is just as out of flow: re-record the list, but as a content
+		// rebuild that repaints the dirty nodes' old and new boxes instead of the
+		// whole viewport.
+		const bool absBoxSize = (prop == Property::Width || prop == Property::Height) &&
+		                        style.position == 1 && n->first_child >= 0;
 		if (absLeafSize)
 			tree.markNodeDisplayCommandsDirty(node);
+		else if (absBoxSize)
+			tree.markDisplayListContentDirty();
 		else
 			tree.markDisplayListDirty();
 	}
@@ -1333,12 +1464,56 @@ void Tree::setStyleFromClass(int node, Property prop, int value)
 	setStyleValue(*this, node, prop, value, false);
 }
 
+namespace {
+// The display each `<window>`'s rules give it while its computed display stays
+// `none`. A handful of entries at most; only window nodes ever land here.
+std::vector<std::pair<int, int8_t>> &detachedRootDisplays()
+{
+	static std::vector<std::pair<int, int8_t>> displays;
+	return displays;
+}
+}  // namespace
+
+void setDetachedRootDisplay(int node, int value)
+{
+	auto &displays = detachedRootDisplays();
+	for (auto &entry : displays)
+		if (entry.first == node) { entry.second = static_cast<int8_t>(value); return; }
+	displays.emplace_back(node, static_cast<int8_t>(value));
+}
+
+int8_t detachedRootDisplay(int node)
+{
+	for (const auto &entry : detachedRootDisplays())
+		if (entry.first == node) return entry.second == kDisplayNone ? kDisplayBlock : entry.second;
+	return kDisplayBlock;
+}
+
+void noteDetachedRootTagChanged(int node, bool wasDetached)
+{
+	auto &state = treeState();
+	if (node < 0 || node >= state.nodeCount) return;
+	auto &displays = detachedRootDisplays();
+	if (wasDetached) {
+		state.nodes[node].mutableStyle().display = detachedRootDisplay(node);
+		for (auto it = displays.begin(); it != displays.end(); ++it)
+			if (it->first == node) { displays.erase(it); break; }
+		return;
+	}
+	setDetachedRootDisplay(node, state.nodes[node].computedStyle().display);
+	state.nodes[node].mutableStyle().display = kDisplayNone;
+}
+
 void Tree::resetStyleForClassRecompute(int node)
 {
 	auto &state = treeState();
 	if (node < 0 || node >= state.nodeCount) return;
 
 	state.nodes[node].resetComputedStyle();
+	if (gea::embedded::ui::isDetachedRoot(state.nodes[node])) {
+		setDetachedRootDisplay(node, state.nodes[node].computedStyle().display);
+		state.nodes[node].mutableStyle().display = kDisplayNone;
+	}
 #if GEA_UI_IMAGE_NODES
 	gea::framework::graphics::ImageStore::instance().release(state.nodes[node].image_id);
 	state.nodes[node].image_id = -1;

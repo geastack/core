@@ -58,6 +58,13 @@ const devicePixelRatios = parseDevicePixelRatios(
   readAllOptions("--device-pixel-ratio"),
 );
 const runtimeTtfFonts = hasFlag("--runtime-ttf-fonts");
+// "<family>=<ttf>": the family of text with no font-family, registered as
+// family 0 so the engine can use it as its initial font_id
+// (GEA_EMBEDDED_DEFAULT_FONT_FAMILY_ID=0). An app @font-face of the same family
+// wins over the given file.
+const defaultFontFace = readOption("--default-font-face");
+if (defaultFontFace && !(runtimeTtfFonts && defaultFontFace.includes("=")))
+  fail("--default-font-face <family>=<ttf> requires --runtime-ttf-fonts");
 // Glyph rasterization supersampling. 4 (default) = antialiased coverage for
 // grayscale/color panels. 1 = sample at 1:1 = NO antialiasing = crisp binary
 // glyphs, which read better on 1-bit B/W e-paper than thresholded AA (every
@@ -130,6 +137,27 @@ function baselineCodepoints() {
   return codepoints;
 }
 
+// Text that arrives at run time -- a song title, a contact, a phone's name -- can
+// hold any letter, and nothing in the build can tell which. Its font says so with
+// CSS's own descriptor, and every atlas of the family then adds those characters
+// to the baseline, as far as the font has them:
+//
+//   @font-face { font-family: 'Inter'; src: url('inter.ttf'); unicode-range: U+00A1-017F, U+0400-045F }
+function parseUnicodeRange(value) {
+  const codepoints = new Set();
+  for (const part of value.split(",")) {
+    const range = part.trim().match(/^U\+([0-9a-f]{0,6}\?{0,6})(?:-([0-9a-f]{1,6}))?$/i);
+    if (!range || range[1] === "" || (range[2] && range[1].includes("?")))
+      fail(`invalid unicode-range: ${part.trim()}`);
+    const first = Number.parseInt(range[1].replaceAll("?", "0"), 16);
+    const last = Number.parseInt(range[2] ?? range[1].replaceAll("?", "f"), 16);
+    if (last < first || last > 0x10ffff) fail(`invalid unicode-range: ${part.trim()}`);
+    for (let codepoint = first; codepoint <= last; codepoint += 1)
+      if (codepoint >= 0x20 && (codepoint < 0x7f || codepoint > 0x9f)) codepoints.add(codepoint);
+  }
+  return codepoints;
+}
+
 // Every atlas carries that whole baseline, at every size the app asks for. A
 // glyph's area grows with the square of the size, so one display size can cost
 // more than all the body sizes together -- and its text is usually a closed set:
@@ -169,7 +197,7 @@ function mergeCharsets(a, b) {
   return new Set([...a, ...b]);
 }
 
-function findCssFiles(dir) {
+function findCssFiles(dir, pattern = /\.css$/) {
   const files = [];
   const stack = [dir];
   while (stack.length > 0) {
@@ -178,7 +206,7 @@ function findCssFiles(dir) {
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
       const full = path.join(current, entry.name);
       if (entry.isDirectory()) stack.push(full);
-      else if (entry.isFile() && entry.name.endsWith(".css")) files.push(full);
+      else if (entry.isFile() && pattern.test(entry.name)) files.push(full);
     }
   }
   files.sort();
@@ -352,34 +380,14 @@ function resolveLengthForCombo(value, width, height, dpr) {
   return null;
 }
 
-// Bake one atlas size per distinct resolved value across every configured
-// (viewport, DPR) combination. Each (width, height) pair is one board; absolute
-// px is viewport-independent (width/height fall back to 0 so it still resolves).
-// uniqueSizes drops non-positive (viewport-relative tokens with no viewport) and
-// duplicate sizes. This mirrors the runtime so each requested px hits an atlas.
-function parseFontSizes(value) {
-  const combos = viewportCombos();
-  const sizes = [];
-  for (const dpr of devicePixelRatios) {
-    for (const { width, height } of combos) {
-      const size = resolveLengthForCombo(value, width, height, dpr);
-      if (size !== null) sizes.push(size);
-    }
-  }
-  return uniqueSizes(sizes);
-}
-
-function parseFontShorthand(value) {
-  // Style/weight precede the required size; optional line-height follows it.
-  // Keep the family tail intact so quoted names and fallback lists use the
-  // same parser as an explicit font-family declaration.
+function parseFontShorthandFor(value, context) {
   const match = value.match(
     /(?:^|\s)([+]?(?:\d*\.)?\d+(?:px|pt|em|rem|vw|vh|vmin|vmax|%))(?:\s*\/\s*[^\s]+)?\s+(.+)$/i,
   );
   if (!match) return null;
   return {
     family: firstFontFamily(match[2]),
-    sizePxs: parseFontSizes(match[1]),
+    sizePxs: fontSizesFor(match[1], context),
   };
 }
 
@@ -451,7 +459,13 @@ function parseFontFaces(css, cssFile) {
         : null;
       if (embedded && !fs.existsSync(embedded))
         fail(`missing bitmap font source: ${embedded}`);
-      faces.push({ family, src: resolved, embedded });
+      const unicodeRange = block.match(/unicode-range\s*:\s*([^;]+)/i);
+      faces.push({
+        family,
+        src: resolved,
+        embedded,
+        codepoints: unicodeRange ? parseUnicodeRange(unicodeRange[1]) : null,
+      });
     }
   }
   return faces;
@@ -463,6 +477,7 @@ function collectSourceFontFaces() {
   const sourceDirs = [appDir, path.join(process.cwd(), "components")];
   const fontFaces = new Map();
   fontFaces.embeddedSources = new Map();
+  fontFaces.codepoints = new Map();
   for (const dir of sourceDirs) {
     for (const file of findCssFiles(dir)) {
       const css = stripCssComments(fs.readFileSync(file, "utf8"));
@@ -471,6 +486,8 @@ function collectSourceFontFaces() {
           fontFaces.set(face.family, face.src);
           if (face.embedded)
             fontFaces.embeddedSources.set(face.family, face.embedded);
+          if (face.codepoints)
+            fontFaces.codepoints.set(face.family, face.codepoints);
         }
       }
     }
@@ -478,83 +495,457 @@ function collectSourceFontFaces() {
   return fontFaces;
 }
 
+// Every (viewport, DPR) the board renders at. Font sizes and media queries are
+// resolved once per context, so a rule that cannot apply on this board bakes
+// nothing.
+function fontContexts() {
+  const contexts = [];
+  for (const dpr of devicePixelRatios) {
+    for (const { width, height } of viewportCombos())
+      contexts.push({ width, height, dpr });
+  }
+  return contexts;
+}
+
+function fontSizesFor(value, context) {
+  const size = resolveLengthForCombo(
+    value,
+    context.width,
+    context.height,
+    context.dpr,
+  );
+  return size === null ? [] : uniqueSizes([size]);
+}
+
+// One media feature against a context: true, false, or null when the generator
+// cannot know (colour depth, monochrome, hover, ...). Widths are compared in CSS
+// px, the physical viewport divided by the DPR, as the runtime compares them.
+function evaluateMediaFeature(feature, context) {
+  const match = feature
+    .trim()
+    .toLowerCase()
+    .match(/^(min-|max-)?(width|height)\s*:\s*(\d+(?:\.\d+)?)(px|em|rem)?$/);
+  if (!match) return null;
+  const physical = match[2] === "width" ? context.width : context.height;
+  if (!physical || !context.dpr) return null;
+  const css = physical / context.dpr;
+  const limit = Number(match[3]) * (match[4] === "em" || match[4] === "rem" ? 16 : 1);
+  if (match[1] === "min-") return css >= limit;
+  if (match[1] === "max-") return css <= limit;
+  return css === limit;
+}
+
+function evaluateMediaQuery(query, context) {
+  let text = query.trim().toLowerCase();
+  if (text.startsWith("only ")) text = text.slice(5).trim();
+  if (text.startsWith("not ")) return null;
+  let result = true;
+  for (const part of text.split(/\s+and\s+/)) {
+    const term = part.trim();
+    let value;
+    if (term === "" || term === "all" || term === "screen") value = true;
+    else if (term === "print") value = false;
+    else if (term.startsWith("(") && term.endsWith(")"))
+      value = evaluateMediaFeature(term.slice(1, -1), context);
+    else value = null;
+    if (value === false) return false;
+    if (value === null) result = null;
+  }
+  return result;
+}
+
+// An at-rule prelude as a condition: `@media` lists are ORed; every other
+// block at-rule (`@supports`, `@layer`, `@keyframes`, ...) may apply.
+function evaluateAtRule(prelude, context) {
+  const match = prelude.match(/^@media\b(.*)$/is);
+  if (!match) return null;
+  let result = false;
+  for (const query of splitTopLevel(match[1], ",")) {
+    const value = evaluateMediaQuery(query, context);
+    if (value === true) return true;
+    if (value === null) result = null;
+  }
+  return result;
+}
+
+// Style rules in source order, each with the at-rule preludes around it.
+function cssStyleRules(css) {
+  const rules = [];
+  const stack = [];
+  let boundary = 0;
+  for (let i = 0; i < css.length; i++) {
+    const ch = css[i];
+    if (ch === ";") boundary = i + 1;
+    else if (ch === "}") {
+      stack.pop();
+      boundary = i + 1;
+    } else if (ch === "{") {
+      const prelude = css.slice(boundary, i).trim();
+      if (prelude.startsWith("@")) {
+        stack.push(prelude);
+        boundary = i + 1;
+        continue;
+      }
+      const close = css.indexOf("}", i + 1);
+      if (close < 0) break;
+      rules.push({
+        selector: prelude,
+        body: css.slice(i + 1, close),
+        atRules: [...stack],
+      });
+      i = close;
+      boundary = close + 1;
+    }
+  }
+  return rules;
+}
+
+function ruleApplies(rule, context) {
+  let result = true;
+  for (const prelude of rule.atRules) {
+    const value = evaluateAtRule(prelude, context);
+    if (value === false) return false;
+    if (value === null) result = null;
+  }
+  return result;
+}
+
+function parseFontDeclarations(body) {
+  const declarations = [];
+  for (const declaration of body.split(";")) {
+    const colon = declaration.indexOf(":");
+    if (colon <= 0) continue;
+    let value = declaration.slice(colon + 1).trim();
+    const important = /!\s*important\s*$/i.test(value);
+    if (important) value = value.replace(/!\s*important\s*$/i, "").trim();
+    declarations.push({
+      name: declaration.slice(0, colon).trim().toLowerCase(),
+      value,
+      important,
+    });
+  }
+  return declarations;
+}
+
+// The families and atlas sizes the app's CSS can ask for on this board.
+//
+// Rules are walked per (viewport, DPR) context in source order. A rule whose
+// media query cannot match the board is skipped. A rule that certainly applies
+// REPLACES the sizes earlier rules gave the same selector, because the same
+// selector later in the same file wins the cascade; a normal size after an
+// `!important` one loses outright. A rule whose condition the generator cannot evaluate
+// (`@media (monochrome)`, `@supports`) may or may not apply, so its sizes are
+// added to the earlier ones instead. A desktop size that a board's own
+// `@media (max-width: ...)` branch overrides therefore bakes no atlas there.
+// The app's element tree from the build IR (`gea-ir.json` beside the CSS):
+// every component template's elements with their static classes, the literal
+// classes a dynamic `class` slot can add, and literal inline font sizes and
+// families. List rows and conditional branches hang under their slot's
+// element; a component's root hangs under every element that mounts it. A root
+// nothing mounts sits under the document. Returns null without an IR.
+function fontElementGraph() {
+  const irPath = path.join(cssDir, "gea-ir.json");
+  if (!fs.existsSync(irPath)) return null;
+  let ir;
+  try {
+    ir = JSON.parse(fs.readFileSync(irPath, "utf8"));
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(ir?.components)) return null;
+  const elements = [];
+  const componentRoots = new Map();
+  const mountParents = new Map();
+  const literal = (expr) => {
+    const text = String(expr ?? "").trim();
+    if (/^[+]?(?:\d*\.)?\d+$/.test(text)) return `${text}px`;
+    const quoted = text.match(/^(['"`])([^'"`$]*)\1$/);
+    return quoted ? quoted[2].trim() : null;
+  };
+  const isTemplate = (value) => value && typeof value === "object" && typeof value.html === "string" && Array.isArray(value.slots);
+  const nestedTemplates = (value, found = []) => {
+    if (isTemplate(value)) found.push(value);
+    else if (Array.isArray(value)) for (const item of value) nestedTemplates(item, found);
+    else if (value && typeof value === "object") for (const item of Object.values(value)) nestedTemplates(item, found);
+    return found;
+  };
+  const build = (template, parents) => {
+    const roots = parseTemplateElements(template.html);
+    for (const root of roots) root.parents = parents;
+    const register = (element) => {
+      elements.push(element);
+      element.children.forEach(register);
+    };
+    roots.forEach(register);
+    const at = (walkKinds) => {
+      let element = roots[0] ?? null;
+      for (const step of walkKinds ?? []) {
+        if (!element || !("elem" in step)) break;
+        element = element.children[step.elem] ?? null;
+      }
+      return element;
+    };
+    for (const slot of template.slots) {
+      const element = at(slot.walkKinds);
+      if (!element) continue;
+      if (slot.kind === "style" && Array.isArray(slot.exprObjectFields)) {
+        for (const field of slot.exprObjectFields) {
+          if (field?.name === "fontSize") element.inlineSize = literal(field.expr);
+          else if (field?.name === "fontFamily") {
+            const value = literal(field.expr);
+            element.inlineFamily = value ? firstFontFamily(value) : null;
+          }
+        }
+      } else if (slot.kind === "class") {
+        const expr = String(slot.expr ?? "");
+        const strings = [...expr.matchAll(/(['"])((?:(?!\1).)*)\1/g)].map((match) => match[2]);
+        if (strings.length === 0 || expr.includes("${") || /\+/.test(expr)) element.open = true;
+        for (const value of strings) for (const name of value.split(/\s+/)) if (name) element.classes.add(name);
+      } else if (slot.kind === "mount" && slot.payload?.tag) {
+        if (!mountParents.has(slot.payload.tag)) mountParents.set(slot.payload.tag, []);
+        mountParents.get(slot.payload.tag).push(element);
+      }
+      for (const nested of nestedTemplates(slot.payload)) build(nested, [element]);
+    }
+    return roots;
+  };
+  for (const component of ir.components) {
+    if (!isTemplate(component.template)) continue;
+    componentRoots.set(component.exportName, build(component.template, null));
+  }
+  for (const [name, roots] of componentRoots) {
+    const parents = mountParents.get(name);
+    if (parents) for (const root of roots) root.parents = parents;
+  }
+  return { elements };
+}
+
+// Elements of a minified template: tags, `class` attributes, nesting.
+function parseTemplateElements(html) {
+  const voidTags = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
+  const roots = [];
+  const stack = [];
+  const tagPattern = /<!--[\s\S]*?-->|<\/([a-zA-Z][\w-]*)\s*>|<([a-zA-Z][\w-]*)((?:\s+[^\s=>\/]+(?:=(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>/g;
+  for (const match of html.matchAll(tagPattern)) {
+    if (match[0].startsWith("<!--")) continue;
+    if (match[1]) {
+      const name = match[1].toLowerCase();
+      while (stack.length) if (stack.pop().tag === name) break;
+      continue;
+    }
+    const tag = match[2].toLowerCase();
+    const classAttr = (match[3] ?? "").match(/\sclass=(?:"([^"]*)"|'([^']*)'|([^\s>]+))/);
+    const element = {
+      tag,
+      classes: new Set((classAttr ? classAttr[1] ?? classAttr[2] ?? classAttr[3] : "").split(/\s+/).filter(Boolean)),
+      children: [],
+      parents: null,
+      parent: stack[stack.length - 1] ?? null,
+    };
+    if (element.parent) {
+      element.parent.children.push(element);
+      element.parents = [element.parent];
+    } else roots.push(element);
+    if (!match[4] && !voidTags.has(tag)) stack.push(element);
+  }
+  return roots;
+}
+
+// Which elements a selector can style, judged on its last compound selector
+// (tag and classes; pseudo-classes ignored). That over-matches descendant and
+// state selectors, which only ever bakes a size for one family too many. An id
+// or attribute selector, or an element whose classes are computed, matches.
+function selectorMatcher(selector) {
+  const compound = selector.trim().split(/\s*[\s>+~]\s*/).pop() ?? "";
+  const bare = compound.replace(/::?[\w-]+(\([^)]*\))?/g, "");
+  if (/[#\[]/.test(bare)) return () => true;
+  const tag = bare.match(/^([a-zA-Z][\w-]*|\*)/)?.[1]?.toLowerCase() ?? null;
+  const classes = [...bare.matchAll(/\.([\w-]+)/g)].map((match) => match[1]);
+  const document = tag === "html" || tag === "body" || /:root\b/.test(compound);
+  return (element) => {
+    if (element === "document") return document;
+    if (document) return false;
+    if (element.open) return true;
+    if (tag && tag !== "*" && tag !== element.tag) return false;
+    return classes.every((name) => element.classes.has(name));
+  };
+}
+
+// The families an element's text can be drawn in: its own family rules and
+// inline family, else its parents'. At the document it is whatever html/body/
+// :root name, else the default face. null = unknowable (bake for all).
+function familyResolver(graph, familySelectors, defaultFamily) {
+  const matchers = [...familySelectors].map(([selector, families]) => ({ matches: selectorMatcher(selector), families }));
+  const documentFamilies = new Set();
+  for (const { matches, families } of matchers)
+    if (matches("document")) for (const family of families) documentFamilies.add(family);
+  if (documentFamilies.size === 0 && defaultFamily) documentFamilies.add(defaultFamily);
+  const memo = new Map();
+  const resolve = (element) => {
+    if (memo.has(element)) return memo.get(element);
+    memo.set(element, new Set());  // a mount cycle contributes nothing
+    let result;
+    const own = new Set();
+    if (element.inlineFamily) own.add(element.inlineFamily);
+    for (const { matches, families } of matchers)
+      if (matches(element)) for (const family of families) own.add(family);
+    if (element.open && matchers.length > 0) result = null;
+    else if (own.size > 0) result = own;
+    else if (!element.parents) result = documentFamilies;
+    else {
+      result = new Set();
+      for (const parent of element.parents) {
+        const families = resolve(parent);
+        if (families === null) {
+          result = null;
+          break;
+        }
+        for (const family of families) result.add(family);
+      }
+    }
+    memo.set(element, result);
+    return result;
+  };
+  return resolve;
+}
+
+function defaultFamilyName() {
+  if (!defaultFontFace || !defaultFontFace.includes("=")) return null;
+  return defaultFontFace.slice(0, defaultFontFace.indexOf("="));
+}
+
 function collectUsedFontTuples(fontFaces) {
   const tuples = new Map();
   const usedFamilies = new Set();
   const inheritedSizes = new Map();
+  // selector -> families it names; selector -> sizes it sets with no family.
+  const familySelectors = new Map();
+  const inheritedBySelector = new Map();
+  const rememberInherited = (sizePx, charset) => {
+    inheritedSizes.set(
+      sizePx,
+      inheritedSizes.has(sizePx)
+        ? mergeCharsets(inheritedSizes.get(sizePx), charset)
+        : charset,
+    );
+  };
+  const contexts = fontContexts();
   for (const file of findCssFiles(cssDir)) {
-    const css = stripCssComments(fs.readFileSync(file, "utf8"));
-    const selectorStates = new Map();
-    const ruleRe = /([^{}]+)\{([^{}]*)\}/g;
-    let match;
-    while ((match = ruleRe.exec(css)) !== null) {
-      const selector = match[1].trim();
-      if (selector.startsWith("@")) continue;
-      const selectors = fontCssSelectors(selector);
-      if (selectors.length === 0) continue;
-      let family = null;
-      let sizePxs = null;
-      let charset = null;
-      for (const declaration of match[2].split(";")) {
-        const colon = declaration.indexOf(":");
-        if (colon <= 0) continue;
-        const name = declaration.slice(0, colon).trim().toLowerCase();
-        const value = declaration.slice(colon + 1).trim();
-        if (name === "font-family") family = firstFontFamily(value);
-        else if (name === "font-size") sizePxs = parseFontSizes(value);
-        else if (name === "font") {
-          const shorthand = parseFontShorthand(value);
-          if (shorthand) {
-            family = shorthand.family;
-            sizePxs = shorthand.sizePxs;
+    const rules = cssStyleRules(stripCssComments(fs.readFileSync(file, "utf8")))
+      .map((rule) => ({
+        ...rule,
+        selectors: fontCssSelectors(rule.selector),
+        declarations: parseFontDeclarations(rule.body),
+      }))
+      .filter((rule) => rule.selectors.length > 0);
+    for (const context of contexts) {
+      const selectorStates = new Map();
+      for (const rule of rules) {
+        const applies = ruleApplies(rule, context);
+        if (applies === false) continue;
+        let family = null;
+        let sizePxs = null;
+        let important = false;
+        let charset = null;
+        for (const { name, value, important: flag } of rule.declarations) {
+          if (name === "font-family") family = firstFontFamily(value);
+          else if (name === "font-size") {
+            sizePxs = fontSizesFor(value, context);
+            important = flag;
+          } else if (name === "font") {
+            const shorthand = parseFontShorthandFor(value, context);
+            if (shorthand) {
+              family = shorthand.family;
+              sizePxs = shorthand.sizePxs;
+              important = flag;
+            }
+          } else if (name === "--gea-font-charset")
+            charset = parseFontCharset(value);
+        }
+        for (const selector of rule.selectors) {
+          const state = selectorStates.get(selector) ?? {
+            families: new Set(),
+            sizes: new Map(),
+            important: false,
+          };
+          if (family) state.families.add(family);
+          // Only a rule that names a size has an opinion about that size's
+          // atlas. A rule on the same selector that just sets a colour must not
+          // widen or replace it.
+          // A normal declaration never beats an earlier `!important` one.
+          if (sizePxs && !(state.important && !important)) {
+            if (applies === true) {
+              state.sizes = new Map();
+              state.important = important;
+            }
+            for (const sizePx of sizePxs) {
+              state.sizes.set(
+                sizePx,
+                state.sizes.has(sizePx)
+                  ? mergeCharsets(state.sizes.get(sizePx), charset)
+                  : charset,
+              );
+            }
           }
-        } else if (name === "--gea-font-charset")
-          charset = parseFontCharset(value);
-      }
-      // Accumulate every family/size a selector is ever assigned: repeated
-      // rules are usually media-query branches (the block regex sees through
-      // `@media { ... }` wrappers), and the generator can't evaluate media
-      // conditions, so every branch needs an atlas.
-      for (const selector of selectors) {
-        const state = selectorStates.get(selector) ?? {
-          families: new Set(),
-          sizePxs: new Set(),
-          charset: undefined,
-        };
-        if (family) state.families.add(family);
-        // Only a rule that names a size has an opinion about that size's atlas.
-        // A rule on the same selector that just sets a colour must not widen it.
-        if (sizePxs) {
-          for (const sizePx of sizePxs) state.sizePxs.add(sizePx);
-          state.charset =
-            state.charset === undefined
-              ? charset
-              : mergeCharsets(state.charset, charset);
+          selectorStates.set(selector, state);
         }
-        selectorStates.set(selector, state);
       }
-    }
-    for (const state of selectorStates.values()) {
-      const charset = state.charset ?? null;
-      for (const family of state.families) {
-        if (fontFaces.has(family)) usedFamilies.add(family);
-        rememberFontTuples(
-          tuples,
-          fontFaces,
-          family,
-          [...state.sizePxs],
-          charset,
-        );
-      }
-      if (state.families.size === 0) {
-        for (const sizePx of state.sizePxs) {
-          const merged = inheritedSizes.has(sizePx)
-            ? mergeCharsets(inheritedSizes.get(sizePx), charset)
-            : charset;
-          inheritedSizes.set(sizePx, merged);
+      for (const [selector, state] of selectorStates) {
+        for (const family of state.families) {
+          if (fontFaces.has(family)) usedFamilies.add(family);
+          if (state.sizes.size === 0)
+            rememberFontTuples(tuples, fontFaces, family, [], null);
+          for (const [sizePx, charset] of state.sizes)
+            rememberFontTuples(tuples, fontFaces, family, [sizePx], charset);
+          if (!familySelectors.has(selector)) familySelectors.set(selector, new Set());
+          familySelectors.get(selector).add(family);
+        }
+        if (state.families.size === 0 && state.sizes.size > 0) {
+          const sizes = inheritedBySelector.get(selector) ?? new Map();
+          for (const [sizePx, charset] of state.sizes)
+            sizes.set(sizePx, sizes.has(sizePx) ? mergeCharsets(sizes.get(sizePx), charset) : charset);
+          inheritedBySelector.set(selector, sizes);
         }
       }
     }
+  }
+  // A family-less size (a CSS rule, or an inline JSX `style={{ fontSize }}`)
+  // takes its family from the element it lands on: that element's own family
+  // rules, else its parent's, up to the document. The build IR has every
+  // component's element tree, so pair each such size with the families of the
+  // elements it actually reaches. Whatever the tree cannot answer (a computed
+  // class name, a selector no static element matches, no IR at all) falls back
+  // to every family the app uses, so nothing that is drawn goes unbaked.
+  const graph = fontElementGraph();
+  const resolveFamilies = graph
+    ? familyResolver(graph, familySelectors, defaultFamilyName())
+    : null;
+  const bakeFor = (families, sizes) => {
+    if (families === null) {
+      for (const [sizePx, charset] of sizes) rememberInherited(sizePx, charset);
+      return;
+    }
+    for (const family of families)
+      for (const [sizePx, charset] of sizes)
+        rememberFontTuples(tuples, fontFaces, family, [sizePx], charset);
+  };
+  for (const [selector, sizes] of inheritedBySelector) {
+    const matcher = selectorMatcher(selector);
+    const elements = graph ? graph.elements.filter((element) => matcher(element)) : [];
+    if (!resolveFamilies || elements.length === 0) {
+      bakeFor(null, sizes);
+      continue;
+    }
+    for (const element of elements) bakeFor(resolveFamilies(element), sizes);
+  }
+  for (const element of graph?.elements ?? []) {
+    if (!element.inlineSize) continue;
+    const sizes = new Map();
+    for (const context of contexts)
+      for (const sizePx of fontSizesFor(element.inlineSize, context)) sizes.set(sizePx, null);
+    if (sizes.size === 0) continue;
+    if (element.inlineFamily && fontFaces.has(element.inlineFamily)) usedFamilies.add(element.inlineFamily);
+    bakeFor(resolveFamilies(element), sizes);
   }
   // A font-size on a selector that never declares font-family applies to text
   // whose family is inherited from an ancestor element. Which ancestor is
@@ -605,6 +996,7 @@ function rasterizeFont(
   sizePx,
   fontId,
   charset,
+  declared,
 ) {
   const fontBuffer = fs.readFileSync(fontPath);
   const arrayBuffer = fontBuffer.buffer.slice(
@@ -623,9 +1015,17 @@ function rasterizeFont(
   const codepoints = charset
     ? [...charset].sort((a, b) => a - b)
     : baselineCodepoints();
+  if (!charset && declared) {
+    const baseline = new Set(codepoints);
+    for (const cp of [...declared].sort((a, b) => a - b))
+      if (!baseline.has(cp) && font.charToGlyphIndex(String.fromCodePoint(cp)) !== 0)
+        codepoints.push(cp);
+  }
 
+  const sourceGlyphs = [];
   for (const cp of codepoints) {
     const glyph = font.charToGlyph(String.fromCodePoint(cp));
+    sourceGlyphs.push(glyph);
     const advance = Math.round((glyph.advanceWidth ?? 0) * scale);
     const bounds = glyph.getBoundingBox();
     const x0 = Math.floor(bounds.x1 * scale);
@@ -660,6 +1060,29 @@ function rasterizeFont(
     glyphBitmaps.push({ data: bitmap, width: gw, height: gh });
   }
 
+  const kerning = kerningPairsFor(font, codepoints, sourceGlyphs, scale);
+  // The runtime applies a pair only on top of a 1/16 px advance, so a kerned
+  // font carries both; an unkerned one (every monospace face) stays as it was.
+  if (kerning.length > 0) {
+    for (let i = 0; i < glyphs.length; i += 1)
+      glyphs[i].advance16 = advance16For(sourceGlyphs[i].advanceWidth, scale);
+  }
+
+  if (atlasBits === 8) {
+    const packed = packedFont(glyphs, glyphBitmaps, sourceGlyphs, kerning, scale);
+    if (packed)
+      return {
+        id: fontId,
+        family,
+        familyId,
+        sizePx,
+        lineHeight,
+        ascender,
+        descender,
+        ...packed,
+      };
+  }
+
   const { atlasWidth, atlasHeight } = packGlyphAtlas(glyphs);
   if (atlasWidth === 0 || atlasHeight === 0) {
     return {
@@ -675,6 +1098,7 @@ function rasterizeFont(
       atlasHeight: 1,
       atlasBits,
       atlasData: new Uint8Array(1),
+      kerning,
     };
   }
 
@@ -712,7 +1136,156 @@ function rasterizeFont(
       atlasBits === 2
         ? packLevelsTo2Bit(atlasData, atlasWidth, atlasHeight)
         : atlasData,
+    kerning,
   };
+}
+
+// A 1/16 px advance whose runtime rounding, (advance16 + 8) >> 4, lands on the
+// same whole pixel as the font's own rounded advance. Rounding twice can push
+// a fraction just under one half up a pixel; one sixteenth off keeps the
+// layout every board had before advances carried sixteenths.
+function advance16For(advanceWidth, scale) {
+  const exact = (advanceWidth ?? 0) * scale;
+  let advance16 = Math.round(exact * 16);
+  if ((advance16 + 8) >> 4 > Math.round(exact)) advance16 -= 1;
+  return advance16;
+}
+
+// The packed form (PackedGlyph in graphics/font.h): each glyph's own tight box
+// at 4 bits per pixel in one flat byte stream, an 8-byte record per glyph,
+// codepoints as ranges, kerning as class tables. Returns null when any value
+// does not fit the packed fields (a huge display size): that font keeps the
+// wide form, so every font still bakes.
+function packedFont(glyphs, glyphBitmaps, sourceGlyphs, kerning, scale) {
+  const order = glyphs
+    .map((glyph, index) => index)
+    .sort((a, b) => glyphs[a].codepoint - glyphs[b].codepoint);
+  const bytes = [];
+  const records = [];
+  for (const index of order) {
+    const glyph = glyphs[index];
+    const bitmap = glyphBitmaps[index];
+    const advance16 = advance16For(sourceGlyphs[index].advanceWidth, scale);
+    const offset = bytes.length;
+    if (
+      offset >= 1 << 20 ||
+      advance16 < 0 || advance16 > 4095 ||
+      glyph.width > 255 || glyph.height > 255 ||
+      glyph.bearingX < -128 || glyph.bearingX > 127 ||
+      glyph.bearingY < -128 || glyph.bearingY > 127
+    )
+      return null;
+    const stride = (glyph.width + 1) >> 1;
+    for (let row = 0; row < glyph.height; row += 1) {
+      for (let byte = 0; byte < stride; byte += 1) {
+        const col = byte * 2;
+        const hi = Math.round(bitmap.data[row * glyph.width + col] / 17);
+        const lo = col + 1 < glyph.width
+          ? Math.round(bitmap.data[row * glyph.width + col + 1] / 17)
+          : 0;
+        bytes.push((hi << 4) | lo);
+      }
+    }
+    records.push({
+      codepoint: glyph.codepoint,
+      offset,
+      advance16,
+      width: glyph.width,
+      height: glyph.height,
+      bearingX: glyph.bearingX,
+      bearingY: glyph.bearingY,
+    });
+  }
+  if (bytes.length >= 1 << 20) return null;
+  const ranges = [];
+  records.forEach((record, index) => {
+    const last = ranges[ranges.length - 1];
+    if (last && last.first + last.count === record.codepoint && last.count < 65535) last.count += 1;
+    else ranges.push({ first: record.codepoint, count: 1, index });
+  });
+  if (records.length > 65535) return null;
+  return {
+    packed: true,
+    glyphs: records,
+    ranges,
+    atlasWidth: Math.max(bytes.length, 1),
+    atlasHeight: 1,
+    atlasBits: 4,
+    atlasData: Uint8Array.from(bytes.length ? bytes : [0]),
+    ...packedKerning(records, kerning),
+  };
+}
+
+// Class-based kerning (the layout LVGL uses): glyphs whose kerning row is
+// identical share a left class, identical columns share a right class, and one
+// byte per (left class, right class) holds the adjustment in 1/16 px >> shift.
+// The shift is the smallest that fits every value in a signed byte. When the
+// class tables would not be smaller than the pair list, or a side needs more
+// than 255 classes, the font keeps the pair list.
+function packedKerning(records, kerning) {
+  if (kerning.length === 0) return { kerning: [] };
+  const indexOf = new Map(records.map((record, index) => [record.codepoint, index]));
+  let maxAbs = 0;
+  for (const pair of kerning) maxAbs = Math.max(maxAbs, Math.abs(pair.adjustment16));
+  let shift = 0;
+  while (Math.round(maxAbs / (1 << shift)) > 127) shift += 1;
+  const count = records.length;
+  const rows = Array.from({ length: count }, () => new Map());
+  for (const pair of kerning) {
+    const value = Math.round(pair.adjustment16 / (1 << shift));
+    if (value !== 0) rows[indexOf.get(pair.left)].set(indexOf.get(pair.right), value);
+  }
+  const rowKey = (row) => [...row].sort((a, b) => a[0] - b[0]).join(";");
+  const leftClassOf = new Map();
+  const leftClass = rows.map((row) => {
+    const key = rowKey(row);
+    if (!leftClassOf.has(key)) leftClassOf.set(key, leftClassOf.size);
+    return leftClassOf.get(key);
+  });
+  const leftRows = [];
+  rows.forEach((row, index) => { leftRows[leftClass[index]] ??= row; });
+  const rightClassOf = new Map();
+  const rightClass = records.map((record, right) => {
+    const key = leftRows.map((row) => row.get(right) ?? 0).join(",");
+    if (!rightClassOf.has(key)) rightClassOf.set(key, rightClassOf.size);
+    return rightClassOf.get(key);
+  });
+  const leftClasses = leftClassOf.size;
+  const rightClasses = rightClassOf.size;
+  const classBytes = 2 * count + leftClasses * rightClasses;
+  if (leftClasses > 255 || rightClasses > 255 || classBytes >= kerning.length * 12)
+    return { kerning };
+  const values = new Int8Array(leftClasses * rightClasses);
+  rows.forEach((row, left) => {
+    for (const [right, value] of row)
+      values[leftClass[left] * rightClasses + rightClass[right]] = value;
+  });
+  return {
+    kerning: [],
+    kernClasses: { leftClass, rightClass, values: [...values], rightClasses, shift },
+  };
+}
+
+// Every pair of baked glyphs the font kerns (legacy `kern` table or GPOS pair
+// adjustment, whichever opentype.js resolves), in 1/16 px at this size, sorted
+// by (left, right) for the runtime's binary search. Pairs that round to zero
+// at this size are dropped: they would cost 12 bytes and change nothing.
+function kerningPairsFor(font, codepoints, sourceGlyphs, scale) {
+  const pairs = [];
+  for (let i = 0; i < codepoints.length; i += 1) {
+    const left = sourceGlyphs[i];
+    if (!left || left.index === 0) continue;
+    for (let j = 0; j < codepoints.length; j += 1) {
+      const right = sourceGlyphs[j];
+      if (!right || right.index === 0) continue;
+      const value = font.getKerningValue(left, right);
+      if (!value) continue;
+      const adjustment16 = Math.round(value * scale * 16);
+      if (adjustment16 !== 0)
+        pairs.push({ left: codepoints[i], right: codepoints[j], adjustment16 });
+    }
+  }
+  return pairs.sort((a, b) => a.left - b.left || a.right - b.right);
 }
 
 // Offline quantization of 8-bit supersampled coverage to the four levels of a
@@ -809,6 +1382,8 @@ function rasterizeGlyph(cmds, bitmap, gw, gh, x0, y0) {
   const segments = pathCommandsToSegments(cmds, x0, y0);
   const maxEdgesPerRow = 128;
   const scanlines = new Float32Array(ssHeight * maxEdgesPerRow);
+  // Each crossing's direction: +1 where the outline goes down the row, -1 up.
+  const scanWinds = new Int8Array(ssHeight * maxEdgesPerRow);
   const scanCounts = new Int32Array(ssHeight);
 
   for (const [sx0, sy0, sx1, sy1] of segments) {
@@ -823,8 +1398,11 @@ function rasterizeGlyph(cmds, bitmap, gw, gh, x0, y0) {
       if ((hsy0 <= y && hsy1 > y) || (hsy1 <= y && hsy0 > y)) {
         const pos = hsx0 + ((y - hsy0) / (hsy1 - hsy0)) * (hsx1 - hsx0);
         const count = scanCounts[row];
-        if (count < maxEdgesPerRow)
-          scanlines[row * maxEdgesPerRow + scanCounts[row]++] = pos;
+        if (count < maxEdgesPerRow) {
+          scanlines[row * maxEdgesPerRow + count] = pos;
+          scanWinds[row * maxEdgesPerRow + count] = hsy1 > hsy0 ? 1 : -1;
+          scanCounts[row] = count + 1;
+        }
       }
     }
   }
@@ -832,9 +1410,24 @@ function rasterizeGlyph(cmds, bitmap, gw, gh, x0, y0) {
   for (let row = 0; row < ssHeight; row += 1) {
     const count = scanCounts[row];
     if (count < 2) continue;
-    const edges = Array.from(
-      scanlines.slice(row * maxEdgesPerRow, row * maxEdgesPerRow + count),
-    ).sort((a, b) => a - b);
+    const base = row * maxEdgesPerRow;
+    const crossings = [];
+    for (let i = 0; i < count; i += 1)
+      crossings.push([scanlines[base + i], scanWinds[base + i]]);
+    crossings.sort((a, b) => a[0] - b[0]);
+    // Nonzero winding, as fonts are drawn: a pixel is inside while the
+    // crossings to its left don't cancel out. Pairing sorted crossings
+    // (even-odd) left the overlap of two contours empty -- the square where
+    // Outfit's 1 meets its flag, the crossing of its 4 -- a hole in the glyph.
+    // Each span runs from where the winding leaves zero to where it returns.
+    const edges = [];
+    let winding = 0;
+    for (const [pos, wind] of crossings) {
+      const was = winding;
+      winding += wind;
+      if (was === 0 && winding !== 0) edges.push(pos);
+      else if (was !== 0 && winding === 0) edges.push(pos);
+    }
     for (let i = 0; i < edges.length - 1; i += 2) {
       // At 1:1 (no supersampling) ink a pixel only when its CENTER falls inside
       // the span — the standard 50% coverage rule — so glyphs keep their true
@@ -980,6 +1573,7 @@ function fontFunctionNames() {
       lookupFontFamily: "lookupFontFamily",
       lookupFontFamilyName: "lookupFontFamilyName",
       lookupRuntimeTtfFontForFamily: "lookupRuntimeTtfFontForFamily",
+      runtimeTtfDeclaredCodepoints: "runtimeTtfDeclaredCodepoints",
     };
   }
   return {
@@ -991,7 +1585,40 @@ function fontFunctionNames() {
     lookupFontFamily: `${symbolPrefix}_lookup_font_family`,
     lookupFontFamilyName: `${symbolPrefix}_lookup_font_family_name`,
     lookupRuntimeTtfFontForFamily: `${symbolPrefix}_lookup_runtime_ttf_font_for_family`,
+    runtimeTtfDeclaredCodepoints: `${symbolPrefix}_runtime_ttf_declared_codepoints`,
   };
+}
+
+// A runtime TTF slot rasterizes from the face at layout time, so it is not
+// limited to the characters a baked atlas holds -- but it can only cover the
+// codepoints it is told about. Hand it the same set a baked atlas would get: the
+// baseline plus every codepoint any `--gea-font-charset` or `unicode-range` names
+// (printable ASCII is always covered, so it is left out).
+let runtimeDeclaredCodepoints = [];
+
+function collectRuntimeDeclaredCodepoints(tuples, fontFaces) {
+  const codepoints = new Set(embeddedFontExtraCodepoints);
+  for (const declared of fontFaces.codepoints.values())
+    for (const codepoint of declared) codepoints.add(codepoint);
+  for (const tuple of tuples)
+    for (const codepoint of tuple.charset ?? []) codepoints.add(codepoint);
+  return [...codepoints]
+    .filter((codepoint) => codepoint > 0x7e)
+    .sort((a, b) => a - b);
+}
+
+function emitRuntimeDeclaredCodepoints(lines, names) {
+  const list = runtimeDeclaredCodepoints;
+  lines.push(
+    `static const int kRuntimeTtfDeclaredCodepoints[] = {${list.length > 0 ? list.map((cp) => `0x${cp.toString(16)}`).join(", ") : "0"}};`,
+  );
+  lines.push("");
+  lines.push(`const int *${names.runtimeTtfDeclaredCodepoints}(int *count)`);
+  lines.push("{");
+  lines.push(`    if (count) *count = ${list.length};`);
+  lines.push("    return kRuntimeTtfDeclaredCodepoints;");
+  lines.push("}");
+  lines.push("");
 }
 
 function emitEmptyFontLookup(lines, names) {
@@ -1030,6 +1657,68 @@ function emitEmptyFontLookup(lines, names) {
   lines.push("");
 }
 
+function emitPackedFont(lines, font) {
+  const ns = "gea::framework::graphics";
+  const id = font.id;
+  lines.push(`static const ${ns}::PackedGlyph font_glyphs_${id}[${font.glyphs.length}] = {`);
+  for (const glyph of font.glyphs) {
+    const offsetAdvance = ((glyph.advance16 << 20) | glyph.offset) >>> 0;
+    lines.push(
+      `    { 0x${offsetAdvance.toString(16)}u, ${glyph.width}, ${glyph.height}, ${glyph.bearingX}, ${glyph.bearingY} },  // U+${glyph.codepoint.toString(16).toUpperCase().padStart(4, "0")}`,
+    );
+  }
+  lines.push("};");
+  lines.push(`static const ${ns}::PackedGlyphRange font_ranges_${id}[${font.ranges.length}] = {`);
+  for (const range of font.ranges)
+    lines.push(`    { ${range.first}, ${range.count}, ${range.index} },`);
+  lines.push("};");
+  const fields = [
+    `.id = ${id}`,
+    `.sizePx = ${font.sizePx}`,
+    `.lineHeight = ${font.lineHeight}`,
+    `.ascender = ${font.ascender}`,
+    `.descender = ${font.descender}`,
+    `.glyphCount = ${font.glyphs.length}`,
+    `.atlasWidth = ${font.atlasWidth}`,
+    `.atlasHeight = 1`,
+    `.atlas = ${font.atlasSymbol}`,
+    `.atlasBits = 4`,
+  ];
+  if (font.kerning.length > 0) {
+    lines.push(`static const ${ns}::FontKerningPair font_kerning_${id}[${font.kerning.length}] = {`);
+    for (const pair of font.kerning)
+      lines.push(`    { ${pair.left}, ${pair.right}, ${pair.adjustment16} },`);
+    lines.push("};");
+    fields.push(`.kerningCount = ${font.kerning.length}`, `.kerning = font_kerning_${id}`);
+  }
+  fields.push(
+    `.packedGlyphs = font_glyphs_${id}`,
+    `.packedRanges = font_ranges_${id}`,
+    `.packedRangeCount = ${font.ranges.length}`,
+  );
+  const classes = font.kernClasses;
+  if (classes) {
+    const byteRows = (name, type, values) => {
+      lines.push(`static const ${type} ${name}[${values.length}] = {`);
+      for (let i = 0; i < values.length; i += 32)
+        lines.push(`    ${values.slice(i, i + 32).join(", ")},`);
+      lines.push("};");
+    };
+    byteRows(`font_kern_left_${id}`, "std::uint8_t", classes.leftClass);
+    byteRows(`font_kern_right_${id}`, "std::uint8_t", classes.rightClass);
+    byteRows(`font_kern_values_${id}`, "std::int8_t", classes.values);
+    fields.push(
+      `.kernLeftClass = font_kern_left_${id}`,
+      `.kernRightClass = font_kern_right_${id}`,
+      `.kernValues = font_kern_values_${id}`,
+      `.kernRightClasses = ${classes.rightClasses}`,
+      `.kernShift = ${classes.shift}`,
+    );
+  }
+  lines.push(`static const RasterizedFontData font_data_${id} = { ${fields.join(", ")} };`);
+  lines.push("");
+}
+
 function generatedCpp(fonts, families) {
   const names = fontFunctionNames();
   const lines = [
@@ -1048,6 +1737,7 @@ function generatedCpp(fonts, families) {
 
   if (fonts.length === 0) {
     emitEmptyFontLookup(lines, names);
+    emitRuntimeDeclaredCodepoints(lines, names);
     if (names.namespaceClose) lines.push(names.namespaceClose);
     lines.push("");
     return lines.join("\n");
@@ -1099,6 +1789,10 @@ function generatedCpp(fonts, families) {
   if (bundle) lines.push(...fileAssetLoader(bundle, 'prepareFontAssets'));
 
   for (const font of fonts) {
+    if (font.packed) {
+      emitPackedFont(lines, font);
+      continue;
+    }
     // `atlasBits` defaults to 8 in RasterizedFontData, so an 8-bit atlas leaves
     // the trailing initializer off entirely and keeps this TU byte-identical to
     // what every board generated before 2-bit atlases existed.
@@ -1114,9 +1808,9 @@ function generatedCpp(fonts, families) {
     lines.push("};");
     lines.push("");
 
+    const kerningCount = font.kerning?.length ?? 0;
     let importedFields = "";
-    if (font.importedBitmap) {
-      if (font.kerning.length > 0) {
+    if (kerningCount > 0) {
         lines.push(
           `static const gea::framework::graphics::FontKerningPair font_kerning_${font.id}[${font.kerning.length}] = {`,
         );
@@ -1125,11 +1819,14 @@ function generatedCpp(fonts, families) {
             `    { ${pair.left}, ${pair.right}, ${pair.adjustment16} },`,
           );
         lines.push("};");
-      }
-      importedFields = `, 8, ${font.kerning.length}, ${font.kerning.length ? `font_kerning_${font.id}` : "nullptr"}, true, ${font.fallbackCodepoint}`;
     }
+    const kerningFields = `${kerningCount}, ${kerningCount ? `font_kerning_${font.id}` : "nullptr"}`;
+    if (font.importedBitmap)
+      importedFields = `, 8, ${kerningFields}, true, ${font.fallbackCodepoint}`;
+    else if (kerningCount > 0)
+      importedFields = `, ${font.atlasBits}, ${kerningFields}`;
     lines.push(
-      `static const RasterizedFontData font_data_${font.id} = { ${font.id}, ${font.sizePx}, ${font.lineHeight}, ${font.ascender}, ${font.descender}, ${font.glyphs.length}, font_glyphs_${font.id}, ${font.atlasWidth}, ${font.atlasHeight}, ${font.atlasSymbol}${font.importedBitmap ? importedFields : atlasBitsInit} };`,
+      `static const RasterizedFontData font_data_${font.id} = { ${font.id}, ${font.sizePx}, ${font.lineHeight}, ${font.ascender}, ${font.descender}, ${font.glyphs.length}, font_glyphs_${font.id}, ${font.atlasWidth}, ${font.atlasHeight}, ${font.atlasSymbol}${font.importedBitmap || kerningCount > 0 ? importedFields : atlasBitsInit} };`,
     );
     lines.push("");
   }
@@ -1214,6 +1911,7 @@ function generatedCpp(fonts, families) {
   lines.push("    return nullptr;");
   lines.push("}");
   lines.push("");
+  emitRuntimeDeclaredCodepoints(lines, names);
   if (names.namespaceClose) lines.push(names.namespaceClose);
   lines.push("");
   return lines.join("\n");
@@ -1370,6 +2068,7 @@ function generatedRuntimeTtfCpp(runtimeFonts, families) {
   lines.push("    return nullptr;");
   lines.push("}");
   lines.push("");
+  emitRuntimeDeclaredCodepoints(lines, names);
   if (names.namespaceClose) lines.push(names.namespaceClose);
   lines.push("");
   return lines.join("\n");
@@ -1522,16 +2221,47 @@ function writeFileIfChanged(filePath, contents) {
   return changed;
 }
 
+function familiesNamedByBuild(fontFaces) {
+  const text = findCssFiles(cssDir, /\.(?:css|js)$/)
+    .map((file) => {
+      const source = fs.readFileSync(file, "utf8");
+      return file.endsWith(".css")
+        ? stripCssComments(source).replace(/@font-face\s*\{[^}]*\}/gi, "")
+        : source;
+    })
+    .join("\n");
+  return [...fontFaces.keys()].filter((family) =>
+    new RegExp(
+      `(?:^|[\\s"'\`,:(])${family.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*(?:$|["'\`,;)}!\\\\])`,
+      "m",
+    ).test(text),
+  );
+}
+
 function writeGeneratedFonts() {
   const fontFaces = collectSourceFontFaces();
+  const defaultFamily = defaultFontFace?.slice(0, defaultFontFace.indexOf("="));
+  if (defaultFamily && !fontFaces.has(defaultFamily))
+    fontFaces.set(
+      defaultFamily,
+      path.resolve(defaultFontFace.slice(defaultFamily.length + 1)),
+    );
   const tuples = collectUsedFontTuples(fontFaces);
+  runtimeDeclaredCodepoints = collectRuntimeDeclaredCodepoints(tuples, fontFaces);
   // Runtime fonts are selected at actual layout time, including CSS variables
   // and programmatic styles with no statically discoverable family/size tuple.
-  // Keep every explicitly declared local face; raster-only builds retain their
-  // existing tuple-pruned size/charset policy.
+  // Keep every declared local face whose family the built CSS (outside
+  // @font-face) or JS names anywhere; raster-only builds retain their existing
+  // tuple-pruned size/charset policy.
   const familyNames = runtimeTtfFonts
-    ? [...fontFaces.keys()].sort()
+    ? [...familiesNamedByBuild(fontFaces)].sort()
     : [...new Set(tuples.map((tuple) => tuple.family))].sort();
+  if (defaultFamily && !familyNames.includes(defaultFamily))
+    familyNames.push(defaultFamily);
+  if (defaultFamily) {
+    familyNames.splice(familyNames.indexOf(defaultFamily), 1);
+    familyNames.unshift(defaultFamily);
+  }
   const families = familyNames.map((name, id) => ({ id, name }));
   const familyIds = new Map(families.map((family) => [family.name, family.id]));
 
@@ -1572,6 +2302,7 @@ function writeGeneratedFonts() {
         tuple.sizePx,
         fontId++,
         tuple.charset,
+        fontFaces.codepoints.get(tuple.family),
       );
     });
   }

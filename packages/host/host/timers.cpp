@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "host/timers.h"
+#include "host/event_loop.h"
 #include "host/worker.h"
 
 #include "gea_perf_config.h"  // GEA_EMBEDDED_RAF_PERF (+ GEA_EMBEDDED_PERF master)
@@ -73,7 +74,7 @@ double nextTimerId()
 double normalizeDelayMs(double delayMs)
 {
 	if (!std::isfinite(delayMs) || delayMs < 0) return 0;
-	return delayMs;
+	return std::min(delayMs, 2147483647.0);
 }
 
 struct ScheduledTimer {
@@ -88,9 +89,15 @@ struct ScheduledTimer {
 
 class TimerScheduler {
 public:
+	// Function-local statics are read through an acquire-loaded pointer: on
+	// targets without hardware atomics (ESP32-S3) each guarded access takes an
+	// RTOS mutex, and these run on every frame.
 	static TimerScheduler &instance()
 	{
+		static std::atomic<TimerScheduler *> ready{nullptr};
+		if (auto *scheduler = ready.load(std::memory_order_acquire)) return *scheduler;
 		static TimerScheduler scheduler;
+		ready.store(&scheduler, std::memory_order_release);
 		return scheduler;
 	}
 
@@ -107,6 +114,7 @@ public:
 		std::lock_guard<std::mutex> lock(mutex_);
 		if (callbacksRejected()) return 0;
 		timers_.push_back(timer);
+		arm();
 		return timer->id;
 	}
 
@@ -116,13 +124,17 @@ public:
 		for (auto &timer : timers_) {
 			if (timer && timer->id == id) {
 				timer->active = false;
+				arm();
 				return;
 			}
 		}
 	}
 
-	void run(double timestampMs)
+	void run(double timestampMs, void (*checkpoint)() = nullptr)
 	{
+#ifdef ESP_PLATFORM
+		timestampMs = currentTimeMs();
+#endif
 		if (!std::isfinite(timestampMs)) timestampMs = currentTimeMs();
 		lastTimestampMs_ = timestampMs;
 
@@ -140,13 +152,18 @@ public:
 
 		for (auto &timer : due) {
 			if (scheduledCallbacksRetired.load(std::memory_order_acquire)) break;
-			if (timer->active && timer->callback) timer->callback();
+			if (timer->active && timer->callback) {
+				timer->callback();
+				if (checkpoint) checkpoint();
+			}
 
 			std::lock_guard<std::mutex> lock(mutex_);
 			timer->running = false;
 			if (!timer->active) continue;
 			if (timer->interval) {
-				timer->nextFireMs = timestampMs + std::max(1.0, timer->delayMs);
+				const double period = std::max(1.0, timer->delayMs);
+				// Skip missed ticks without accumulating scheduler jitter.
+				timer->nextFireMs += period * (1 + std::floor((timestampMs - timer->nextFireMs) / period));
 			} else {
 				timer->active = false;
 			}
@@ -164,13 +181,44 @@ public:
 				if (timer) timer->active = false;
 			}
 			retired.swap(timers_);
+			arm();
 		}
 	}
 
 private:
+	// One alarm per application, shared by every main-context timer. Only
+	// the application task inspects callbacks, even when cancellation races
+	// with an already queued alarm.
+#ifdef ESP_PLATFORM
+	esp_timer_handle_t alarm_ = nullptr;
+	double armedMs_ = std::numeric_limits<double>::infinity();
+#endif
+	void arm()
+	{
+#ifdef ESP_PLATFORM
+		double next = std::numeric_limits<double>::infinity();
+		for (const auto &t : timers_)
+			if (t->active && !t->running) next = std::min(next, t->nextFireMs);
+		if (next == armedMs_ && (!std::isfinite(next) || esp_timer_is_active(alarm_))) return;
+		if (alarm_) esp_timer_stop(alarm_);
+		armedMs_ = next;
+		if (!std::isfinite(next)) return;
+		if (!alarm_) {
+			esp_timer_create_args_t args{};
+			args.callback = [](void *) { wakeApplication(); };
+			args.name = "gea_deadline";
+			ESP_ERROR_CHECK(esp_timer_create(&args, &alarm_));
+		}
+		const double us = std::clamp(std::ceil(next * 1000 - nowUs()), 1.0, 2147483647000.0);
+		ESP_ERROR_CHECK(esp_timer_start_once(alarm_, static_cast<uint64_t>(us)));
+#endif
+	}
+
 	double currentTimeMs() const
 	{
+		#ifndef ESP_PLATFORM
 		if (std::isfinite(lastTimestampMs_)) return lastTimestampMs_;
+#endif
 		return static_cast<double>(nowUs()) / 1000.0;
 	}
 
@@ -185,6 +233,7 @@ private:
 			timers_.erase(
 				std::remove_if(timers_.begin(), timers_.end(), [](const auto &timer) { return !timer || (!timer->active && !timer->running); }),
 				timers_.end());
+			arm();
 		}
 	}
 
@@ -197,7 +246,11 @@ class AnimationFrameQueue {
 public:
 	static AnimationFrameQueue &instance()
 	{
+		// See TimerScheduler::instance().
+		static std::atomic<AnimationFrameQueue *> ready{nullptr};
+		if (auto *queue = ready.load(std::memory_order_acquire)) return *queue;
 		static AnimationFrameQueue queue;
+		ready.store(&queue, std::memory_order_release);
 		return queue;
 	}
 
@@ -279,11 +332,16 @@ private:
 	// call sites on this so the strings are only built when logging is actually on.
 	static bool debugLoggingEnabled()
 	{
-		static const bool enabled = [] {
+		// Constant-initialized, so no guard: -1 until the first read. Racing
+		// first reads compute the same value.
+		static std::atomic<signed char> enabled{-1};
+		signed char value = enabled.load(std::memory_order_relaxed);
+		if (value < 0) {
 			const char *p = std::getenv("GEA_RAF_DEBUG_LOG");
-			return p && p[0] != '\0';
-		}();
-		return enabled;
+			value = p && p[0] != '\0' ? 1 : 0;
+			enabled.store(value, std::memory_order_relaxed);
+		}
+		return value != 0;
 	}
 
 	void logDebug(const std::string &message)
@@ -341,14 +399,27 @@ double requestAnimationFrame(AnimationFrameCallback callback)
 	return AnimationFrameQueue::instance().request(std::move(callback));
 }
 
+void runEventLoopTasks(void (*checkpoint)())
+{
+	if (callbacksRejected()) return;
+	workers::Context::runMainPending();
+	if (checkpoint) checkpoint();
+	if (!callbacksRejected()) TimerScheduler::instance().run(nowUs() / 1000.0, checkpoint);
+}
+
 void runAnimationFrameCallbacks(AnimationFrameTimestamp timestampMs)
+{
+	runAnimationFrameCallbacks(timestampMs, nullptr);
+}
+
+void runAnimationFrameCallbacks(AnimationFrameTimestamp timestampMs, void (*checkpoint)())
 {
 	if (callbacksRejected()) return;
 	callbackStage.store("worker_callbacks", std::memory_order_relaxed);
 	workers::Context::runMainPending();
 	if (scheduledCallbacksRetired.load(std::memory_order_acquire)) { callbackStage.store("idle", std::memory_order_relaxed); return; }
 	callbackStage.store("timer_callbacks", std::memory_order_relaxed);
-	TimerScheduler::instance().run(static_cast<double>(timestampMs));
+	TimerScheduler::instance().run(static_cast<double>(timestampMs), checkpoint);
 	if (scheduledCallbacksRetired.load(std::memory_order_acquire)) { callbackStage.store("idle", std::memory_order_relaxed); return; }
 	callbackStage.store("animation_callbacks", std::memory_order_relaxed);
 	AnimationFrameQueue::instance().run(timestampMs);

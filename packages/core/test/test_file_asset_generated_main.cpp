@@ -1,4 +1,5 @@
 #include "graphics/font.h"
+#include <string>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -6,6 +7,7 @@
 
 namespace gea::platform::storage {
 bool ensureMounted() { return true; }
+std::string hostPath(const std::string &path) { return path; }
 } // namespace gea::platform::storage
 
 extern "C" bool gea_embedded_assets_prepare();
@@ -28,7 +30,7 @@ int main(int argc, char **argv) {
     return 0;
   assert(image == gea_asset_pixel_png);
   assert(length > 8 && std::memcmp(image, "\x89PNG\r\n\x1a\n", 8) == 0);
-  assert(font->atlasBits == 8 && font->sizePx == 20);
+  assert(font->atlasBits == 4 && font->packedGlyphs && font->atlasHeight == 1 && font->sizePx == 20);
   assert(font->glyphCount > 90);
   const auto size =
       static_cast<std::size_t>(font->atlasWidth * font->atlasHeight);

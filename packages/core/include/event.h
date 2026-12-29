@@ -6,7 +6,7 @@ enum class EventType {
 	Touch,
 	Frame,
 	Timeout,
-	SettingsToggle,
+	Async,
 };
 
 enum class TouchPhase {

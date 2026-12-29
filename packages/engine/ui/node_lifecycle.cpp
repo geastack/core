@@ -7,6 +7,10 @@
 #include <cstdlib>
 #include <new>
 #include <utility>
+
+#ifndef GEA_EMBEDDED_DEFAULT_FONT_FAMILY_ID
+#define GEA_EMBEDDED_DEFAULT_FONT_FAMILY_ID -1
+#endif
 #if defined(ESP_PLATFORM)
 #include "esp_heap_caps.h"
 #endif
@@ -194,7 +198,7 @@ constexpr ComputedStyle makeDefaultStyle()
 #if GEA_CSS_FONT_STRETCH
 	style.font_stretch = 1000;
 #endif
-	style.font_id = -1;
+	style.font_id = GEA_EMBEDDED_DEFAULT_FONT_FAMILY_ID;
 	style.font_size = 0;
 #if GEA_CSS_FONT_WEIGHT
 	style.font_weight = 400;
@@ -213,6 +217,9 @@ constexpr ComputedStyle makeDefaultStyle()
 #endif
 #if GEA_CSS_TEXT_TRANSFORM
 	style.text_transform = 0;
+#endif
+#if GEA_CSS_LETTER_SPACING
+	style.letter_spacing = 0;
 #endif
 #if GEA_CSS_WHITE_SPACE
 	style.white_space = 0;
@@ -429,6 +436,7 @@ void NodeLifecycle::init(Node *n, NodeType type)
 	n->render.previous_filter_blur_radius = 0;
 #endif
 	n->render.inline_baseline = 0;
+	n->render.inline_fragmented = 0;
 	n->render.dirty = 0;
 	n->render.canvas_pixels_only_dirty = 0;
 #if GEA_CSS_SCROLLING

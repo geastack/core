@@ -1,4 +1,5 @@
 #include "host/media.h"
+#include <string>
 #include "host/worker.h"
 
 #include <cassert>
@@ -15,8 +16,12 @@ namespace gea::host::media {
 void platform_attach_track(NativeMediaTrackHandle) { ++attached; }
 void platform_detach_track(NativeMediaTrackHandle) { ++detached; }
 }
+extern "C" void gea_host_media_release_program();
 #ifdef GEA_RTC_STANDALONE_MEDIA_TEST
-namespace gea::platform::storage { bool ensureMounted() { return false; } }
+namespace gea::platform::storage {
+bool ensureMounted() { return false; }
+std::string hostPath(const std::string &path) { return path; }
+}
 #endif
 
 int main() {
@@ -199,6 +204,27 @@ int main() {
   first.join(); second.join();
   gea::host::media::destroy_stream(concurrentStream);
   assert(left.read(output.data(), output.size()) == 0);
+
+  {
+    // A program switch ends what the departing program left open: its
+    // microphone is detached, its track ends, and a stale handle or reader it
+    // still holds afterwards does nothing.
+    const auto before = detached;
+    const auto stream = gea::host::media::get_user_media_audio();
+    const auto track = gea::host::media::stream_audio_track(stream);
+    gea::host::media::TrackPcmReader reader(track);
+    std::vector<std::int16_t> samples(64, 7);
+    gea::host::media::track_inject_pcm(track, samples.data(), samples.size());
+    gea_host_media_release_program();
+    assert(detached == before + 1);
+    assert(!gea::host::MediaStream(stream).active());
+    assert(gea::host::MediaStreamTrack(track).readyState() != "live");
+    std::vector<std::int16_t> out(64);
+    assert(reader.read(out.data(), out.size()) == 0);
+    gea::host::MediaStreamTrack(track).stop();
+    gea::host::media::destroy_stream(stream);
+    assert(detached == before + 1);
+  }
 
   std::puts("media lifecycle OK");
   return 0;

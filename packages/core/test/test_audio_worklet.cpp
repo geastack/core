@@ -1,4 +1,5 @@
 #include "host/audio.h"
+#include <string>
 #include "audio_stream.h"
 #include <array>
 #include <atomic>
@@ -17,6 +18,7 @@ const auto mainThread = std::this_thread::get_id();
 }
 namespace gea::platform::audio {
 std::uint64_t AudioSystem::playPcmStream(std::function<std::size_t(std::int16_t*, std::size_t)> pull) { return mixer.add(std::move(pull)); }
+std::uint64_t AudioSystem::playPcmStream(std::function<std::size_t(std::int16_t*, std::size_t)> pull, int channels) { return mixer.add(std::move(pull), channels); }
 void AudioSystem::stopPcmStream(std::uint64_t id) { mixer.remove(id); }
 bool AudioSystem::pcmStreamSettled(std::uint64_t id) { return mixer.settled(id); }
 void AudioSystem::flushPlayback() { ++flushes; }
@@ -33,7 +35,10 @@ namespace gea::host::media {
 void platform_attach_track(NativeMediaTrackHandle) {}
 void platform_detach_track(NativeMediaTrackHandle) {}
 }
-namespace gea::platform::storage { bool ensureMounted() { return false; } }
+namespace gea::platform::storage {
+bool ensureMounted() { return false; }
+std::string hostPath(const std::string &path) { return path; }
+}
 
 using namespace gea::host;
 struct Processor final : AudioWorkletProcessor {
@@ -75,6 +80,16 @@ struct Processor final : AudioWorkletProcessor {
   }
 };
 
+// A stereo output: its two channels reach the two sides of the device mix.
+struct StereoProcessor final : AudioWorkletProcessor {
+  bool process(const AudioWorkletBus& inputs, AudioWorkletBus& outputs, const AudioWorkletParameters&) override {
+    assert(inputs.empty() && outputs.size() == 1 && outputs[0].size() == 2);
+    for (auto& sample : outputs[0][0]) sample = 0.25f;
+    for (auto& sample : outputs[0][1]) sample = -0.25f;
+    return true;
+  }
+};
+
 template <typename Predicate> void until(const char* label, Predicate predicate) {
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
   while (std::chrono::steady_clock::now() < deadline) {
@@ -101,9 +116,20 @@ int main() {
     ++moduleRuns;
     audio_worklet::registerProcessor("capture", [] { return std::make_shared<Processor>(); });
   });
+  using gea::platform::audio::OutputSession;
+  assert(!OutputSession::active());
+  {
+    AudioContext first(24000.0), second(16000.0);
+    first.close();
+    first.close();
+    assert(OutputSession::active());
+  }
+  assert(!OutputSession::active());
   AudioContext context(24000.0);
+  assert(OutputSession::active());
   assert(context.baseLatency() == 0.16 && context.outputLatency() == 0.09);
   context.suspend();
+  assert(!OutputSession::active());
   assert(context.state() == "suspended" && context.sampleRate == 24000);
   context.audioWorklet.addModule("/capture.js");
   context.audioWorklet.addModule("/capture.js");
@@ -117,6 +143,7 @@ int main() {
   mic.fill(16384);
   media::track_inject_pcm(track.nativeHandle, mic.data(), mic.size());
   context.resume();
+  assert(OutputSession::active());
   until("capture", [] { return captures > 0; });
   std::array<std::int16_t, 1024> pcm{};
   until("output", [&] { return mixer.mix(pcm.data(), 512) > 0; });
@@ -127,11 +154,13 @@ int main() {
   // Recover a backlog larger than the former 100 ms discard threshold. Keep
   // the hardware mixer draining while every real resampled sample is counted.
   context.suspend();
+  assert(!OutputSession::active());
   source.disconnect(); source.connect(node);
   captureSamples = 0;
   std::array<std::int16_t, 2048> batch; batch.fill(16384);
   media::track_inject_pcm(track.nativeHandle, batch.data(), batch.size());
   context.resume();
+  assert(OutputSession::active());
   until("capture backlog retained", [&] {
     mixer.mix(pcm.data(), 512); mixer.didWrite(true);
     return captureSamples >= 3072; // Exactly 2048 hardware -> 3072 context samples.
@@ -162,7 +191,8 @@ int main() {
   const auto beforeCancellationCapture = captures.load();
   media::track_inject_pcm(track.nativeHandle, mic.data(), mic.size());
   until("capture after playback cancellation", [&] { return captures > beforeCancellationCapture; });
-  assert(mixer.mix(pcm.data(), 512) > 0);
+  // The capture counter moves before the processed block reaches the mixer.
+  until("playback after cancellation", [&] { return mixer.mix(pcm.data(), 512) > 0; });
   mixer.didWrite(true);
 
   // A port transferred to the worklet talks directly to a network realm. Main
@@ -188,11 +218,13 @@ int main() {
   source.disconnect();
   until("disconnect", [] { return !connectedInput; });
   context.suspend();
+  assert(!OutputSession::active());
   const auto time = double(context.currentTime);
   std::this_thread::sleep_for(std::chrono::milliseconds(12));
   assert(double(context.currentTime) == time);
   pcm.fill(0); assert(mixer.mix(pcm.data(), 512) == 0);
   context.resume();
+  assert(OutputSession::active());
   bool errored = false;
   bool handlerDestroyed = false;
   struct HandlerLifetime {
@@ -211,6 +243,7 @@ int main() {
   node.setOnProcessorError({});
   assert(handlerDestroyed);
   context.close(); context.close();
+  assert(!OutputSession::active());
   assert(context.state() == "closed" && !mixer.active());
   assert(destroyed == 1 && isolated);
   invalid = false;
@@ -225,6 +258,27 @@ int main() {
   other.close(); assert(destroyed == 2);
   track.stop(); media::destroy_stream(stream.nativeHandle);
   assert(isolated);
+
+  audio_worklet::registerModule("/stereo.js", [] {
+    audio_worklet::registerProcessor("stereo", [] { return std::make_shared<StereoProcessor>(); });
+  });
+  AudioContext stereoContext(24000.0);
+  stereoContext.audioWorklet.addModule("/stereo.js");
+  AudioWorkletNodeOptions stereoOptions;
+  stereoOptions.numberOfInputs = 0;
+  stereoOptions.outputChannelCount = 2;
+  AudioWorkletNode stereoNode(stereoContext, "stereo", stereoOptions);
+  stereoNode.connect(stereoContext.destination);
+  pcm.fill(0);
+  until("stereo output", [&] { return mixer.mix(pcm.data(), 512) > 0; });
+  assert(pcm[0] == 8192 && pcm[1] == -8192);
+  mixer.didWrite(true);
+  invalid = false;
+  stereoOptions.outputChannelCount = 3;
+  try { AudioWorkletNode three(stereoContext, "stereo", stereoOptions); } catch (const std::invalid_argument&) { invalid = true; }
+  assert(invalid);
+  stereoContext.close();
+  assert(!mixer.active());
   testAudioWorkletTypedBridge();
-  std::puts("audio worklet native task, typed bridge, PCM, direct ports and lifecycle: PASS");
+  std::puts("audio worklet native task, typed bridge, PCM, stereo output, direct ports and lifecycle: PASS");
 }

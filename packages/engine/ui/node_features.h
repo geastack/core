@@ -8,6 +8,10 @@
 #ifndef GEA_UI_INPUT_NODES
 #define GEA_UI_INPUT_NODES 1
 #endif
+// Without a <video> node the build omits the video host and its frame phase.
+#ifndef GEA_UI_VIDEO_NODES
+#define GEA_UI_VIDEO_NODES 1
+#endif
 
 // Generated from the whole-source class-token bound. Unknown programs retain
 // four inline entries. Overflow support is independent of this capacity.
@@ -25,6 +29,12 @@ static_assert(GEA_UI_CLASS_INLINE_TOKENS >= 1 && GEA_UI_CLASS_INLINE_TOKENS <= 4
 
 // Closed whole-source auxiliary-state proof. Unknown/older programs keep all
 // owners; callers cannot prune these through application manifest switches.
+// Inline <svg>: the element, its scene cache and the SVG paint properties in
+// RareStyle. The plugin proves absence (node-svg); unknown programs keep it.
+#ifndef GEA_UI_SVG
+#define GEA_UI_SVG 1
+#endif
+
 #ifndef GEA_UI_NODE_LISTENERS
 #define GEA_UI_NODE_LISTENERS 1
 #endif

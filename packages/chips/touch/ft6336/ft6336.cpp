@@ -41,17 +41,19 @@ bool ControllerCore::readMulti(RegisterBus &bus, MultiTouchSample &sample) {
 		return false;
 	}
 
-	int count = buf[0] & 0x0F;
-	if (count > kMaxTouchPoints) count = kMaxTouchPoints;
-	if (count <= 0) {
+	// An invalid status (including an all-ones bus read) is not two fingers.
+	const int count = buf[0] & 0x0F;
+	if (count == 0 || count > kMaxTouchPoints) {
 		sample.count = 0;
 		return false;
 	}
 
 	sample.count = count;
+	sample.id[0] = buf[3] >> 4;
 	sample.x[0] = ((buf[1] & 0x0F) << 8) | buf[2];
 	sample.y[0] = ((buf[3] & 0x0F) << 8) | buf[4];
 	if (count >= 2) {
+		sample.id[1] = buf[9] >> 4;
 		sample.x[1] = ((buf[7] & 0x0F) << 8) | buf[8];
 		sample.y[1] = ((buf[9] & 0x0F) << 8) | buf[10];
 	}

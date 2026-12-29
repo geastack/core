@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "internal.h"
+#include "node.h"
 #include "state_init.h"
 #include "renderer_features.h"
 #include "style_values.h"
@@ -75,13 +76,8 @@ void appendAlphaCommand(uint8_t alpha, int bx, int by, int bw, int bh)
 	cmd->type = DisplayCommandType::SetAlpha;
 	cmd->bx = bx; cmd->by = by; cmd->bw = bw; cmd->bh = bh;
 	cmd->alpha.alpha = alpha;
-}
-
-uint16_t interpolateColor(uint16_t from, uint16_t to, int permille)
-{
-	if (permille <= 0) return from;
-	if (permille >= 1000) return to;
-	return gea::framework::graphics::pixel::blend(to, from, (permille * 255 + 500) / 1000);
+	cmd->alpha.recordParentAlpha = alpha;
+	cmd->alpha.nodeId = -1;
 }
 
 uint8_t interpolateAlpha(uint8_t from, uint8_t to, int permille)
@@ -89,36 +85,6 @@ uint8_t interpolateAlpha(uint8_t from, uint8_t to, int permille)
 	if (permille <= 0) return from;
 	if (permille >= 1000) return to;
 	return static_cast<uint8_t>((static_cast<int>(from) * (1000 - permille) + static_cast<int>(to) * permille + 500) / 1000);
-}
-
-uint16_t interpolatePremultipliedColor(uint16_t fromColor, uint8_t fromAlpha,
-                                       uint16_t toColor, uint8_t toAlpha,
-                                       int permille)
-{
-	if (permille <= 0) return fromColor;
-	if (permille >= 1000) return toColor;
-	int fr = 0, fg = 0, fb = 0, tr = 0, tg = 0, tb = 0;
-	gea::framework::graphics::pixel::unpackRgb565(fromColor, &fr, &fg, &fb);
-	gea::framework::graphics::pixel::unpackRgb565(toColor, &tr, &tg, &tb);
-	fr = (fr * 255 + 15) / 31;
-	fg = (fg * 255 + 31) / 63;
-	fb = (fb * 255 + 15) / 31;
-	tr = (tr * 255 + 15) / 31;
-	tg = (tg * 255 + 31) / 63;
-	tb = (tb * 255 + 15) / 31;
-	const int fromWeight = static_cast<int>(fromAlpha) * (1000 - permille);
-	const int toWeight = static_cast<int>(toAlpha) * permille;
-	const int weight = fromWeight + toWeight;
-	if (weight <= 0) return toColor;
-	const int r = (fr * fromWeight + tr * toWeight + weight / 2) / weight;
-	const int g = (fg * fromWeight + tg * toWeight + weight / 2) / weight;
-	const int b = (fb * fromWeight + tb * toWeight + weight / 2) / weight;
-	// Panel-endian-aware: framebuffer pixels are byte-swapped when
-	// GEA_EMBEDDED_PIXEL_PANEL_ENDIAN=1 (the endpoints above return the already
-	// byte-swapped stop colors). Emitting raw rgb565FromRgb888 here made the
-	// interpolated middle of transformed gradient faces land un-swapped → scrambled
-	// hues on device. fromRgb888 == rgb565FromRgb888 on host.
-	return gea::framework::graphics::pixel::fromRgb888(r, g, b);
 }
 
 int clampPermille(int value)
@@ -143,31 +109,6 @@ int stopRangePermille(int permille, int start, int end)
 	return ((permille - start) * 1000 + span / 2) / span;
 }
 
-uint16_t gradientColorAt(const Node &node, int permille)
-{
-	permille = clampPermille(permille);
-	const int toStop = gradientToStop(node);
-	if (rstyle(node.computedStyle()).bg_gradient_has_mid && rstyle(node.computedStyle()).bg_gradient_mid_stop > 0 && rstyle(node.computedStyle()).bg_gradient_mid_stop < toStop) {
-		const int stop = rstyle(node.computedStyle()).bg_gradient_mid_stop;
-		if (permille <= stop)
-			return interpolatePremultipliedColor(rstyle(node.computedStyle()).bg_gradient_from_color,
-			                                     rstyle(node.computedStyle()).bg_gradient_from_alpha,
-			                                     rstyle(node.computedStyle()).bg_gradient_mid_color,
-			                                     rstyle(node.computedStyle()).bg_gradient_mid_alpha,
-			                                     stopRangePermille(permille, 0, stop));
-		return interpolatePremultipliedColor(rstyle(node.computedStyle()).bg_gradient_mid_color,
-		                                     rstyle(node.computedStyle()).bg_gradient_mid_alpha,
-		                                     rstyle(node.computedStyle()).bg_gradient_to_color,
-		                                     rstyle(node.computedStyle()).bg_gradient_to_alpha,
-		                                     stopRangePermille(permille, stop, toStop));
-	}
-	return interpolatePremultipliedColor(rstyle(node.computedStyle()).bg_gradient_from_color,
-	                                     rstyle(node.computedStyle()).bg_gradient_from_alpha,
-	                                     rstyle(node.computedStyle()).bg_gradient_to_color,
-	                                     rstyle(node.computedStyle()).bg_gradient_to_alpha,
-	                                     stopRangePermille(permille, 0, toStop));
-}
-
 uint8_t gradientAlphaAt(const Node &node, int permille)
 {
 	permille = clampPermille(permille);
@@ -185,7 +126,7 @@ uint8_t gradientAlphaAt(const Node &node, int permille)
 	return interpolateAlpha(rstyle(node.computedStyle()).bg_gradient_from_alpha, rstyle(node.computedStyle()).bg_gradient_to_alpha, stopRangePermille(permille, 0, toStop));
 }
 
-void appendFillRectWithAlpha(int x, int y, int w, int h, uint16_t color, uint8_t alpha, uint8_t parentAlpha, int bx, int by, int bw, int bh)
+void appendFillRectWithAlpha(int x, int y, int w, int h, style_color_t color, uint8_t alpha, uint8_t parentAlpha, int bx, int by, int bw, int bh)
 {
 	const uint8_t effectiveAlpha = combineAlpha(parentAlpha, alpha);
 	if (effectiveAlpha != parentAlpha) appendAlphaCommand(effectiveAlpha, bx, by, bw, bh);
@@ -200,7 +141,7 @@ void appendFillRectWithAlpha(int x, int y, int w, int h, uint16_t color, uint8_t
 	if (effectiveAlpha != parentAlpha) appendAlphaCommand(parentAlpha, bx, by, bw, bh);
 }
 
-void appendFillRectRaw(int x, int y, int w, int h, uint16_t color, int bx, int by, int bw, int bh)
+void appendFillRectRaw(int x, int y, int w, int h, style_color_t color, int bx, int by, int bw, int bh)
 {
 	DisplayCommand *cmd = DisplayList::instance().append();
 	if (!cmd) return;
@@ -211,7 +152,7 @@ void appendFillRectRaw(int x, int y, int w, int h, uint16_t color, int bx, int b
 	cmd->fill.color = color;
 }
 
-void appendFillQuadWithAlpha(const int16_t *xs, const int16_t *ys, uint16_t color, uint8_t alpha, uint8_t parentAlpha,
+void appendFillQuadWithAlpha(const int16_t *xs, const int16_t *ys, style_color_t color, uint8_t alpha, uint8_t parentAlpha,
                              int bx, int by, int bw, int bh,
                              int lx = 0, int ly = 0, int lw = 0, int lh = 0, uint8_t reprojectMode = 0)
 {
@@ -237,7 +178,7 @@ void appendFillQuadWithAlpha(const int16_t *xs, const int16_t *ys, uint16_t colo
 	if (effectiveAlpha != parentAlpha) appendAlphaCommand(parentAlpha, bx, by, bw, bh);
 }
 
-void appendFillQuadRaw(const int16_t *xs, const int16_t *ys, uint16_t color, int bx, int by, int bw, int bh,
+void appendFillQuadRaw(const int16_t *xs, const int16_t *ys, style_color_t color, int bx, int by, int bw, int bh,
                        int lx = 0, int ly = 0, int lw = 0, int lh = 0, uint8_t reprojectMode = 0)
 {
 	DisplayCommand *cmd = DisplayList::instance().append();
@@ -258,7 +199,7 @@ void appendFillQuadRaw(const int16_t *xs, const int16_t *ys, uint16_t color, int
 	cmd->quad.reprojectMode = reprojectMode;
 }
 
-void appendFillQuadStrokeSegmentRaw(const int16_t *xs, const int16_t *ys, uint16_t color,
+void appendFillQuadStrokeSegmentRaw(const int16_t *xs, const int16_t *ys, style_color_t color,
                                     int bx, int by, int bw, int bh,
                                     float localX0, float localY0, float localX1, float localY1, float strokeWidth)
 {
@@ -285,7 +226,7 @@ void appendFillQuadStrokeSegmentRaw(const int16_t *xs, const int16_t *ys, uint16
 void boundsFromCorners(const int16_t *xs, const int16_t *ys, int *x0, int *y0, int *x1, int *y1);
 
 DisplayCommand *appendLinearGradientRectRaw(const Node &node, int x, int y, int w, int h,
-                                 uint16_t fromColor, uint16_t midColor, uint16_t toColor,
+                                 style_color_t fromColor, style_color_t midColor, style_color_t toColor,
                                  uint16_t midStop, uint16_t toStop, int16_t angle, uint8_t fromAlpha,
                                  uint8_t midAlpha, uint8_t toAlpha, uint8_t hasMid)
 {
@@ -353,19 +294,37 @@ DisplayCommand *appendRadialGradientRectRaw(const Node &node, int x, int y, int 
 	cmd->radialGradient.tr = node.computedStyle().border_radius[GEA_CSS_RADIUS_INDEX(1)];
 	cmd->radialGradient.br = node.computedStyle().border_radius[GEA_CSS_RADIUS_INDEX(2)];
 	cmd->radialGradient.bl = node.computedStyle().border_radius[GEA_CSS_RADIUS_INDEX(3)];
-	cmd->radialGradient.cxPermille = rstyle(node.computedStyle()).bg_radial_gradient_cx;
-	cmd->radialGradient.cyPermille = rstyle(node.computedStyle()).bg_radial_gradient_cy;
-	cmd->radialGradient.rxPermille = rstyle(node.computedStyle()).bg_radial_gradient_rx;
-	cmd->radialGradient.ryPermille = rstyle(node.computedStyle()).bg_radial_gradient_ry;
-	cmd->radialGradient.fromColor = rstyle(node.computedStyle()).bg_radial_gradient_from_color;
-	cmd->radialGradient.toColor = rstyle(node.computedStyle()).bg_radial_gradient_to_color;
-	cmd->radialGradient.stopPermille = rstyle(node.computedStyle()).bg_radial_gradient_stop;
+	const auto &r = rstyle(node.computedStyle());
+	cmd->radialGradient.cxPermille = r.bg_radial_gradient_cx;
+	cmd->radialGradient.cyPermille = r.bg_radial_gradient_cy;
+	cmd->radialGradient.rxPermille = r.bg_radial_gradient_rx;
+	cmd->radialGradient.ryPermille = r.bg_radial_gradient_ry;
+	cmd->radialGradient.fromColor = r.bg_radial_gradient_from_color;
+	cmd->radialGradient.toColor = r.bg_radial_gradient_to_color;
+	cmd->radialGradient.stopPermille = r.bg_radial_gradient_stop;
+	cmd->radialGradient.fromPermille = r.bg_radial_gradient_from_stop;
+	if ((r.bg_radial_gradient_units & kRadialGradientPxStops) && w > 0 && h > 0) {
+		// Absolute stops (centi-px from the centre). The rasterizer measures in
+		// permille of a radius relative to this box, so pick a radius R that
+		// covers the stops and express both stops and radii against it. The
+		// ellipse keeps its aspect; `circle` has equal radii in px.
+		const double toPx = r.bg_radial_gradient_stop / 100.0, fromPx = r.bg_radial_gradient_from_stop / 100.0;
+		const double aspect = (r.bg_radial_gradient_units & kRadialGradientCircle) || r.bg_radial_gradient_rx <= 0
+		    ? 1.0 : (static_cast<double>(h) * r.bg_radial_gradient_ry) / (static_cast<double>(w) * r.bg_radial_gradient_rx);
+		const double radius = std::max({toPx, static_cast<double>(w), static_cast<double>(h)});
+		auto permille = [](double v) { return static_cast<int>(std::min(32767.0, std::max(1.0, v + 0.5))); };
+		cmd->radialGradient.rxPermille = static_cast<int16_t>(permille(radius * 1000.0 / w));
+		cmd->radialGradient.ryPermille = static_cast<int16_t>(permille(radius * aspect * 1000.0 / h));
+		cmd->radialGradient.stopPermille = static_cast<uint16_t>(std::min(1000, permille(toPx * 1000.0 / radius)));
+		cmd->radialGradient.fromPermille = static_cast<uint16_t>(std::min<int>(cmd->radialGradient.stopPermille - 1,
+		    static_cast<int>(fromPx * 1000.0 / radius + 0.5)));
+	}
 	cmd->radialGradient.fromAlpha = rstyle(node.computedStyle()).bg_radial_gradient_from_alpha;
 	cmd->radialGradient.toAlpha = rstyle(node.computedStyle()).bg_radial_gradient_to_alpha;
 	return cmd;
 }
 
-void appendDrawLineRaw(int x0, int y0, int x1, int y1, uint16_t color)
+void appendDrawLineRaw(int x0, int y0, int x1, int y1, style_color_t color)
 {
 	DisplayCommand *cmd = DisplayList::instance().append();
 	if (!cmd) return;
@@ -385,7 +344,7 @@ void appendDrawLineRaw(int x0, int y0, int x1, int y1, uint16_t color)
 	cmd->line.color = color;
 }
 
-void appendStrokeSegmentBandRaw(float x0, float y0, float x1, float y1, float width, uint16_t color,
+void appendStrokeSegmentBandRaw(float x0, float y0, float x1, float y1, float width, style_color_t color,
                                 float localX0 = 0.0f, float localY0 = 0.0f,
                                 float localX1 = 0.0f, float localY1 = 0.0f,
                                 bool reprojectable = false)
@@ -688,7 +647,7 @@ void appendStrokeWithAlpha(const Node &node, uint8_t parentAlpha)
 		// Canvas::strokeRect is deliberately the fast one-pixel primitive. Route
 		// wider square CSS borders through the width-aware rounded-rect rasterizer
 		// with zero radii instead of silently collapsing border-width to 1px.
-		if (hasAnyRadius(node) || node.computedStyle().border_width > 1) {
+		if (hasAnyRadius(node) || uniformBorderWidth(node.computedStyle()) > 1) {
 			cmd->type = DisplayCommandType::StrokeRoundedRect;
 			cmd->strokeRoundedRect = {};
 			cmd->bx = node.layout.x; cmd->by = node.layout.y; cmd->bw = node.layout.width; cmd->bh = node.layout.height;
@@ -698,7 +657,7 @@ void appendStrokeWithAlpha(const Node &node, uint8_t parentAlpha)
 			cmd->strokeRoundedRect.tr = node.computedStyle().border_radius[GEA_CSS_RADIUS_INDEX(1)];
 			cmd->strokeRoundedRect.br = node.computedStyle().border_radius[GEA_CSS_RADIUS_INDEX(2)];
 			cmd->strokeRoundedRect.bl = node.computedStyle().border_radius[GEA_CSS_RADIUS_INDEX(3)];
-			cmd->strokeRoundedRect.lineWidth = node.computedStyle().border_width;
+			cmd->strokeRoundedRect.lineWidth = uniformBorderWidth(node.computedStyle());
 			resolvedBorderRadii8(node, cmd->strokeRoundedRect.rx8, cmd->strokeRoundedRect.ry8);
 			cmd->strokeRoundedRect.cssRadii = hasAnyPercentRadius(node);
 			for (int i = 0; i < 4; ++i)
@@ -885,6 +844,7 @@ public:
 		float transX = 0.0f, transY = 0.0f, transZ = 0.0f;
 		float matrix[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
 		bool prevValid = false;
+		bool perspective = false, diagonal = false;
 		float pOx = 0.0f, pOy = 0.0f;
 		float pTransX = 0.0f, pTransY = 0.0f, pTransZ = 0.0f;
 		float previousMatrix[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
@@ -966,6 +926,15 @@ public:
 
 	static void fillLinear(float *m, int rx, int ry, int rz, int sx, int sy, int sz = 1000)
 	{
+		// A translation or scale has no off-axis terms. Avoid building
+		// the basis through three zero-angle rotations per column.
+		if (!(rx || ry || rz)) {
+			std::fill(m, m + 9, 0.0f);
+			m[0] = sx * kInv1000f;
+			m[4] = sy * kInv1000f;
+			m[8] = sz * kInv1000f;
+			return;
+		}
 		const float ax = rx * kPiF * kInv1800f, ay = ry * kPiF * kInv1800f, az = rz * kPiF * kInv1800f;
 		const float sinX = sinf(ax), cosX = cosf(ax), sinY = sinf(ay), cosY = cosf(ay), sinZ = sinf(az), cosZ = cosf(az);
 		for (int column = 0; column < 3; ++column) {
@@ -977,6 +946,7 @@ public:
 
 	static Point3 listTranslation(Point3 shift, unsigned outerAxes, int rx, int ry, int rz)
 	{
+		if (!(rx || ry || rz)) return shift;
 		Point3 inner{(outerAxes & 1) ? 0.0f : shift.x, (outerAxes & 2) ? 0.0f : shift.y, (outerAxes & 4) ? 0.0f : shift.z};
 		float rotation[9]; fillLinear(rotation, rx, ry, rz, 1000, 1000);
 		inner = applyLinear(rotation, inner);
@@ -989,6 +959,12 @@ public:
 	static void composeIndividual(float *matrix, Point3 &shift, int angle, int axisX, int axisY, int axisZ,
 	                              int sx, int sy, int sz, Point3 translation)
 	{
+		if (!angle && sx == 1000 && sy == 1000 && sz == 1000) {
+			shift.x += translation.x;
+			shift.y += translation.y;
+			shift.z += translation.z;
+			return;
+		}
 		float x = static_cast<float>(axisX), y = static_cast<float>(axisY), z = static_cast<float>(axisZ);
 		const float length = sqrtf(x*x + y*y + z*z);
 		float r[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
@@ -1014,7 +990,10 @@ public:
 		e.x = node.layout.x; e.y = node.layout.y; e.w = node.layout.width; e.h = node.layout.height;
 		e.ox = e.x + resolveOriginOffset(r.transform_origin_x, e.w);
 		e.oy = e.y + resolveOriginOffset(r.transform_origin_y, e.h);
-		if (!hasTransformableBox(node)) {
+		const bool transformable = hasTransformableBox(node);
+		e.perspective = transformable && r.perspective > 0;
+		e.diagonal = true;
+		if (!transformable) {
 			std::fill(std::begin(e.matrix), std::end(e.matrix), 0.0f);
 			e.matrix[0] = e.matrix[4] = e.matrix[8] = 1.0f;
 			e.transX = e.transY = e.transZ = 0.0f;
@@ -1029,6 +1008,8 @@ public:
 		composeIndividual(e.matrix, shift, r.rotate_angle, r.rotate_axis_x, r.rotate_axis_y, r.rotate_axis_z,
 		    r.scale_x, r.scale_y, r.scale_z,
 		    {r.translate_x + e.w*r.translate_x_percent*kInv1000f, r.translate_y + e.h*r.translate_y_percent*kInv1000f, static_cast<float>(r.translate_z)});
+		const auto *m = e.matrix;
+		e.diagonal = !m[1] && !m[2] && !m[3] && !m[5] && !m[6] && !m[7];
 		e.transX = shift.x; e.transY = shift.y; e.transZ = shift.z;
 		e.prevValid = false; e.nodeId = id;
 	}
@@ -1314,7 +1295,7 @@ public:
 			return;
 		}
 		auto &state = treeState();
-		const int perspectiveNode = nearestPerspectiveNode(node, usePrevious);
+		int perspectiveNode = -1;
 		const NodeTransformCache *chain[kMaxChainDepth];
 		// Both frames now gather the chain ONCE and apply pure-FPU cached coefficients
 		// to all 4 corners. The previous-frame path (dirty-bounds collection) used to
@@ -1322,7 +1303,41 @@ public:
 		// dominant cost of the css-3d-cube dirty pass (~280 applyNodeTransform calls/
 		// frame). It now matches the current frame: O(nodes) cached, O(1) per corner.
 		const int depth = usePrevious ? gatherTransformChainPrev(node, chain) : gatherTransformChain(node, chain);
+		if (usePrevious || depth < 0) perspectiveNode = nearestPerspectiveNode(node, usePrevious);
 		if (depth >= 0) {
+			// The chain already contains every ancestor in nearest-first order.
+			// Avoid looking up their styles a second time for perspective.
+			bool rectangular = !usePrevious;
+			if (!usePrevious) {
+				for (int k = 0; k < depth; ++k) {
+					if (chain[k]->perspective) {
+						perspectiveNode = chain[k]->nodeId;
+						rectangular = false;
+						break;
+					}
+					rectangular &= chain[k]->diagonal;
+				}
+			}
+			if (rectangular) {
+				for (int k = 0; k < depth; ++k) {
+					const auto &t = *chain[k];
+					for (int i : {0, 2}) {
+						points[i].x = (points[i].x - t.ox) * t.matrix[0] + (t.transX + t.ox);
+						points[i].y = (points[i].y - t.oy) * t.matrix[4] + (t.transY + t.oy);
+					}
+				}
+				xs[0] = xs[3] = (int16_t)std::lroundf(points[0].x);
+				xs[1] = xs[2] = (int16_t)std::lroundf(points[2].x);
+				ys[0] = ys[1] = (int16_t)std::lroundf(points[0].y);
+				ys[2] = ys[3] = (int16_t)std::lroundf(points[2].y);
+				if (xs8) {
+					xs8[0] = xs8[3] = fx8(points[0].x);
+					xs8[1] = xs8[2] = fx8(points[2].x);
+					ys8[0] = ys8[1] = fx8(points[0].y);
+					ys8[2] = ys8[3] = fx8(points[2].y);
+				}
+				return;
+			}
 			// Apply the gathered chain to all 4 corners with pure FPU math — the
 			// cache lookup happened once during the gather, not per corner.
 			for (int i = 0; i < 4; i++) {
@@ -1382,6 +1397,12 @@ public:
 	}
 	static void GEA_VIEW_HOT_SRAM_SECTION("project_point") projectPoint(const ChainProjector &pr, float x, float y, float z, int16_t *outX, int16_t *outY)
 	{
+		const auto p = projectPoint(pr, x, y, z);
+		*outX = static_cast<int16_t>(std::lroundf(p.x));
+		*outY = static_cast<int16_t>(std::lroundf(p.y));
+	}
+	static Point3 projectPoint(const ChainProjector &pr, float x, float y, float z)
+	{
 		Point3 p{x, y, z};
 		if (pr.depth >= 0) {
 			for (int k = 0; k < pr.depth; k++) applyCachedTransform(*pr.chain[k], p);
@@ -1391,8 +1412,7 @@ public:
 				applyNodeTransform(state.nodes[id], false, p);
 		}
 		applyPerspective(pr.perspectiveNode, false, p);
-		*outX = static_cast<int16_t>(std::lroundf(p.x));
-		*outY = static_cast<int16_t>(std::lroundf(p.y));
+		return p;
 	}
 
 	static int GEA_VIEW_HOT_SRAM_SECTION("average_depth_compute") averageDepthCompute(const Node &node, bool usePrevious)
@@ -1554,8 +1574,8 @@ void appendReliefBordersWithAlpha(const Node &node, uint8_t parentAlpha)
 		const int relief = rstyle(node.computedStyle()).border_relief[side];
 		const int bands = relief == 1 || relief == 2 ? 2 : 1;
 		const auto color = borderPaintColor(node.computedStyle(), side);
-		int r, g, b; pixel::unpackRgb565(color, &r, &g, &b);
-		r = pixel::expand5To8(r); g = pixel::expand6To8(g); b = pixel::expand5To8(b);
+		int r, g, b, a;
+		pixel::unpackNative8(color, &r, &g, &b, &a);
 		// CSS permits UA-defined relief shades. Mixing with white keeps even a
 		// black currentColor border visibly raised or recessed.
 		const auto light = pixel::nativeColor((r * 3 + 510) / 5, (g * 3 + 510) / 5, (b * 3 + 510) / 5);
@@ -1579,7 +1599,7 @@ void appendReliefBordersWithAlpha(const Node &node, uint8_t parentAlpha)
 			const bool inset = relief == 3 || (relief == 1 && band == 0) || (relief == 2 && band == 1);
 			const bool shadedDark = (side == 0 || side == 3) == inset;
 			int bx0, by0, bx1, by1; boundsFromCorners(xs, ys, &bx0, &by0, &bx1, &by1);
-			appendFillQuadWithAlpha(xs, ys, relief == 0 ? color : shadedDark ? dark : light,
+			appendFillQuadWithAlpha(xs, ys, !isShadedBorderRelief(relief) ? color : shadedDark ? dark : light,
 			                        borderPaintAlpha(node.computedStyle(), side), parentAlpha, bx0, by0, bx1 - bx0 + 1, by1 - by0 + 1);
 		}
 	}
@@ -1718,11 +1738,11 @@ void recordLinearGradientBackground(const Node &node, uint8_t parentAlpha)
 	// span rasterizer paints the first/last edgeWidth px of every span, tracing
 	// the quad outline). Emitting projected stroke quads instead would disarm
 	// the transform-reproject fast path every frame.
-	if (!StyleValues::hasTextBackgroundClip(node.computedStyle()) && node.computedStyle().border_width > 0 && !hasBorderRelief(node.computedStyle()) && !hasSideBorder(node.computedStyle()) && !borderColorsDiffer(node.computedStyle()) && borderPaintAlpha(node.computedStyle(), 0) > 0 &&
+	if (!StyleValues::hasTextBackgroundClip(node.computedStyle()) && uniformBorderWidth(node.computedStyle()) > 0 && !hasBorderRelief(node.computedStyle()) && !hasSideBorder(node.computedStyle()) && !borderColorsDiffer(node.computedStyle()) && borderPaintAlpha(node.computedStyle(), 0) > 0 &&
 	    !isFullyRoundedShape(node)) {
 		g.edgeColor = borderPaintColor(node.computedStyle(), 0);
 		g.edgeAlpha = borderPaintAlpha(node.computedStyle(), 0);
-		const int ew = node.computedStyle().border_width < 1 ? 1 : node.computedStyle().border_width;
+		const int ew = uniformBorderWidth(node.computedStyle()) < 1 ? 1 : uniformBorderWidth(node.computedStyle());
 		g.edgeWidth = static_cast<uint8_t>(ew > 8 ? 8 : ew);
 	} else {
 		g.edgeColor = 0;
@@ -1942,7 +1962,7 @@ void recordTransformedEllipseStroke(const Node &node, uint8_t parentAlpha)
 	const int y = node.layout.y;
 	const int w = node.layout.width;
 	const int h = node.layout.height;
-	if (w <= 0 || h <= 0 || node.computedStyle().border_width <= 0) return;
+	if (w <= 0 || h <= 0 || uniformBorderWidth(node.computedStyle()) <= 0) return;
 
 	int bx0, by0, bx1, by1;
 	ViewRenderer::transformedBounds(node, false, &bx0, &by0, &bx1, &by1);
@@ -1951,7 +1971,7 @@ void recordTransformedEllipseStroke(const Node &node, uint8_t parentAlpha)
 
 	const float cx = static_cast<float>(x) + static_cast<float>(w) * 0.5f;
 	const float cy = static_cast<float>(y) + static_cast<float>(h) * 0.5f;
-	const float stroke = static_cast<float>(node.computedStyle().border_width < 1 ? 1 : node.computedStyle().border_width);
+	const float stroke = static_cast<float>(uniformBorderWidth(node.computedStyle()) < 1 ? 1 : uniformBorderWidth(node.computedStyle()));
 	const float screenStroke = std::max(1.6f, stroke * 1.2f);
 	const float rx = std::max(0.0f, static_cast<float>(w) * 0.5f - stroke * 0.5f);
 	const float ry = std::max(0.0f, static_cast<float>(h) * 0.5f - stroke * 0.5f);
@@ -2427,7 +2447,7 @@ bool ViewRenderer::backfaceSubtreeHidden(const Node &node)
 	const auto &state = treeState();
 	for (int id = ViewGeometry::nodeIndex(node); id >= 0 && id < state.nodeCount; id = state.nodes[id].parent) {
 		const auto &ancestor = state.nodes[id];
-		if (ViewGeometry::hasTransformableBox(ancestor) && ancestor.computedStyle().backface_hidden &&
+		if (ancestor.computedStyle().backface_hidden && ViewGeometry::hasTransformableBox(ancestor) &&
 		    !preserves3D(ancestor.computedStyle()) && ViewGeometry::backFacing(ancestor))
 			return true;
 	}
@@ -2438,6 +2458,37 @@ void GEA_VIEW_HOT_SRAM_SECTION("view_renderer_transformed_rect_corners") ViewRen
                                           int16_t *xs8, int16_t *ys8)
 {
 	ViewGeometry::transformRectCorners(node, usePrevious, x, y, w, h, xs, ys, xs8, ys8);
+}
+
+gea::host::DOMRect NodeHandle::getBoundingClientRect() const
+{
+	if (!isConnected()) return gea::host::DOMRect::create();
+	auto &tree = Tree::instance();
+	tree.flushLayoutFor(id());
+	if (!valid()) return gea::host::DOMRect::create();
+
+	int remaining = tree.nodeCount();
+	for (int ancestor = id(); ancestor >= 0 && ancestor < tree.nodeCount() && remaining-- > 0;
+	     ancestor = tree.node(ancestor).parent) {
+		// A `<window>` root is `display: none` only to the tree around it; its
+		// subtree is laid out as its own root and its boxes are window-relative.
+		if (tree.isDetachedRoot(ancestor)) break;
+		if (tree.node(ancestor).computedStyle().display == kDisplayNone)
+			return gea::host::DOMRect::create();
+	}
+	const auto &node = tree.node(id());
+	const auto &box = node.layout;
+	if (!ViewGeometry::hasTransformChain(node, false))
+		return gea::host::DOMRect::create(box.x, box.y, box.width, box.height);
+
+	const auto projector = ViewGeometry::prepareProjector(node);
+	const auto topLeft = ViewGeometry::projectPoint(projector, box.x, box.y, 0);
+	const auto topRight = ViewGeometry::projectPoint(projector, box.x + box.width, box.y, 0);
+	const auto bottomLeft = ViewGeometry::projectPoint(projector, box.x, box.y + box.height, 0);
+	const auto bottomRight = ViewGeometry::projectPoint(projector, box.x + box.width, box.y + box.height, 0);
+	const auto [left, right] = std::minmax({topLeft.x, topRight.x, bottomLeft.x, bottomRight.x});
+	const auto [top, bottom] = std::minmax({topLeft.y, topRight.y, bottomLeft.y, bottomRight.y});
+	return gea::host::DOMRect::create(left, top, right - left, bottom - top);
 }
 
 int GEA_VIEW_HOT_SRAM_SECTION("view_renderer_transformed_depth") ViewRenderer::transformedDepth(const Node &node, bool usePrevious)
@@ -2530,6 +2581,16 @@ int ViewRenderer::canvasBackgroundSource()
 	return root;
 }
 
+bool paintsOnlyBackgroundColor(const Node &node)
+{
+	const ComputedStyle &s = node.computedStyle();
+	if (!s.has_bg || styleHasBackgroundImage(s) || hasAnyBorder(s) || hasAnyRadius(node)) return false;
+	const RareStyle &r = rstyle(s);
+	if (r.box_shadow_alpha || r.box_shadow_blur_radius) return false;
+	if (StyleValues::backgroundClip(s, r.bg_image_layer_count - 1) == 3) return false;
+	return !ViewGeometry::hasTransformChain(node, false);
+}
+
 void GEA_VIEW_HOT_SRAM_SECTION("view_renderer_record_box") ViewRenderer::recordBox(const Node &node, uint8_t parentAlpha)
 {
 	const Node *n = &node;
@@ -2555,6 +2616,13 @@ void GEA_VIEW_HOT_SRAM_SECTION("view_renderer_record_box") ViewRenderer::recordB
 		}
 	}
 	if (w <= 0 || h <= 0) return;
+	// A text run wrapped across its paragraph's line boxes has a box spanning
+	// every line's full width. Its background colour -- or that of the <span>
+	// around it, which then paints nothing else (FlexLayoutPass::
+	// paintsOnlyLineBackground) -- is painted line by line by TextRenderer::record.
+	if (n->render.inline_fragmented &&
+	    (n->type == NodeType::View || (n->type == NodeType::Text && paintsOnlyBackgroundColor(*n))))
+		return;
 
 	if (n->computedStyle().has_bg) {
 		// The color is the bottom layer; image longhands never replace it.
@@ -2566,15 +2634,26 @@ void GEA_VIEW_HOT_SRAM_SECTION("view_renderer_record_box") ViewRenderer::recordB
 				recordTransformedRoundedRectFill(*n, parentAlpha, clip);
 			} else if (ViewGeometry::hasTransformChain(*n, false)) {
 				int16_t xs[4], ys[4];
-				int bx0, by0, bx1, by1;
-				ViewRenderer::transformedBounds(*n, false, &bx0, &by0, &bx1, &by1);
 				if (hasAnyRadius(*n)) {
 					recordTransformedRoundedRectFill(*n, parentAlpha);
 				} else {
 					ViewGeometry::transformCorners(*n, false, xs, ys);
-					appendFillQuadWithAlpha(xs, ys, n->computedStyle().bg_color, n->computedStyle().bg_alpha, parentAlpha,
-					                        bx0, by0, bx1 - bx0 + 1, by1 - by0 + 1,
-					                        x, y, w, h, true);
+					// A translate/scale keeps the box an upright rectangle: fill it as
+					// one, like an image under the same transform (ImageRenderer's
+					// applyAxisAlignedTransform), not through the anti-aliased quad
+					// rasterizer, which costs a cover-flow veil several times more.
+					const bool upright = xs[0] == xs[3] && xs[1] == xs[2] && ys[0] == ys[1] && ys[2] == ys[3] &&
+					                     xs[1] > xs[0] && ys[2] > ys[0];
+					if (upright)
+						appendFillRectWithAlpha(xs[0], ys[0], xs[1] - xs[0], ys[2] - ys[0], n->computedStyle().bg_color,
+						                        n->computedStyle().bg_alpha, parentAlpha, xs[0], ys[0], xs[1] - xs[0], ys[2] - ys[0]);
+					else {
+						int bx0, by0, bx1, by1;
+						ViewRenderer::transformedBounds(*n, false, &bx0, &by0, &bx1, &by1);
+						appendFillQuadWithAlpha(xs, ys, n->computedStyle().bg_color, n->computedStyle().bg_alpha, parentAlpha,
+						                        bx0, by0, bx1 - bx0 + 1, by1 - by0 + 1,
+						                        x, y, w, h, true);
+					}
 				}
 			} else {
 				if (hasAnyRadius(*n)) {
@@ -2608,7 +2687,7 @@ void GEA_VIEW_HOT_SRAM_SECTION("view_renderer_record_box") ViewRenderer::recordB
 	recordInsetBoxShadow(*n, parentAlpha);
 #endif
 
-	if (n->computedStyle().border_width > 0 && !hasBorderRelief(n->computedStyle()) && !hasSideBorder(n->computedStyle()) && !borderColorsDiffer(n->computedStyle()) && !borderIsSameOpaqueSolidBackground(*n, parentAlpha)) {
+	if (uniformBorderWidth(n->computedStyle()) > 0 && !hasBorderRelief(n->computedStyle()) && !hasSideBorder(n->computedStyle()) && !borderColorsDiffer(n->computedStyle()) && !borderIsSameOpaqueSolidBackground(*n, parentAlpha)) {
 		if (ViewGeometry::hasTransformChain(*n, false)) {
 			if (isFullyRoundedShape(*n)) recordTransformedEllipseStroke(*n, parentAlpha);
 		} else {
@@ -2640,9 +2719,12 @@ void ViewRenderer::recordScrollbar(const Node &node)
 	DisplayCommand *cmd = DisplayList::instance().append();
 	if (!cmd) return;
 	cmd->type = DisplayCommandType::FillRoundedRect;
-	cmd->bx = n->layout.x + n->layout.width - 7;
+	// LVGL's default-theme scrollbar (lv_theme_default.c): a grey (palette
+	// main, #9E9E9E) pill 5 dpx wide, 7 dpx in from the edge, at 40% opacity --
+	// 4 px and 6 px at the 130 dpi this geometry already follows (track pad 6).
+	cmd->bx = n->layout.x + n->layout.width - 6 - 4;
 	cmd->by = thumb_y;
-	cmd->bw = 3;
+	cmd->bw = 4;
 	cmd->bh = thumb_h;
 	cmd->fillRoundedRect.x = cmd->bx;
 	cmd->fillRoundedRect.y = cmd->by;
@@ -2652,13 +2734,28 @@ void ViewRenderer::recordScrollbar(const Node &node)
 	cmd->fillRoundedRect.tr = 2;
 	cmd->fillRoundedRect.br = 2;
 	cmd->fillRoundedRect.bl = 2;
-	// Command colours are panel-order natives, so this has to go through the one
-	// authoring conversion (nativeFromRrggbbaa): it applies the panel byte-swap a
-	// bare fromRgb565 would leave off on 16-bit panels AND narrows to the board's
-	// native_t on the grayscale panels, where native_t is a byte and the RGB565
-	// constant would not fit. 0x8C8E94 is the exact RGB888 expansion of the RGB565
-	// 0x8C72 this used to spell, so 16-bit panels emit the identical pixel.
-	cmd->fillRoundedRect.color = gea::framework::graphics::pixel::nativeFromRrggbbaa(0x8C8E94FFu);
+	// The thumb is replayed on its own (replayScrollbarThumbsInRegion), outside
+	// any alpha scope, so the 40% is blended here against the background the
+	// thumb stands on: the nearest opaque background up the ancestor chain.
+	// Command colours are panel-order natives: build them through the one
+	// authoring conversion (nativeFromRrggbbaa), which applies the panel
+	// byte-swap and narrows to the board's native_t on grayscale panels.
+	using gea::framework::graphics::pixel::nativeFromRrggbbaa;
+	auto under = nativeFromRrggbbaa(0xFFFFFFFFu);
+	{
+		const auto &state = treeState();
+		for (int a = static_cast<int>(n - state.nodes); a >= 0; a = state.nodes[a].parent) {
+			const auto &style = state.nodes[a].computedStyle();
+			if (style.has_bg && style.bg_alpha == 255) { under = style.bg_color; break; }
+			if (state.nodes[a].parent < 0) {
+				const int source = canvasBackgroundSource();
+				if (source >= 0 && state.nodes[source].computedStyle().has_bg && state.nodes[source].computedStyle().bg_alpha == 255)
+					under = state.nodes[source].computedStyle().bg_color;
+			}
+		}
+	}
+	cmd->fillRoundedRect.color = gea::framework::graphics::pixel::blendNative(nativeFromRrggbbaa(0x9E9E9EFFu), under, 102);
+	DisplayList::instance().noteScrollbarBox(static_cast<int>(n - treeState().nodes), cmd->bx, cmd->by, cmd->bw, cmd->bh);
 #else
 	(void)node;
 #endif

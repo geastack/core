@@ -3,6 +3,7 @@
 
 #include "pixel.h"
 #include "tree_state.h"
+#include "svg_element.h"
 #include "control_commit.h"
 #include "input_retirement.h"
 
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -27,7 +29,7 @@
 #define GEA_SCROLL_MOMENTUM_MAX_VELOCITY 24.0f
 #endif
 #ifndef GEA_SCROLL_MOMENTUM_MIN_VELOCITY
-#define GEA_SCROLL_MOMENTUM_MIN_VELOCITY 0.06f
+#define GEA_SCROLL_MOMENTUM_MIN_VELOCITY 0.2f
 #endif
 #ifndef GEA_SCROLL_MOMENTUM_DECAY_MS
 #define GEA_SCROLL_MOMENTUM_DECAY_MS 680.0f
@@ -79,11 +81,22 @@ public:
 		return controller;
 	}
 
+	// Where every pointer walk starts: the mounted root, which is what is on
+	// screen. Node 0 is only the first node created, and an element an app
+	// creates before it mounts (a detached probe, an Image) takes it, leaving
+	// the root at a later id: walking from 0 then hits that detached node and
+	// nothing the user sees.
+	static int inputRoot(const Tree &tree)
+	{
+		const int root = tree.mountedRoot();
+		return root >= 0 && root < tree.nodeCount() ? root : 0;
+	}
+
 	int hitTest(int x, int y)
 	{
 		Tree &tree = Tree::instance();
 		if (tree.nodeCount() == 0) return -1;
-		const int nodeId = hitTestNodeId(0, x, y);
+		const int nodeId = hitTestNodeId(inputRoot(tree), x, y);
 		return pressTargetForNode(nodeId);
 	}
 
@@ -91,10 +104,10 @@ public:
 	{
 		Tree &tree = Tree::instance();
 		if (tree.nodeCount() == 0) return -1;
-		return hitTestNodeId(0, x, y);
+		return hitTestNodeId(inputRoot(tree), x, y);
 	}
 
-	void pointerDown(int x, int y)
+	int pointerDown(int x, int y)
 	{
 		Tree &tree = Tree::instance();
 		clearActiveTouch();
@@ -106,9 +119,15 @@ public:
 		carryOverVelocity_ = momentumVelocity_;
 		carryOverAxis_ = momentumAxis_;
 		cancelMomentum();
-		activeScrollNode_ = tree.nodeCount() == 0 ? -1 : findScrollNodeId(0, x, y);
+		pointerDownMs_ = gea::framework::services::FrameScheduler::nowMs();
+		HitTargets targets;
+		if (tree.nodeCount() != 0)
+			pickTargets(targets, inputRoot(tree), x, y, true, true);
+		activeScrollNode_ = targets.scroll;
 		activeScrollOwner_=NodeHandle(activeScrollNode_);
 		snapAccumDy_ = 0;
+		downX_ = x;
+		downY_ = y;
 		activeScrollAxis_ = ScrollAxis::None;
 		scrollLastX_ = x;
 		scrollLastY_ = y;
@@ -119,14 +138,8 @@ public:
 			             gea::framework::services::FrameScheduler::nowMs(), x, y, activeScrollNode_,
 			             carryOverVelocity_);
 
-		if (tree.nodeCount() == 0) {
-			return;
-		}
-
-		const int nodeId = hitTestNodeId(0, x, y);
-		if (nodeId < 0) {
-			return;
-		}
+		const int nodeId = targets.hit;
+		if (nodeId < 0) return -1;
 		// A `touch-action="none"` element (e.g. a horizontal drag slider) owns the
 		// gesture: don't let an ancestor scroll container steal it.
 		if (activeScrollNode_ >= 0 && nodeChainDisablesScroll(nodeId)) {
@@ -147,14 +160,19 @@ public:
 
 		const int activeNodeId = findActiveTouchNodeId(nodeId);
 		if (activeNodeId < 0) {
-			return;
+			return nodeId;
 		}
 
 		Node &node = tree.nodes()[activeNodeId];
+		// Avoid invalidating an entire button on both press and release
+		// when changing the background color cannot change a pixel.
+		const auto &style = node.computedStyle();
+		const auto active = style.has_active_bg ? style.active_bg_color : lightenNativeColor(style.bg_color);
+		if (style.has_bg && (!style.bg_alpha || active == style.bg_color)) return nodeId;
 		activeTouchNode_ = activeNodeId;activeTouchOwner_=NodeHandle(activeNodeId);
 		savedBackgroundColor_ = node.computedStyle().bg_color;
 		savedHasBackground_ = node.computedStyle().has_bg;
-		node.mutableStyle().bg_color = node.mutableStyle().has_active_bg ? node.mutableStyle().active_bg_color : lightenRgb565(node.mutableStyle().bg_color);
+		node.mutableStyle().bg_color = active;
 		node.mutableStyle().has_bg = 1;
 		activeBackgroundColor_ = node.computedStyle().bg_color;
 		activeHasBackground_ = node.computedStyle().has_bg;
@@ -167,6 +185,7 @@ public:
 		// pre-press color in the display list. Mark commands dirty so the
 		// new pressed color actually renders.
 		tree.markNodeDisplayCommandsDirty(activeNodeId);
+		return nodeId;
 	}
 
 	int pointerMove(int x, int y)
@@ -178,9 +197,9 @@ public:
 			return 0;
 		}
 
-		Node &node = tree.nodes()[activeScrollNode_];
-		const int dx = x - scrollLastX_;
-		const int dy = y - scrollLastY_;
+		const Node &innerNode = tree.nodes()[activeScrollNode_];
+		int dx = x - scrollLastX_;
+		int dy = y - scrollLastY_;
 		scrollLastX_ = x;
 		scrollLastY_ = y;
 		// Sample the finger on every move — even when scroll hits a boundary
@@ -189,17 +208,76 @@ public:
 		pushVelocitySample(x, y);
 		if (dx == 0 && dy == 0) return 0;
 
+		if (activeScrollAxis_ == ScrollAxis::None) {
+			// Decide the axis from the whole movement since the finger landed,
+			// once it has moved far enough to tell, and
+			// hand the gesture to the scroller that can actually take it: the
+			// innermost one, or the nearest ancestor when the inner one cannot
+			// scroll that way (a vertical page inside a horizontal pager), or is
+			// already at its end in the drag's direction (LVGL's scroll chain).
+			const int tx = x - downX_;
+			const int ty = y - downY_;
+			if (std::abs(tx) <= kAxisSlopPx && std::abs(ty) <= kAxisSlopPx) return 0;
+			const ScrollAxis want = std::abs(tx) > std::abs(ty) ? ScrollAxis::X : ScrollAxis::Y;
+			const int sign = want == ScrollAxis::X ? (tx > 0 ? 1 : -1) : (ty > 0 ? 1 : -1);
+			int chosen = -1;
+			ScrollAxis chosenAxis = ScrollAxis::None;
+			int fallback = -1;
+			for (int current = activeScrollNode_; current >= 0 && current < tree.nodeCount();
+			     current = tree.node(current).parent) {
+				const Node &candidate = tree.node(current);
+				if (!nodeCanScrollAxis(current, candidate, want)) continue;
+				if (fallback < 0) fallback = current;
+				if (canScrollToward(current, candidate, want, sign)) {
+					chosen = current;
+					chosenAxis = want;
+					break;
+				}
+			}
+			if (chosen < 0 && fallback >= 0) {
+				chosen = fallback;
+				chosenAxis = want;
+			}
+			if (chosen < 0) {
+				// Nothing scrolls along the drag: the inner scroller takes the
+				// other axis if it has one, as before.
+				const ScrollAxis other = want == ScrollAxis::X ? ScrollAxis::Y : ScrollAxis::X;
+				if (nodeCanScrollAxis(activeScrollNode_, innerNode, other)) {
+					chosen = activeScrollNode_;
+					chosenAxis = other;
+				}
+			}
+			if (chosen < 0) return 0;
+			const int travel = chosenAxis == ScrollAxis::X ? tx : ty;
+			if (std::abs(travel) <= kAxisSlopPx) return 0;
+			const bool rowSnap = chosenAxis == ScrollAxis::Y && nodeSnapStepY(chosen) > 0;
+			// Landing jitter on a vertical page must not commit its parent
+			// pager to a sideways swipe. Preserve the longer decision window
+			// where two axes compete, and the original snap gestures.
+			const auto other = chosenAxis == ScrollAxis::X ? ScrollAxis::Y : ScrollAxis::X;
+			if (std::abs(travel) <= kAxisDecisionPx) {
+				if (rowSnap || nodeSnapsToPages(chosen)) return 0;
+				for (int i = activeScrollNode_; i >= 0 && i < tree.nodeCount(); i = tree.node(i).parent)
+					if (nodeCanScrollAxis(i, tree.node(i), other)) return 0;
+			}
+			// Subtract slop once from total travel so coalesced and finely
+			// sampled drags land at the same offset. Later moves use raw deltas.
+			if (!rowSnap && !nodeSnapsToPages(chosen)) {
+				const int step = travel > 0 ? travel - kAxisSlopPx : travel + kAxisSlopPx;
+				if (chosenAxis == ScrollAxis::X) dx = step;
+				else dy = step;
+			}
+			if (chosen != activeScrollNode_) {
+				activeScrollNode_ = chosen;
+				activeScrollOwner_ = NodeHandle(chosen);
+			}
+			activeScrollAxis_ = chosenAxis;
+			if (snapNode_ == chosen) cancelSnap();
+			gestureStartScroll_ = chosenAxis == ScrollAxis::X ? scrollLeft(chosen) : scrollTop(chosen);
+		}
+		Node &node = tree.nodes()[activeScrollNode_];
 		const bool canScrollX = nodeCanScrollX(activeScrollNode_, node);
 		const bool canScrollY = nodeCanScrollY(activeScrollNode_, node);
-		if (activeScrollAxis_ == ScrollAxis::None) {
-			const int absDx = std::abs(dx);
-			const int absDy = std::abs(dy);
-			if (canScrollX && (!canScrollY || absDx >= absDy)) {
-				activeScrollAxis_ = ScrollAxis::X;
-			} else if (canScrollY) {
-				activeScrollAxis_ = ScrollAxis::Y;
-			}
-		}
 
 		bool changed = false;
 		if (dx != 0 && canScrollX && activeScrollAxis_ == ScrollAxis::X) {
@@ -239,9 +317,10 @@ public:
 					             gea::framework::services::FrameScheduler::nowMs(), y, dy, next);
 			}
 		}
-		if (!changed) return 0;
-
-		return 1;
+		// A drag into a clamped edge still belongs to the scroll container.
+		// Ignore small perpendicular jitter when the requested axis is absent.
+		const int travel = activeScrollAxis_ == ScrollAxis::X ? x - downX_ : y - downY_;
+		return changed || std::abs(travel) > kAxisSlopPx;
 	}
 
 	int pointerUp()
@@ -279,6 +358,13 @@ public:
 			return -1;
 		}
 		snapAccumDy_ = 0;
+		if (scrollNode >= 0 && scrollAxis != ScrollAxis::None && nodeSnapsToPages(scrollNode)) {
+			pushVelocitySample(scrollLastX_, scrollLastY_);
+			settleOnPage(scrollNode, scrollAxis);
+			resetVelocitySamples();
+			if (activeTouchNode_ >= 0) clearActiveTouch();
+			return -1;
+		}
 		if (scrollNode >= 0 && nodeHasMomentumOptIn(scrollNode)) {
 			pushVelocitySample(scrollLastX_, scrollLastY_);
 			startMomentum(scrollNode, scrollAxis);
@@ -301,22 +387,38 @@ public:
 	bool scrollFirstContainerY(int dy)
 	{
 		if (dy == 0) return false;
+		const int id = firstContainerY();
+		if (id < 0) return false;
+		Node &node = Tree::instance().nodes()[id];
+		const int cur = scrollTop(id);
+		int next = cur + dy;
+		const int maxY = scrollMaxY(id, node);
+		if (next < 0) next = 0;
+		if (next > maxY) next = maxY;
+		if (next == cur) return false;
+		setScrollTop(id, next);
+		return true;
+	}
+
+	bool firstContainerYMetrics(int *top, int *maxY)
+	{
+		const int id = firstContainerY();
+		if (id < 0) return false;
+		if (top) *top = scrollTop(id);
+		if (maxY) *maxY = scrollMaxY(id, Tree::instance().nodes()[id]);
+		return true;
+	}
+
+	static int firstContainerY()
+	{
 		Tree &tree = Tree::instance();
 		const int count = tree.nodeCount();
 		for (int id = 0; id < count; ++id) {
 			Node &node = tree.nodes()[id];
 			if (isStructuralNodeType(node.type) || node.computedStyle().display == 1) continue;
-			if (!nodeCanScrollY(id, node)) continue;
-			const int cur = scrollTop(id);
-			int next = cur + dy;
-			const int maxY = scrollMaxY(id, node);
-			if (next < 0) next = 0;
-			if (next > maxY) next = maxY;
-			if (next == cur) return false;
-			setScrollTop(id, next);
-			return true;
+			if (nodeCanScrollY(id, node)) return id;
 		}
-		return false;
+		return -1;
 	}
 
 	// Drop every piece of per-touch / per-fling state that points into the
@@ -338,6 +440,7 @@ public:
 		scrollLastX_ = 0;
 		scrollLastY_ = 0;
 		resetVelocitySamples();
+		cancelSnap();
 		cancelMomentum();
 		carryOverVelocity_ = 0.0f;
 		carryOverAxis_ = ScrollAxis::None;
@@ -354,6 +457,7 @@ public:
 		auto leaving=[&](const NodeHandle &owner){return inputOwnerLeaving(owner,removed,retained);};
 		if(leaving(activeTouchOwner_) || leaving(activeScrollOwner_)) cancelActiveGesture();
 		if(leaving(momentumOwner_)) cancelMomentum();
+		if(leaving(snapOwner_)) cancelSnap();
 		if(leaving(hoveredOwner_)){treeState().hoveredNodeId=-1;hoveredOwner_={};StyleSheet::instance().hoverChanged();}
 	}
 
@@ -362,6 +466,7 @@ public:
 
 	void tick(int timestampMs)
 	{
+		if (snapNode_ >= 0) tickSnap(timestampMs);
 		if (momentumNode_ < 0) return;
 		Tree &tree = Tree::instance();
 		if (!momentumOwner_.valid() || momentumOwner_.id()!=momentumNode_) {
@@ -403,13 +508,7 @@ public:
 			if (momentumAxis_ == ScrollAxis::X)
 				setScrollLeft(momentumNode_, next);
 			else
-				setScrollTop(momentumNode_, next);
-			// A <virtual-list>'s recycled slots stay in sync on the scroll-only
-			// fast path: RootScrollOnlyRefresh reconciles repositioned slot
-			// children natively (no layout pass) and replays their old/new
-			// rects, so momentum ticks no longer force the full-relayout path.
-			// (That forced `non_scroll_dirty` halved the frame rate during
-			// flings — 33-50ms full repaints — which read as scroll judder.)
+				setScrollTop(momentumNode_, next, true);
 			if (scrollTraceEnabled())
 				std::fprintf(stderr, "[sc.fl] t=%d dt=%d v=%.3f px=%d s=%d%s\n",
 				             timestampMs, dt, momentumVelocity_, wholePixels, next,
@@ -429,12 +528,168 @@ public:
 		const float decay = std::exp(-static_cast<float>(dt) / kMomentumDecayMs);
 		momentumVelocity_ *= decay;
 
-		// Stop once velocity falls below a visible sub-pixel coast.
-		if (std::fabs(momentumVelocity_) < kStopVelocity) {
+		// Scroll offsets are integral. Once a normal tick cannot advance a
+		// pixel, accumulating fractions produces repeated holds and jumps.
+		// Smooth the cadence so a single short catch-up tick cannot end a fling.
+		momentumTickMs_ += (static_cast<float>(dt) - momentumTickMs_) * 0.125f;
+		const float speed = std::fabs(momentumVelocity_);
+		if (speed < kStopVelocity || speed * momentumTickMs_ < 1.0f) {
 			if (scrollTraceEnabled())
 				std::fprintf(stderr, "[sc.stop] t=%d\n", timestampMs);
 			cancelMomentum();
 		}
+	}
+
+	// Page snapping (the `snap-page` attribute): a scroller whose pages are its
+	// own width (horizontal) or height (vertical) -- LVGL's tabview content,
+	// which scrolls one page per swipe and settles on a page edge.
+	bool nodeSnapsToPages(int nodeId) const
+	{
+		Tree &tree = Tree::instance();
+		if (nodeId < 0 || nodeId >= tree.nodeCount()) return false;
+		return tree.hasAttribute(nodeId, "snap-page");
+	}
+
+	// Animate a scroller to `target` along `axis` with LVGL's scroll animation:
+	// an ease-out over 200-400 ms, at 400 px/s between those bounds.
+	void startSnap(int nodeId, ScrollAxis axis, int target)
+	{
+		Tree &tree = Tree::instance();
+		if (nodeId < 0 || nodeId >= tree.nodeCount() || axis == ScrollAxis::None) return;
+		const int from = axis == ScrollAxis::X ? scrollLeft(nodeId) : scrollTop(nodeId);
+		cancelSnap();
+		if (from == target) {
+			dispatchScrollSettled(nodeId);
+			return;
+		}
+		int duration = std::abs(target - from) * 1000 / kSnapSpeedPxPerS;
+		if (duration < kSnapMinMs) duration = kSnapMinMs;
+		if (duration > kSnapMaxMs) duration = kSnapMaxMs;
+		snapNode_ = nodeId;
+		snapOwner_ = NodeHandle(nodeId);
+		snapAxis_ = axis;
+		snapFrom_ = from;
+		snapTo_ = target;
+		snapStartMs_ = gea::framework::services::FrameScheduler::nowMs();
+		snapDurationMs_ = duration;
+		treeState().inputTickRequired = true;
+	}
+
+	void cancelSnap()
+	{
+		snapNode_ = -1;
+		snapOwner_ = {};
+		snapAxis_ = ScrollAxis::None;
+		treeState().inputTickRequired = momentumNode_ >= 0;
+	}
+
+	void tickSnap(int timestampMs)
+	{
+		if (!snapOwner_.valid() || snapOwner_.id() != snapNode_) {
+			cancelSnap();
+			return;
+		}
+		const int node = snapNode_;
+		int elapsed = timestampMs - snapStartMs_;
+		if (elapsed < 0) elapsed = 0;
+		const bool done = elapsed >= snapDurationMs_;
+		const float t = done ? 1.0f : static_cast<float>(elapsed) / static_cast<float>(snapDurationMs_);
+		const float eased = 1.0f - (1.0f - t) * (1.0f - t);
+		const int next = snapFrom_ + static_cast<int>(std::lround(static_cast<float>(snapTo_ - snapFrom_) * eased));
+		if (snapAxis_ == ScrollAxis::X) setScrollLeft(node, next);
+		else setScrollTop(node, next);
+		if (done) {
+			cancelSnap();
+			dispatchScrollSettled(node);
+		}
+	}
+
+	// The page a released drag settles on: the nearest page edge, or the next
+	// page in the fling's direction, never more than one page from where the
+	// drag started.
+	void settleOnPage(int nodeId, ScrollAxis axis)
+	{
+		Tree &tree = Tree::instance();
+		const Node &node = tree.node(nodeId);
+		const int page = axis == ScrollAxis::X ? node.layout.width : node.layout.height;
+		if (page <= 0) return;
+		const int cur = axis == ScrollAxis::X ? scrollLeft(nodeId) : scrollTop(nodeId);
+		const int maxScroll = axis == ScrollAxis::X ? scrollMaxX(nodeId, node) : scrollMaxY(nodeId, node);
+		const int lastPage = (maxScroll + page / 2) / page;
+		const int startPage = (gestureStartScroll_ + page / 2) / page;
+		int target = (cur + page / 2) / page;
+		// A sixth of a page of drag turns the page, whichever way it went: half
+		// a page (400 px on an 800 px pager) asked for a swipe nearly across
+		// the screen.
+		const int turn = page / kPageTurnDivisor;
+		if (cur - gestureStartScroll_ >= turn) target = startPage + 1;
+		else if (gestureStartScroll_ - cur >= turn) target = startPage - 1;
+		const float v = releaseVelocity(axis);
+		if (v < -kPageFlingVelocity) target = startPage + 1;
+		else if (v > kPageFlingVelocity) target = startPage - 1;
+		if (target > startPage + 1) target = startPage + 1;
+		if (target < startPage - 1) target = startPage - 1;
+		if (target < 0) target = 0;
+		if (target > lastPage) target = lastPage;
+		int targetScroll = target * page;
+		if (targetScroll > maxScroll) targetScroll = maxScroll;
+		startSnap(nodeId, axis, targetScroll);
+	}
+
+	// The finger's speed along `axis` over the last 100 ms, px/ms.
+	float releaseVelocity(ScrollAxis axis) const
+	{
+		if (velocitySampleCount_ < 2) return 0.0f;
+		auto sampleAt = [this](int back) -> const VelocitySample & {
+			return velocitySamples_[(velocitySampleNext_ + kVelocitySampleCount - 1 - back) % kVelocitySampleCount];
+		};
+		const VelocitySample &newest = sampleAt(0);
+		const VelocitySample *oldest = &newest;
+		for (int back = 1; back < velocitySampleCount_; back++) {
+			const VelocitySample &s = sampleAt(back);
+			if (newest.timestampMs - s.timestampMs > 100) break;
+			oldest = &s;
+		}
+		const int dt = newest.timestampMs - oldest->timestampMs;
+		if (dt <= 0) return 0.0f;
+		const int d = axis == ScrollAxis::X ? newest.x - oldest->x : newest.y - oldest->y;
+		return static_cast<float>(d) / static_cast<float>(dt);
+	}
+
+	static void dispatchScrollSettled(int nodeId)
+	{
+		Tree &tree = Tree::instance();
+		if (!tree.hasListenersForType("scroll")) return;
+		gea::framework::events::PointerEvent event{};
+		event.type = gea::framework::events::PointerEventType::Scroll;
+		event.targetId = nodeId;
+		event.bubbles = false;
+		event.cancelable = false;
+		tree.dispatchEvent(event);
+	}
+
+	// Whether the scroller has room to move content the way a finger moving in
+	// direction `sign` (+1 right/down, -1 left/up) drags it.
+	static bool canScrollToward(int nodeId, const Node &node, ScrollAxis axis, int sign)
+	{
+		const int cur = axis == ScrollAxis::X ? scrollLeft(nodeId) : scrollTop(nodeId);
+		const int maxScroll = axis == ScrollAxis::X ? scrollMaxX(nodeId, node) : scrollMaxY(nodeId, node);
+		return sign > 0 ? cur > 0 : cur < maxScroll;
+	}
+
+public:
+	// Programmatic scroll of a `snap-page` scroller: animate rather than jump,
+	// the way LVGL's tabview animates to a tab picked from its buttons.
+	bool animateProgrammaticScroll(int nodeId, bool horizontal, int target)
+	{
+		if (!nodeSnapsToPages(nodeId)) return false;
+		Tree &tree = Tree::instance();
+		const Node &node = tree.node(nodeId);
+		const int maxScroll = horizontal ? scrollMaxX(nodeId, node) : scrollMaxY(nodeId, node);
+		if (target < 0) target = 0;
+		if (target > maxScroll) target = maxScroll;
+		startSnap(nodeId, horizontal ? ScrollAxis::X : ScrollAxis::Y, target);
+		return true;
 	}
 
 private:
@@ -481,79 +736,78 @@ private:
 		return true;
 	}
 
-	int hitTestNodeId(int id, int x, int y, bool clipped = false, bool groupRoot = true, bool includePositioned = true)
+	struct HitTargets {
+		int hit = -1;
+		int scroll = -1;
+	};
+
+	int hitTestNodeId(int id, int x, int y)
 	{
-		Node &node = Tree::instance().nodes()[id];
-		if (isStructuralNodeType(node.type) || node.computedStyle().display == 1 || isCollapsedFlexSubtree(node)) return -1;
-		// CSS `pointer-events: none` — this node and its subtree are never the
-		// target of a pointer event, so the hit-test falls through to whatever is
-		// painted behind it. Without this, a decorative overlay image positioned
-		// over interactive controls (e.g. the weather hero art over the city rail)
-		// swallows their clicks. Matches the browser/DOM build, which honors it.
-		if (node.computedStyle().pointer_events == 1) return -1;
-
-		const bool inside = pointInsideNodeHitArea(node, x, y);
-		if (LayoutEngine::isViewportFixed(node)) clipped = false;
-		int clipX, clipY, clipW, clipH;
-		overflowClipBounds(node, clipX, clipY, clipW, clipH);
-		const bool outsideClip = x < clipX || y < clipY || x >= clipX + clipW || y >= clipY + clipH;
-		const bool childClipped = clipped || (outsideClip && node.computedStyle().overflow != 0);
-		if (childClipped && (!inside || clipped) && !LayoutEngine::containsViewportFixed(id)) return -1;
-
-		const auto children = PaintOrder::collectChildren(id, groupRoot, includePositioned);
-		for (auto child = children.rbegin(); child != children.rend(); ++child) {
-			bool inheritedClip = childClipped, ignored = false;
-			const Node *nodes = Tree::instance().nodes();
-			for (int p = nodes[*child].parent; p >= 0 && p != id; p = nodes[p].parent) {
-				const auto &ancestor = nodes[p];
-				if (ancestor.computedStyle().pointer_events == 1) ignored = true;
-				int ax, ay, aw, ah;
-				overflowClipBounds(ancestor, ax, ay, aw, ah);
-				if (ancestor.computedStyle().overflow && (x < ax || y < ay || x >= ax + aw || y >= ay + ah)) inheritedClip = true;
-			}
-			if (ignored) continue;
-			const int result = hitTestNodeId(*child, x, y, inheritedClip, PaintOrder::isGroup(*child), PaintOrder::isContext(*child));
-			if (result >= 0) return result;
-		}
-
-		if (!inside || clipped || node.computedStyle().visibility != 0) return -1;
-		return id;
+		HitTargets targets;
+		pickTargets(targets, id, x, y, true, false);
+		return targets.hit;
 	}
 
-	int findScrollNodeId(int id, int x, int y, bool clipped = false, bool groupRoot = true, bool includePositioned = true)
+	// Hit and scroll routing use the same back-to-front stacking order and
+	// clipping. Resolve them in a single walk. They remain independent:
+	// pointer-events:none passes hits through, and a scroller behind the
+	// first hit may still be the scroll target.
+	void pickTargets(HitTargets &out, int id, int x, int y, bool hit, bool scroll,
+	                 bool clipped = false, bool groupRoot = true, bool includePositioned = true)
 	{
-		Node &node = Tree::instance().nodes()[id];
-		if (isStructuralNodeType(node.type) || node.computedStyle().display == 1 || isCollapsedFlexSubtree(node)) return -1;
+		const auto *nodes = Tree::instance().nodes();
+		const Node &node = nodes[id];
+		if (isStructuralNodeType(node.type) || node.computedStyle().display == 1 || isCollapsedFlexSubtree(node)) return;
+		hit = hit && node.computedStyle().pointer_events != 1;
+		if (!hit && !scroll) return;
 
-		const bool inside = pointInsideNodeHitArea(node, x, y);
 		if (LayoutEngine::isViewportFixed(node)) clipped = false;
-		int clipX, clipY, clipW, clipH;
-		overflowClipBounds(node, clipX, clipY, clipW, clipH);
-		const bool outsideClip = x < clipX || y < clipY || x >= clipX + clipW || y >= clipY + clipH;
-		const bool childClipped = clipped || (outsideClip && node.computedStyle().overflow != 0);
-		if (childClipped && (!inside || clipped) && !LayoutEngine::containsViewportFixed(id)) return -1;
+		bool childClipped = clipped;
+		if (!childClipped && node.computedStyle().overflow) {
+			int ax, ay, aw, ah;
+			overflowClipBounds(node, ax, ay, aw, ah);
+			childClipped = x < ax || y < ay || x >= ax + aw || y >= ay + ah;
+		}
+		const bool inside = !clipped && pointInsideNodeHitArea(node, x, y);
+		if (childClipped && !inside && !LayoutEngine::containsViewportFixed(id)) return;
 
-		const auto children = PaintOrder::collectChildren(id, groupRoot, includePositioned);
-		for (auto child = children.rbegin(); child != children.rend(); ++child) {
-			bool inheritedClip = childClipped, ignored = false;
-			const Node *nodes = Tree::instance().nodes();
-			for (int p = nodes[*child].parent; p >= 0 && p != id; p = nodes[p].parent) {
-				const auto &ancestor = nodes[p];
-
-				int ax, ay, aw, ah;
-				overflowClipBounds(ancestor, ax, ay, aw, ah);
-				if (ancestor.computedStyle().overflow && (x < ax || y < ay || x >= ax + aw || y >= ay + ah)) inheritedClip = true;
+		if (node.first_child >= 0 && groupRoot) {
+			const auto children = PaintOrder::collectChildren(id, groupRoot, includePositioned);
+			for (auto child = children.rbegin(); child != children.rend(); ++child) {
+				bool inheritedClip = childClipped, childHit = hit;
+				for (int p = nodes[*child].parent; p >= 0 && p != id; p = nodes[p].parent) {
+					const auto &ancestor = nodes[p];
+					if (ancestor.computedStyle().pointer_events == 1) childHit = false;
+					if (inheritedClip || !ancestor.computedStyle().overflow) continue;
+					int ax, ay, aw, ah;
+					overflowClipBounds(ancestor, ax, ay, aw, ah);
+					if (x < ax || y < ay || x >= ax + aw || y >= ay + ah) inheritedClip = true;
+				}
+				if (!childHit && !scroll) continue;
+				const bool branch = nodes[*child].first_child >= 0;
+				pickTargets(out, *child, x, y, childHit, scroll, inheritedClip,
+				            branch && PaintOrder::isGroup(*child), branch && PaintOrder::isContext(*child));
+				if (out.hit >= 0) hit = false;
+				if (out.scroll >= 0) scroll = false;
+				if (!hit && !scroll) return;
 			}
-			if (ignored) continue;
-			const int result = findScrollNodeId(*child, x, y, inheritedClip, PaintOrder::isGroup(*child), PaintOrder::isContext(*child));
-			if (result >= 0) return result;
 		}
 
-		if (!inside || clipped || node.computedStyle().visibility != 0) return -1;
-		const bool scrollableVirtualList = node.type == NodeType::VirtualList && VirtualListRenderer::scrollMaxY(id) > 0;
-		const bool scrollableView = node.type != NodeType::VirtualList && isViewLikeNodeType(node.type) &&
-		                            (nodeCanScrollX(id, node) || nodeCanScrollY(id, node));
-		return (scrollableVirtualList || scrollableView) ? id : -1;
+		if (!inside) return;
+#if GEA_UI_SVG
+		if (hit && svg::isRoot(node)) {
+			const int shape = svg::hitTest(id, x, y);
+			if (shape >= 0) out.hit = shape;
+		}
+#endif
+		if (node.computedStyle().visibility != 0) return;
+		if (hit && out.hit < 0) out.hit = id;
+		if (scroll) {
+			const bool list = node.type == NodeType::VirtualList;
+			if (list ? VirtualListRenderer::scrollMaxY(id) > 0
+			         : isViewLikeNodeType(node.type) && (nodeCanScrollX(id, node) || nodeCanScrollY(id, node)))
+				out.scroll = id;
+		}
 	}
 
 	static int scrollLeft(int nodeId)
@@ -620,13 +874,13 @@ private:
 #endif
 }
 
-	static void setScrollTop(int nodeId, int next)
+	static void setScrollTop(int nodeId, int next, bool momentum = false)
 	{
 #if GEA_CSS_SCROLLING
 		Tree &tree = Tree::instance();
 		if (nodeId < 0 || nodeId >= tree.nodeCount()) return;
 		if (tree.node(nodeId).type == NodeType::VirtualList) {
-			VirtualListRenderer::setScrollTop(nodeId, next);
+			VirtualListRenderer::setScrollTop(nodeId, next, momentum);
 			return;
 		}
 		Node &node = tree.node(nodeId);
@@ -640,8 +894,9 @@ private:
 #endif
 }
 
-	static std::uint16_t lightenRgb565(std::uint16_t color)
+	static style_color_t lightenNativeColor(style_color_t color)
 	{
+#if GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565
 		int r;
 		int g;
 		int b;
@@ -652,6 +907,13 @@ private:
 		b += ((31 - b) * 6) / 32;
 
 		return gea::framework::graphics::pixel::packRgb565Components(r, g, b);
+#else
+		int r, g, b, a;
+		gea::framework::graphics::pixel::unpackNative8(color, &r, &g, &b, &a);
+		return gea::framework::graphics::pixel::packNative8(
+			r + ((255 - r) * 6) / 32, g + ((255 - g) * 6) / 32,
+			b + ((255 - b) * 6) / 32, a);
+#endif
 	}
 
 	static int findActiveTouchNodeId(int nodeId)
@@ -766,27 +1028,65 @@ private:
 		if (scrollNode < 0 || scrollNode >= tree.nodeCount()) return;
 		if (!nodeCanScrollAxis(scrollNode, tree.node(scrollNode), axis)) return;
 
-		// Average velocity from the oldest sample to the newest in the ring.
-		// Using two endpoints rather than a per-sample derivative smooths
-		// out the noisy last few touch reports right before lift-off.
-		const int newestIdx =
-		    (velocitySampleNext_ + kVelocitySampleCount - 1) % kVelocitySampleCount;
-		const int oldestIdx =
-		    velocitySampleCount_ < kVelocitySampleCount
-		        ? 0
-		        : velocitySampleNext_;
-		const VelocitySample &newest = velocitySamples_[newestIdx];
-		const VelocitySample &oldest = velocitySamples_[oldestIdx];
-		const int dtMs = newest.timestampMs - oldest.timestampMs;
+		// Release velocity is the finger's speed over a short window
+		// before lift-off, not over the whole ring: a flick
+		// that started fast and slowed before release must launch at the slow
+		// speed. The newest sample is the lift itself (pushed at pointer up),
+		// so a pause before lifting counts as standing still. The window start
+		// is interpolated between the two samples that straddle it, which
+		// keeps the estimate independent of the touch report rate.
+		auto sampleAt = [this](int back) -> const VelocitySample & {
+			return velocitySamples_[(velocitySampleNext_ + kVelocitySampleCount - 1 - back) %
+			                        kVelocitySampleCount];
+		};
+		auto along = [axis](const VelocitySample &s) {
+			return static_cast<float>(axis == ScrollAxis::X ? s.x : s.y);
+		};
+		const VelocitySample &newest = sampleAt(0);
+		// Up repeats the last position. On frame-polled displays one report
+		// interval can consume the whole window. Include the last movement
+		// even if it was much faster than the frame delivering Up. Count
+		// the release gap in the speed and bound the lookback so holds stop.
+		int windowMs = kVelocityWindowMs;
+		if (velocitySampleCount_ >= 3) {
+			const int releaseGap = newest.timestampMs - sampleAt(1).timestampMs;
+			const int moveGap = sampleAt(1).timestampMs - sampleAt(2).timestampMs;
+			constexpr int maxIntervalMs = 60;
+			windowMs = std::clamp(releaseGap + std::min(moveGap, maxIntervalMs),
+			                      kVelocityWindowMs, 2 * maxIntervalMs);
+		}
+		const int windowStartMs = newest.timestampMs - windowMs;
+		int dtMs = 0;
+		float deltaF = 0.0f;
+		for (int back = 1; back < velocitySampleCount_; back++) {
+			const VelocitySample &older = sampleAt(back);
+			if (older.timestampMs > windowStartMs && back + 1 < velocitySampleCount_) continue;
+			if (older.timestampMs >= windowStartMs) {
+				// The ring does not reach back a whole window: use what it holds.
+				dtMs = newest.timestampMs - older.timestampMs;
+				deltaF = along(newest) - along(older);
+				break;
+			}
+			const VelocitySample &newer = sampleAt(back - 1);
+			const int span = newer.timestampMs - older.timestampMs;
+			const float t = span > 0
+			                    ? static_cast<float>(windowStartMs - older.timestampMs) / span
+			                    : 1.0f;
+			const float startPos = along(older) + (along(newer) - along(older)) * t;
+			dtMs = windowMs;
+			deltaF = along(newest) - startPos;
+			break;
+		}
 		if (dtMs <= 0) return;
 
 		const int nowMs = gea::framework::services::FrameScheduler::nowMs();
 
-		const int delta = axis == ScrollAxis::X ? newest.x - oldest.x : newest.y - oldest.y;
-		float velocityPxPerMs = static_cast<float>(delta) / static_cast<float>(dtMs);
+		const int delta = static_cast<int>(deltaF);
+		float velocityPxPerMs = deltaF / static_cast<float>(dtMs);
 
-		// Below ~0.06 px/ms = 60 px/sec, the fling is so weak it'd stop in a
-		// frame or two — not worth the tick overhead and visually a no-op.
+		// Below ~0.2 px/ms = 200 px/sec over the release window the finger was
+		// not flicking: a finger that stopped still rolls a few px as it lifts,
+		// and launching that roll reads as the list moving on by itself.
 		// A tap (no drag, weak velocity) also lands here, which is what we
 		// want: a tap should NOT resume a stashed fling.
 		if (std::fabs(velocityPxPerMs) < kMinFlingVelocity) {
@@ -805,7 +1105,11 @@ private:
 		// the new flick goes in the same direction, add the leftover
 		// velocity to the new one. Opposite direction → user is reversing
 		// course, drop the stash.
+		// Only a quick re-flick carries: a finger that caught the fling and held
+		// or dragged slowly before lifting would otherwise launch faster than
+		// it moved.
 		if (carryOverAxis_ == axis && carryOverVelocity_ != 0.0f &&
+		    nowMs - pointerDownMs_ <= kCarryOverWindowMs &&
 		    (carryOverVelocity_ > 0.0f) == (velocityPxPerMs > 0.0f)) {
 			velocityPxPerMs += carryOverVelocity_ * kCarryOverBoost;
 		}
@@ -822,6 +1126,7 @@ private:
 		momentumAxis_ = axis;
 		momentumVelocity_ = velocityPxPerMs;
 		momentumLastTickMs_ = nowMs;
+		momentumTickMs_ = 1000.0f / 60.0f;
 		momentumScrollAccum_ = 0.0f;
 		treeState().inputTickRequired = true;
 		if (scrollTraceEnabled())
@@ -835,7 +1140,7 @@ private:
 		momentumAxis_ = ScrollAxis::None;
 		momentumVelocity_ = 0.0f;
 		momentumScrollAccum_ = 0.0f;
-		treeState().inputTickRequired = false;
+		treeState().inputTickRequired = snapNode_ >= 0;
 	}
 
 	struct VelocitySample {
@@ -843,9 +1148,11 @@ private:
 		int x;
 		int y;
 	};
-	static constexpr int kVelocitySampleCount = 5;
+	static constexpr int kVelocitySampleCount = 8;
+	static constexpr int kVelocityWindowMs = 50;
 	static constexpr float kLaunchVelocityBoost = GEA_SCROLL_MOMENTUM_LAUNCH_BOOST;
 	static constexpr float kCarryOverBoost = GEA_SCROLL_MOMENTUM_CARRY_BOOST;
+	static constexpr int kCarryOverWindowMs = 250;
 	static constexpr float kMaxMomentumVelocity = GEA_SCROLL_MOMENTUM_MAX_VELOCITY;  // px/ms
 	static constexpr float kMinFlingVelocity = GEA_SCROLL_MOMENTUM_MIN_VELOCITY;     // px/ms
 	static constexpr float kMomentumDecayMs = GEA_SCROLL_MOMENTUM_DECAY_MS;
@@ -853,15 +1160,34 @@ private:
 
 	NodeHandle activeTouchOwner_,activeScrollOwner_,momentumOwner_,hoveredOwner_;
 	int activeTouchNode_ = -1;
-	std::uint16_t savedBackgroundColor_ = 0;
+	style_color_t savedBackgroundColor_ = 0;
 	std::int8_t savedHasBackground_ = 0;
-	std::uint16_t activeBackgroundColor_ = 0;
+	style_color_t activeBackgroundColor_ = 0;
 	std::int8_t activeHasBackground_ = 0;
 	int activeScrollNode_ = -1;
 	int snapAccumDy_ = 0;
 	ScrollAxis activeScrollAxis_ = ScrollAxis::None;
 	int scrollLastX_ = 0;
 	int scrollLastY_ = 0;
+	int downX_ = 0;
+	int downY_ = 0;
+	int gestureStartScroll_ = 0;
+
+	static constexpr int kAxisSlopPx = 4;
+	static constexpr int kAxisDecisionPx = 10;
+	// Page-snap animation state (snap-page scrollers).
+	static constexpr int kSnapSpeedPxPerS = 400;
+	static constexpr int kSnapMinMs = 200;
+	static constexpr int kSnapMaxMs = 400;
+	static constexpr float kPageFlingVelocity = 0.3f;  // px/ms
+	static constexpr int kPageTurnDivisor = 6;  // drag of page / 6 turns a page
+	NodeHandle snapOwner_;
+	int snapNode_ = -1;
+	ScrollAxis snapAxis_ = ScrollAxis::None;
+	int snapFrom_ = 0;
+	int snapTo_ = 0;
+	int snapStartMs_ = 0;
+	int snapDurationMs_ = 0;
 
 	// Momentum-scroll state.
 	VelocitySample velocitySamples_[kVelocitySampleCount] = {};
@@ -871,12 +1197,14 @@ private:
 	ScrollAxis momentumAxis_ = ScrollAxis::None;
 	float momentumVelocity_ = 0.0f;   // px/ms in finger movement direction
 	int momentumLastTickMs_ = 0;
+	float momentumTickMs_ = 0.0f;
 	float momentumScrollAccum_ = 0.0f;
 
 	// Leftover fling velocity at the moment a new pointerDown lands.
 	// Folded into the next flick if same-direction so successive flicks
 	// accelerate (iOS-style).
 	float carryOverVelocity_ = 0.0f;
+	int pointerDownMs_ = 0;
 	ScrollAxis carryOverAxis_ = ScrollAxis::None;
 };
 
@@ -915,9 +1243,9 @@ void retirePointerInputForSubtrees(const InputRetirementRoots &removed,const Inp
 {InputController::instance().retireSubtrees(removed,retained);}
 void cancelPrimaryPointerInput(){InputController::instance().cancelActiveGesture();}
 
-void Tree::pointerDown(int x, int y)
+int Tree::pointerDown(int x, int y)
 {
-	InputController::instance().pointerDown(x, y);
+	return InputController::instance().pointerDown(x, y);
 }
 
 int Tree::pointerMove(int x, int y)
@@ -933,6 +1261,16 @@ int Tree::pointerUp()
 bool Tree::scrollByKeyStep(int dy)
 {
 	return InputController::instance().scrollFirstContainerY(dy);
+}
+
+bool animateSnapPageScroll(int node, bool horizontal, int target)
+{
+	return InputController::instance().animateProgrammaticScroll(node, horizontal, target);
+}
+
+bool Tree::keyStepScrollMetrics(int *scrollTop, int *scrollMax)
+{
+	return InputController::instance().firstContainerYMetrics(scrollTop, scrollMax);
 }
 
 void Tree::tickInput(int timestampMs)
@@ -979,6 +1317,9 @@ void Tree::setActiveInput(int nodeId)
 	state.activeInputId = nodeId;
 	state.caretVisible = true;
 	state.caretLastFlipMs = state.lastFrameMs;
+	state.caretPos = -1;
+	state.pwdRevealUntilMs = 0;
+	state.pwdRevealFrom = state.pwdRevealTo = 0;
 	// Both the old input (caret needs to disappear) and the new input
 	// (caret needs to appear) must be re-recorded AND their screen rects
 	// flushed. Without render.dirty + nodeCommandDirty the rebuilt
@@ -1019,6 +1360,94 @@ bool Tree::activeInputCaretVisible() const
 	return treeState().caretVisible;
 }
 
+#if GEA_UI_INPUT_NODES
+namespace {
+void markActiveInputRepaint(TreeState &state)
+{
+	const int id = state.activeInputId;
+	if (id < 0 || id >= state.nodeCount) return;
+	state.nodeCommandDirty[id] = 1;
+	state.displayListDirty = true;
+	Node &n = state.nodes[id];
+	n.render.dirty = 1;
+	n.render.layout_dirty = 1;
+#if GEA_CSS_SCROLLING
+	n.render.non_scroll_dirty = 1;
+#endif
+}
+}  // namespace
+#endif
+
+int Tree::activeInputCaret() const
+{
+#if GEA_UI_INPUT_NODES
+	const auto &state = treeState();
+	if (state.activeInputId < 0) return 0;
+	const char *value = const_cast<Tree *>(this)->getAttribute(state.activeInputId, "value");
+	const int len = value ? static_cast<int>(std::strlen(value)) : 0;
+	if (state.caretPos < 0 || state.caretPos > len) return len;
+	return state.caretPos;
+#else
+	return 0;
+#endif
+}
+
+void Tree::setActiveInputCaret(int pos)
+{
+#if GEA_UI_INPUT_NODES
+	auto &state = treeState();
+	if (state.activeInputId < 0) return;
+	state.caretPos = pos < 0 ? 0 : pos;
+	state.caretVisible = true;
+	state.caretLastFlipMs = state.lastFrameMs;
+	markActiveInputRepaint(state);
+#else
+	(void)pos;
+#endif
+}
+
+namespace {
+// lv_textarea's pwd_show_time: the last typed characters stay in clear this long.
+constexpr int kPasswordShowMs = 1500;
+// pwdRevealUntilMs while the reveal waits for its first frame tick.
+constexpr int kPasswordRevealPending = -1;
+}
+
+void Tree::noteActiveInputTyped(int from, int to)
+{
+#if GEA_UI_INPUT_NODES
+	auto &state = treeState();
+	if (state.pwdRevealUntilMs != 0 && from == state.pwdRevealTo) {
+		state.pwdRevealTo = to;  // the same burst: keep showing it
+	} else {
+		state.pwdRevealFrom = from;
+		state.pwdRevealTo = to;
+	}
+	// The timer starts at the next frame tick, not at lastFrameMs: a key tap
+	// lands between frames, and once the screen goes idle lastFrameMs can be
+	// seconds old -- lastFrameMs + 1500 was already past, so the very next
+	// tick turned the character into a bullet before it was ever drawn.
+	state.pwdRevealUntilMs = kPasswordRevealPending;
+#else
+	(void)from;
+	(void)to;
+#endif
+}
+
+bool Tree::inputPasswordReveal(int id, int *from, int *to) const
+{
+#if GEA_UI_INPUT_NODES
+	const auto &state = treeState();
+	if (id != state.activeInputId || state.pwdRevealUntilMs == 0 || state.pwdRevealTo <= state.pwdRevealFrom) return false;
+	*from = state.pwdRevealFrom;
+	*to = state.pwdRevealTo;
+	return true;
+#else
+	(void)id; (void)from; (void)to;
+	return false;
+#endif
+}
+
 void Tree::tickInputCaret(int timestampMs)
 {
 #if GEA_UI_INPUT_NODES
@@ -1027,7 +1456,16 @@ void Tree::tickInputCaret(int timestampMs)
 		state.caretVisible = false;
 		return;
 	}
-	constexpr int kCaretBlinkMs = 500;
+	// The password characters typed last turn to bullets once their time is up.
+	if (state.pwdRevealUntilMs == kPasswordRevealPending) {
+		state.pwdRevealUntilMs = (timestampMs > 0 ? timestampMs : 1) + kPasswordShowMs;
+	} else if (state.pwdRevealUntilMs != 0 && timestampMs >= state.pwdRevealUntilMs) {
+		state.pwdRevealUntilMs = 0;
+		state.pwdRevealFrom = state.pwdRevealTo = 0;
+		markActiveInputRepaint(state);
+	}
+	// lv_theme_default's cursor: anim_time 400 ms per phase.
+	constexpr int kCaretBlinkMs = 400;
 	if (state.caretLastFlipMs == 0) state.caretLastFlipMs = timestampMs;
 	if (timestampMs - state.caretLastFlipMs >= kCaretBlinkMs) {
 		state.caretVisible = !state.caretVisible;

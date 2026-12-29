@@ -35,13 +35,63 @@ int DirtyRegions::shouldMerge(const Rect *a, const Rect *b)
 	return merged_area <= separate_area + 512;
 }
 
+// If an overlap leaves a single rectangular tail, trim just the shared
+// pixels. A vertical panel crossing a horizontal update should not force
+// the clean corners of their bounding box through the renderer.
+static bool trimTail(DirtyRegions::Rect &tail, const DirtyRegions::Rect &cover)
+{
+	if (tail.y0 >= cover.y0 && tail.y1 <= cover.y1) {
+		if (tail.x0 < cover.x0 && tail.x1 <= cover.x1) {
+			tail.x1 = cover.x0 - 1;
+			return true;
+		}
+		if (tail.x1 > cover.x1 && tail.x0 >= cover.x0) {
+			tail.x0 = cover.x1 + 1;
+			return true;
+		}
+	}
+	if (tail.x0 >= cover.x0 && tail.x1 <= cover.x1) {
+		if (tail.y0 < cover.y0 && tail.y1 <= cover.y1) {
+			tail.y1 = cover.y0 - 1;
+			return true;
+		}
+		if (tail.y1 > cover.y1 && tail.y0 >= cover.y0) {
+			tail.y0 = cover.y1 + 1;
+			return true;
+		}
+	}
+	return false;
+}
+
 void DirtyRegions::add(Rect *rects, int *count, int max_count, Rect rect)
 {
 	if (!rects || !count || max_count <= 0 || rect.x0 > rect.x1 || rect.y0 > rect.y1) return;
 
 	for (int i = 0; i < *count; i++) {
 		if (!shouldMerge(&rects[i], &rect)) continue;
-		rects[i] = unite(&rects[i], &rect);
+		// A later invalidation can cover several earlier regions (notably a
+		// full repaint after collecting per-node changes). Replay each covered
+		// pixel once. Keep disjoint regions in order and combine their origins
+		// only when their bounds are actually subsumed.
+		const Rect merged = unite(&rects[i], &rect);
+		if (*count < max_count && area(&merged) > area(&rects[i]) + area(&rect) + 512) {
+			if (trimTail(rect, rects[i]) || trimTail(rects[i], rect)) {
+				// Either region may need the other origin's commands.
+				rects[i].origin = rect.origin = merged.origin;
+				continue;
+			}
+		}
+		rects[i] = merged;
+		int keep = i + 1;
+		for (int j = i + 1; j < *count; ++j) {
+			const auto &other = rects[j];
+			if (other.x0 >= merged.x0 && other.x1 <= merged.x1 &&
+			    other.y0 >= merged.y0 && other.y1 <= merged.y1)
+				rects[i] = unite(&rects[i], &other);
+			else
+				rects[keep++] = other;
+		}
+		*count = keep;
 		return;
 	}
 

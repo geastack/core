@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "graphics/font.h"
+#include "program.h"
+
+namespace {
+const gea::framework::graphics::RuntimeFontProvider *runtimeFontProvider = nullptr;
+}
 
 #ifndef GEA_EMBEDDED_TTF_RUNTIME_FONTS
 #define GEA_EMBEDDED_TTF_RUNTIME_FONTS 0
@@ -95,13 +100,156 @@ public:
 	}
 };
 
+// Packed (generator-baked) fonts: codepoint -> glyph index through the range
+// table, with the same fallback policy RasterizedGlyphLookup applies to the
+// wide form. A font has a handful of ranges (ASCII is one), so this is a short
+// scan rather than a per-glyph search.
+class PackedGlyphLookup {
+public:
+	static int exact(const RasterizedFontData *font, int codepoint)
+	{
+		for (int i = 0; i < font->packedRangeCount; i++) {
+			const PackedGlyphRange &range = font->packedRanges[i];
+			const std::uint32_t offset = static_cast<std::uint32_t>(codepoint) - range.first;
+			if (codepoint >= 0 && offset < range.count) return range.index + static_cast<int>(offset);
+		}
+		return -1;
+	}
+
+	static int find(const RasterizedFontData *font, int codepoint)
+	{
+		const int index = exact(font, codepoint);
+		if (index >= 0) return index;
+		if (font->strictGlyphLookup) return exact(font, font->fallbackCodepoint);
+		if (font->glyphCount > 0 && codepoint != '?') {
+			const int question = exact(font, '?');
+			return question >= 0 ? question : 0;
+		}
+		return -1;
+	}
+
+	static int codepointOf(const RasterizedFontData *font, int index)
+	{
+		for (int i = 0; i < font->packedRangeCount; i++) {
+			const PackedGlyphRange &range = font->packedRanges[i];
+			if (index >= range.index && index < range.index + range.count)
+				return static_cast<int>(range.first) + index - range.index;
+		}
+		return 0;
+	}
+
+	static void unpack(const RasterizedFontData *font, int index, Glyph *out)
+	{
+		const PackedGlyph &packed = font->packedGlyphs[index];
+		out->codepoint = codepointOf(font, index);
+		out->sourceX = static_cast<int>(packed.offsetAdvance & 0xFFFFFu);  // flat atlas byte offset
+		out->sourceY = 0;
+		out->width = packed.width;
+		out->height = packed.height;
+		out->advance16 = static_cast<int>(packed.offsetAdvance >> 20);
+		out->advance = (out->advance16 + 8) >> 4;
+		out->bearingX = packed.bearingX;
+		out->bearingY = packed.bearingY;
+	}
+};
+
 namespace {
+
+int kerningPairAdjustment16(const RasterizedFontData *data, int codepoint, int nextCodepoint)
+{
+	int first = 0;
+	int last = data->kerningCount;
+	while (first < last)
+	{
+		const int middle = first + (last - first) / 2;
+		const FontKerningPair &pair = data->kerning[middle];
+		if (pair.left < codepoint ||
+			(pair.left == codepoint && pair.right < nextCodepoint))
+			first = middle + 1;
+		else
+			last = middle;
+	}
+	if (first < data->kerningCount)
+	{
+		const FontKerningPair &pair = data->kerning[first];
+		if (pair.left == codepoint && pair.right == nextCodepoint)
+			return pair.adjustment16;
+	}
+	return 0;
+}
+
+// A loaded program (program.h) brings its own font registry. A family it does
+// not carry is looked up in the firmware's, under ids moved up by
+// kFirmwareFamilyBase so the two registries' ids never meet: UI the firmware
+// draws over a program (a system overlay) names the firmware's own fonts.
+// Without a program the firmware's registry answers directly.
+constexpr int kFirmwareFamilyBase = 0x2000;
+
+bool firmwareFamily(int familyId) { return program::loaded() && familyId >= kFirmwareFamilyBase; }
 
 void ensureGeneratedFontsLinked()
 {
+	if (const auto *loaded = program::loaded()) {
+		if (loaded->fontsEnsureLinked) loaded->fontsEnsureLinked();
+	}
 #ifdef GEA_EMBEDDED_HAS_GENERATED_FONTS
 	generated::ensureLinked();
 #endif
+}
+
+const RasterizedFontData *programLookupFont(int fontId)
+{
+	if (const auto *loaded = program::loaded()) return loaded->lookupFont ? loaded->lookupFont(fontId) : nullptr;
+	return generated::lookupFont(fontId);
+}
+
+const RasterizedFontData *programLookupFontForFamily(int familyId, int sizePx)
+{
+	if (firmwareFamily(familyId)) return generated::lookupFontForFamily(familyId - kFirmwareFamilyBase, sizePx);
+	if (const auto *loaded = program::loaded()) {
+		const RasterizedFontData *own =
+			loaded->lookupFontForFamily ? loaded->lookupFontForFamily(familyId, sizePx) : nullptr;
+		if (own && own->sizePx == sizePx) return own;
+		// The program bakes only the sizes its own CSS uses. When the firmware
+		// carries the same family at a closer size (UI the firmware draws over
+		// the program), that one is the better answer.
+		const char *name = loaded->lookupFontFamilyName ? loaded->lookupFontFamilyName(familyId) : nullptr;
+		const int firmware = name ? generated::lookupFontFamily(name) : -1;
+		const RasterizedFontData *fallback = firmware >= 0 ? generated::lookupFontForFamily(firmware, sizePx) : nullptr;
+		if (!own) return fallback;
+		if (!fallback) return own;
+		const int ownGap = own->sizePx > sizePx ? own->sizePx - sizePx : sizePx - own->sizePx;
+		const int fallbackGap = fallback->sizePx > sizePx ? fallback->sizePx - sizePx : sizePx - fallback->sizePx;
+		return fallbackGap < ownGap ? fallback : own;
+	}
+	return generated::lookupFontForFamily(familyId, sizePx);
+}
+
+int programLookupFontFamily(const char *family)
+{
+	if (const auto *loaded = program::loaded()) {
+		const int own = loaded->lookupFontFamily ? loaded->lookupFontFamily(family) : -1;
+		if (own >= 0) return own;
+		const int firmware = generated::lookupFontFamily(family);
+		return firmware >= 0 ? firmware + kFirmwareFamilyBase : -1;
+	}
+	return generated::lookupFontFamily(family);
+}
+
+const char *programLookupFontFamilyName(int familyId)
+{
+	if (firmwareFamily(familyId)) return generated::lookupFontFamilyName(familyId - kFirmwareFamilyBase);
+	if (const auto *loaded = program::loaded())
+		return loaded->lookupFontFamilyName ? loaded->lookupFontFamilyName(familyId) : nullptr;
+	return generated::lookupFontFamilyName(familyId);
+}
+
+[[maybe_unused]] const std::uint8_t *programLookupRuntimeTtfFontForFamily(int familyId, unsigned long *length)
+{
+	if (firmwareFamily(familyId)) return generated::lookupRuntimeTtfFontForFamily(familyId - kFirmwareFamilyBase, length);
+	if (const auto *loaded = program::loaded())
+		return loaded->lookupRuntimeTtfFontForFamily ? loaded->lookupRuntimeTtfFontForFamily(familyId, length) : nullptr;
+	return generated::lookupRuntimeTtfFontForFamily(familyId, length);
 }
 
 #if GEA_EMBEDDED_TTF_RUNTIME_FONTS
@@ -128,9 +276,28 @@ constexpr int kRuntimeAsciiCount = kRuntimeAsciiLast - kRuntimeAsciiFirst + 1;
 constexpr int kRuntimeExtraCodepoints[] = {0x00b0,0x00b5,0x00d7,0x2013,0x2014,0x2018,0x2019,0x201c,0x201d,0x2022,0x2026,0x2190,0x2191,0x2192,0x2193,0x2212};
 constexpr int kRuntimeExtraGlyphs = sizeof(kRuntimeExtraCodepoints)/sizeof(int);
 #else
-constexpr int kRuntimeExtraGlyphs = 1;
+// The degree sign, and the bullet a password input draws for each hidden
+// character (lv_textarea's LV_TEXTAREA_PWD_BULLET_UNICODE): without it every
+// masked character fell back to nothing. Kept short: each entry costs a Glyph
+// in every one of the 64 cache slots, on boards with no PSRAM too.
+constexpr int kRuntimeExtraCodepoints[] = {0x00b0, 0x2022};
+constexpr int kRuntimeExtraGlyphs = sizeof(kRuntimeExtraCodepoints) / sizeof(int);
 #endif
-constexpr int kRuntimeGlyphCapacity = kRuntimeAsciiCount + kRuntimeExtraGlyphs;
+// Room for the glyphs an app declares beyond the fixed set above: the build's
+// font generator emits generated::runtimeTtfDeclaredCodepoints() -- the raster
+// baseline plus every `--gea-font-charset` the app's CSS names -- so a runtime
+// TTF slot covers the same characters a baked atlas would. Each entry costs a
+// Glyph in every cache slot, so the default stays 0 where there is no FreeType
+// (small boards); desktop builds raise it.
+#ifndef GEA_EMBEDDED_TTF_RUNTIME_DECLARED_GLYPHS
+#if GEA_EMBEDDED_TTF_FREETYPE
+#define GEA_EMBEDDED_TTF_RUNTIME_DECLARED_GLYPHS 128
+#else
+#define GEA_EMBEDDED_TTF_RUNTIME_DECLARED_GLYPHS 0
+#endif
+#endif
+constexpr int kRuntimeDeclaredGlyphCapacity = GEA_EMBEDDED_TTF_RUNTIME_DECLARED_GLYPHS;
+constexpr int kRuntimeGlyphCapacity = kRuntimeAsciiCount + kRuntimeExtraGlyphs + kRuntimeDeclaredGlyphCapacity;
 constexpr int kRuntimeFontCacheSlots = 64;
 #if GEA_EMBEDDED_TTF_FREETYPE
 constexpr int kRuntimeMaxAtlasWidth = 4096;
@@ -170,15 +337,30 @@ struct RuntimeRasterizedFontSlot {
 	int atlasRowHeight = 0;
 };
 
+bool runtimeFixedCodepoint(int codepoint)
+{
+	if (codepoint >= kRuntimeAsciiFirst && codepoint <= kRuntimeAsciiLast) return true;
+	for (int i = 0; i < kRuntimeExtraGlyphs; ++i)
+		if (kRuntimeExtraCodepoints[i] == codepoint) return true;
+	return false;
+}
+
 int runtimeCodepointAt(int index)
 {
 	if (index >= 0 && index < kRuntimeAsciiCount) return kRuntimeAsciiFirst + index;
-	#if GEA_EMBEDDED_TTF_FREETYPE
-	if (index>=kRuntimeAsciiCount && index<kRuntimeGlyphCapacity) return kRuntimeExtraCodepoints[index-kRuntimeAsciiCount];
-#else
-	if (index == kRuntimeAsciiCount) return 0x00b0;
-#endif
-	return -1;
+	index -= kRuntimeAsciiCount;
+	if (index >= 0 && index < kRuntimeExtraGlyphs) return kRuntimeExtraCodepoints[index];
+	index -= kRuntimeExtraGlyphs;
+	if (index < 0 || index >= kRuntimeDeclaredGlyphCapacity) return -1;
+	// Declared codepoints the fixed set already covers leave a gap (-1) rather
+	// than a duplicate entry.
+	int count = 0;
+	const auto *loaded = program::loaded();
+	const int *declared = loaded ? (loaded->runtimeTtfDeclaredCodepoints ? loaded->runtimeTtfDeclaredCodepoints(&count) : nullptr)
+	                             : generated::runtimeTtfDeclaredCodepoints(&count);
+	if (!declared || index >= count) return -1;
+	const int codepoint = declared[index];
+	return codepoint > 0 && !runtimeFixedCodepoint(codepoint) ? codepoint : -1;
 }
 
 int roundToInt(float value)
@@ -191,10 +373,10 @@ int ceilToInt(float value)
 	return static_cast<int>(std::ceil(value));
 }
 
-RuntimeRasterizedFontSlot *runtimeFontSlots()
+RuntimeRasterizedFontSlot *runtimeFontSlots(bool allocate = true)
 {
 	static RuntimeRasterizedFontSlot *slots = nullptr;
-	if (!slots) {
+	if (!slots && allocate) {
 		void *storage = memory::Allocator::allocatePreferSpiram(
 		    sizeof(RuntimeRasterizedFontSlot) * kRuntimeFontCacheSlots,
 		    alignof(RuntimeRasterizedFontSlot));
@@ -234,7 +416,8 @@ bool buildRuntimeFontSlot(RuntimeRasterizedFontSlot &slot, int familyId, int siz
 #endif
 
 	unsigned long fontLength = 0;
-	const std::uint8_t *fontBytes = generated::lookupRuntimeTtfFontForFamily(familyId, &fontLength);
+	const std::uint8_t *fontBytes = runtimeFontProvider ? runtimeFontProvider->fontBytes(familyId, &fontLength) : nullptr;
+	if (!fontBytes) fontBytes = programLookupRuntimeTtfFontForFamily(familyId, &fontLength);
 	runtimeTtfTrace("slot.lookup family=%d bytes=%p len=%lu", familyId, static_cast<const void *>(fontBytes), fontLength);
 	if (!fontBytes || fontLength == 0) return false;
 
@@ -569,6 +752,12 @@ int RasterizedFont::ascender() const
 bool RasterizedFont::glyph(int codepoint, Glyph *out) const
 {
 	if (!out || !data_) return false;
+	if (data_->packedGlyphs) {
+		const int index = PackedGlyphLookup::find(data_, codepoint);
+		if (index < 0) return false;
+		PackedGlyphLookup::unpack(data_, index, out);
+		return true;
+	}
 	const Glyph *glyph = RasterizedGlyphLookup::find(data_, codepoint);
 	if (!glyph) return false;
 #if GEA_EMBEDDED_TTF_RUNTIME_FONTS
@@ -582,37 +771,38 @@ bool RasterizedFont::glyph(int codepoint, Glyph *out) const
 
 int RasterizedFont::advance(int codepoint, int nextCodepoint) const
 {
+	if (data_ && data_->packedGlyphs) {
+		const int left = PackedGlyphLookup::find(data_, codepoint);
+		if (left < 0) return data_->strictGlyphLookup ? 0 : sizePx() / 2;
+		int advance16 = static_cast<int>(data_->packedGlyphs[left].offsetAdvance >> 20);
+		if (data_->kernValues) {
+			const int right = nextCodepoint > 0 ? PackedGlyphLookup::exact(data_, nextCodepoint) : -1;
+			if (right >= 0)
+				advance16 += data_->kernValues[data_->kernLeftClass[left] * data_->kernRightClasses + data_->kernRightClass[right]] *
+				             (1 << data_->kernShift);
+		} else if (data_->kerningCount > 0) {
+			advance16 += kerningPairAdjustment16(data_, codepoint, nextCodepoint);
+		}
+		return (advance16 + 8) >> 4;
+	}
 	Glyph value{};
 	if (!glyph(codepoint, &value))
 		return data_ && data_->strictGlyphLookup ? 0 : sizePx() / 2;
 	if (value.advance16 < 0)
 		return value.advance;
-	int adjustment = 0;
-	int first = 0;
-	int last = data_->kerningCount;
-	while (first < last)
-	{
-		const int middle = first + (last - first) / 2;
-		const FontKerningPair &pair = data_->kerning[middle];
-		if (pair.left < codepoint ||
-			(pair.left == codepoint && pair.right < nextCodepoint))
-			first = middle + 1;
-		else
-			last = middle;
-	}
-	if (first < data_->kerningCount)
-	{
-		const FontKerningPair &pair = data_->kerning[first];
-		if (pair.left == codepoint && pair.right == nextCodepoint)
-			adjustment = pair.adjustment16;
-	}
-	return (value.advance16 + adjustment + 8) >> 4;
+	return (value.advance16 + kerningPairAdjustment16(data_, codepoint, nextCodepoint) + 8) >> 4;
 }
 
 std::uint8_t RasterizedFont::coverage(const Glyph &glyph, int row, int col) const
 {
 	if (!data_ || !data_->atlas) return 0;
 	if (row < 0 || row >= glyph.height || col < 0 || col >= glyph.width) return 0;
+	if (data_->packedGlyphs) {
+		// Flat 4-bit stream: the glyph's tight box starts at sourceX, rows padded
+		// to whole bytes, left pixel in the high nibble. 15 * 17 = 255.
+		const std::uint8_t byte = data_->atlas[glyph.sourceX + row * ((glyph.width + 1) >> 1) + (col >> 1)];
+		return static_cast<std::uint8_t>(((col & 1) ? (byte & 0x0F) : (byte >> 4)) * 17);
+	}
 #if GEA_EMBEDDED_TTF_RUNTIME_FONTS
 	ensureRuntimeGlyphCoverage(data_, glyph);
 #endif
@@ -646,7 +836,7 @@ std::uint8_t RasterizedFont::coverage(const Glyph &glyph, int row, int col) cons
 RasterizedFont FontRegistry::rasterized(int fontId)
 {
 	ensureGeneratedFontsLinked();
-	return RasterizedFont(generated::lookupFont(fontId));
+	return RasterizedFont(programLookupFont(fontId));
 }
 
 RasterizedFont FontRegistry::rasterizedFamily(int familyId, int sizePx)
@@ -662,7 +852,22 @@ RasterizedFont FontRegistry::rasterizedFamily(int familyId, int sizePx,int weigh
 		return RasterizedFont(data);
 	}
 #endif
-	return RasterizedFont(generated::lookupFontForFamily(familyId, sizePx));
+	return RasterizedFont(programLookupFontForFamily(familyId, sizePx));
+}
+
+void FontRegistry::invalidateRuntimeFonts()
+{
+#if GEA_EMBEDDED_TTF_RUNTIME_FONTS
+	if (auto *slots = runtimeFontSlots(false)) {
+		for (int i = 0; i < kRuntimeFontCacheSlots; ++i) releaseRuntimeFontSlot(slots[i]);
+	}
+#endif
+}
+
+void FontRegistry::setRuntimeFontProvider(const RuntimeFontProvider *provider)
+{
+	invalidateRuntimeFonts();
+	runtimeFontProvider = provider;
 }
 
 const BitmapFont8x16 &FontRegistry::bitmap8x16()
@@ -673,13 +878,20 @@ const BitmapFont8x16 &FontRegistry::bitmap8x16()
 int FontRegistry::familyId(const char *family)
 {
 	ensureGeneratedFontsLinked();
-	return generated::lookupFontFamily(family);
+	if (runtimeFontProvider) {
+		const int id = runtimeFontProvider->lookupFamily(family);
+		if (id >= 0) return id;
+	}
+	return programLookupFontFamily(family);
 }
 
 const char *FontRegistry::familyName(int familyId)
 {
 	ensureGeneratedFontsLinked();
-	return generated::lookupFontFamilyName(familyId);
+	if (runtimeFontProvider) {
+		if (const char *name = runtimeFontProvider->familyName(familyId)) return name;
+	}
+	return programLookupFontFamilyName(familyId);
 }
 
 namespace generated {
@@ -713,6 +925,12 @@ __attribute__((weak)) const std::uint8_t *lookupRuntimeTtfFontForFamily(int fami
 {
 	(void)familyId;
 	if (length) *length = 0;
+	return nullptr;
+}
+
+__attribute__((weak)) const int *runtimeTtfDeclaredCodepoints(int *count)
+{
+	if (count) *count = 0;
 	return nullptr;
 }
 

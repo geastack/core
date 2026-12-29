@@ -4,6 +4,8 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <functional>
+#include <memory>
 
 namespace gea::framework::graphics {
 struct CircleEntry;    // canvas.h; only referenced by pointer here
@@ -81,7 +83,27 @@ enum class DisplayPresentCommandType : uint8_t {
 	DrawImageRotated90CW,
 	DrawImageTiledX,
 	FillText,
-	FillTrianglesRgb565
+	FillTrianglesRgb565,
+	PaintRows
+};
+
+struct DisplayVerticalRun { int x, y, height; };
+
+// Fills `rows` whole rows of an opaque background from row `y` down, `width`
+// standard RGB565 words to a row. It belongs to the task that presents.
+using DisplayRowPainter = std::function<void(std::uint16_t *pixels, int width, int y, int rows)>;
+
+// A painter, and which rows it will paint differently from the drawRows before
+// it, if the app said so: `changedCount` pairs of a first row and the row after
+// the last. It must be able to paint the others all the same.
+struct DisplayRowPaint {
+	static constexpr int kMaxChanged = 4;
+	DisplayRowPainter paint;
+	int changed[kMaxChanged * 2] = {};
+	int changedCount = -1;
+
+	explicit operator bool() const { return static_cast<bool>(paint); }
+	void operator()(std::uint16_t *pixels, int width, int y, int rows) const { paint(pixels, width, y, rows); }
 };
 
 struct DisplayPresentCommand {
@@ -97,6 +119,8 @@ struct DisplayPresentCommand {
 			int h;
 			gea::framework::graphics::pixel::native_t color;
 			uint8_t alpha;
+			const DisplayVerticalRun *extraRuns;
+			int extraCount;
 		} fillRectRgb565;
 		struct {
 			int x;
@@ -152,6 +176,7 @@ struct DisplayPresentCommand {
 			int x;
 			int y;
 			uint8_t alpha;
+			int imageSlotPlusOne;
 		} drawImage;
 		struct {
 			const gea::framework::graphics::pixel::native_t *pixels;
@@ -168,6 +193,14 @@ struct DisplayPresentCommand {
 			// gets a round mask without carrying an alpha plane: the blit skips
 			// the outside-the-shape pixels instead of blending them.
 			int radius;
+			// An opaque image mixed with tintColor at tint/255 before it is
+			// scaled (0: none): canvas drawImageData at a globalAlpha below 1,
+			// the image over a backdrop of the fillStyle colour.
+			gea::framework::graphics::pixel::native_t tintColor;
+			uint8_t tint;
+			uint8_t imageSlotPlusOne; // zero for raw pixel sources
+			bool pixelDouble;
+			bool bilinearBlocks;
 		} drawImageScaled;
 		struct {
 			const gea::framework::graphics::pixel::native_t *pixels;
@@ -190,6 +223,12 @@ struct DisplayPresentCommand {
 			int w;
 			uint8_t alpha;
 		} drawImageTiledX;
+		struct {
+			// The recorded command keeps the painter alive for this call only.
+			const std::shared_ptr<const DisplayRowPaint> *painter;
+			int w;
+			int h;
+		} paintRows;
 		struct {
 			const char *text;
 			int x;
@@ -317,6 +356,9 @@ public:
 	static void resetClip();
 	static void setAlpha(uint8_t alpha);
 	static uint8_t alpha();
+	// The user asked for less motion (prefers-reduced-motion); autoplaying
+	// animations hold their first frame. No native target reports it yet.
+	static bool prefersReducedMotion() { return false; }
 	static void setAA(int samples);
 	static int aa();
 	static int brightness();

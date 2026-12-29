@@ -47,6 +47,18 @@ NullBluetoothHidDriver &nullDriver()
 	return driver;
 }
 
+BluetoothCentralDriver &unsupportedCentral()
+{
+	static BluetoothCentralDriver driver;
+	return driver;
+}
+
+BluetoothCentralDriver *&centralSlot()
+{
+	static BluetoothCentralDriver *driver = &unsupportedCentral();
+	return driver;
+}
+
 BluetoothHidDriver *&driverSlot()
 {
 	static BluetoothHidDriver *driver = &nullDriver();
@@ -63,6 +75,16 @@ void BluetoothHidDevice::setDriver(BluetoothHidDriver *driver)
 BluetoothHidDriver *BluetoothHidDevice::driver()
 {
 	return driverSlot();
+}
+
+void BluetoothCentralDevice::setDriver(BluetoothCentralDriver *driver)
+{
+	centralSlot() = driver ? driver : &unsupportedCentral();
+}
+
+BluetoothCentralDriver *BluetoothCentralDevice::driver()
+{
+	return centralSlot();
 }
 
 void BluetoothHidDevice::preinit() const { driver()->preinit(); }
@@ -121,5 +143,13 @@ bool BluetoothHidDevice::configPairing() const { return driver()->configPairing(
 const char *BluetoothHidDevice::configPairCode() const { return driver()->configPairCode(); }
 void BluetoothHidDevice::configDismissPairing() const { driver()->configDismissPairing(); }
 void BluetoothHidDevice::configPushActivity(int index) const { driver()->configPushActivity(index); }
+bool BluetoothHidDevice::peripheralChannelOpen(const char *service, const char *notify, const char *write,
+                                               PeripheralChannelSecurity security) const {
+  return driver()->peripheralChannelOpen(service, notify, write, security);
+}
+void BluetoothHidDevice::peripheralChannelClose() const { driver()->peripheralChannelClose(); }
+bool BluetoothHidDevice::peripheralChannelBound() const { return driver()->peripheralChannelBound(); }
+bool BluetoothHidDevice::peripheralChannelSend(const std::uint8_t *bytes, int length) const { return driver()->peripheralChannelSend(bytes, length); }
+std::vector<std::uint8_t> BluetoothHidDevice::peripheralChannelRead() const { return driver()->peripheralChannelRead(); }
 
 }  // namespace gea::framework::bluetooth

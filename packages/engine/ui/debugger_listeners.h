@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#ifdef __cplusplus
+extern "C" void gea_ui_note_delegated_listener(int node, const char *type);
+#endif
+
 // Debug builds only. JSX listeners are delegated to the body, so DevTools
 // cannot learn which node a handler belongs to from the event system. The
 // runtime names the node through GEA_JSX_NODE_LISTENER_HOOK; this records the
@@ -75,6 +79,17 @@ inline void debuggerPruneListeners() {
 } // namespace gea::embedded::ui
 
 #ifndef GEA_JSX_NODE_LISTENER_HOOK
-#define GEA_JSX_NODE_LISTENER_HOOK(node, type) ::gea::embedded::ui::debuggerNoteListener((node), (type))
+#define GEA_JSX_NODE_LISTENER_HOOK(node, type) do { \
+  gea_ui_note_delegated_listener((node), (type)); \
+  ::gea::embedded::ui::debuggerNoteListener((node), (type)); \
+} while (0)
 #endif
+#endif
+
+// Every build: the engine learns which node each delegated JSX handler was
+// written on, so a press on that node is the app's (Tree::handlesPointerEvents)
+// and not, say, the start of a window drag. A backend that names its own hook
+// calls gea_ui_note_delegated_listener from it too.
+#ifndef GEA_JSX_NODE_LISTENER_HOOK
+#define GEA_JSX_NODE_LISTENER_HOOK(node, type) gea_ui_note_delegated_listener((node), (type))
 #endif

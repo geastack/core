@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,10 @@ public:
   static double gyroscopeX();
   static double gyroscopeY();
   static double gyroscopeZ();
+  static double attitudeX();
+  static double attitudeY();
+  static double attitudeZ();
+  static double attitudeW();
 };
 
 } // namespace gea::framework::sensors
@@ -338,6 +343,39 @@ public:
   static std::string configPairCode();
   static void configDismissPairing();
   static void configPushActivity(double index);
+  // security: "open", "encrypted" or "authenticated"; anything else is false.
+  static bool peripheralChannelOpen(const std::string &service, const std::string &notify, const std::string &write,
+                                    const std::string &security);
+  static void peripheralChannelClose();
+  static bool peripheralChannelBound();
+  static bool peripheralChannelSend(const std::vector<std::uint8_t> &bytes);
+  static std::vector<std::uint8_t> peripheralChannelRead();
+};
+
+class CentralBackend {
+public:
+  static std::string state();
+  static void startScan(const std::string &services);
+  static void stopScan();
+  static bool scanning();
+  static double scanCount();
+  static std::string scanIdAt(double index);
+  static std::string scanNameAt(double index);
+  static double scanRssiAt(double index);
+  static std::string scanServicesAt(double index);
+  static std::vector<std::uint8_t> scanManufacturerDataAt(double index);
+  static void clearScan();
+  static void select(const std::string &slot);
+  static void connect(const std::string &id, const std::string &services);
+  static std::string link();
+  static std::string linkError();
+  static void subscribe(const std::string &service, const std::string &characteristic);
+  static bool subscribed(const std::string &service, const std::string &characteristic);
+  static bool write(const std::string &service, const std::string &characteristic,
+                    const std::vector<std::uint8_t> &bytes);
+  static std::vector<std::uint8_t> read(const std::string &service, const std::string &characteristic);
+  static void requestRead(const std::string &service, const std::string &characteristic);
+  static void disconnect();
 };
 
 } // namespace gea::framework::bluetooth
@@ -359,6 +397,11 @@ public:
   static double brightness();
   static void setBrightness(double brightness);
   static void setAA(double samples);
+  // Panel power. Weak-hooked (gea_display_set_powered / gea_display_powered):
+  // a no-op that always reports awake on boards without panel power control.
+  static void sleep();
+  static void wake();
+  static bool awake();
   static void setFlushConfig(double rows, double depth);
   // E-paper refresh policy + custom waveforms (weak-hooked: no-op on boards
   // without an e-paper panel). Negative numbers = leave unchanged. LUTs must
@@ -375,6 +418,13 @@ public:
   // for a slower full-refresh that drives 4 reflectance levels.
   static void setEpaperGrayscale(bool enabled);
   static void setEpaperFullOnCover(bool enabled);
+  // Standalone display backends also build against older Host headers.
+#define GEA_HOST_HAS_EPAPER_PIXEL_DRIVE 1
+  // Per-pixel drive on e-paper boards that support it (weak-hooked no-op elsewhere).
+  static void setEpaperPixelDrive(bool enabled);
+  // Pixel drive's cleaning flash thresholds in scans: 0 = off. Negative or
+  // non-finite = unchanged; fractions round up; huge values clamp to INT_MAX.
+  static void setEpaperPixelDriveCleaning(double cleanScans, double hardCapScans);
   static double nativeWidth();
   static double nativeHeight();
   static std::string orientation();
@@ -444,9 +494,7 @@ public:
   // Reads and clears the one-shot back-button-pressed flag. Polled by the
   // launcher's rAF loop; when true and Settings is visible, the launcher
   // closes Settings. Set from the platform's launcher-button task (BOOT
-  // short press on ESP32) and from an application's `_settings_toggle()`
-  // entry stub (fired by `Application::toggleSettings()` for `SettingsToggle`
-  // events posted via `AppManager::queueSettingsToggle()`).
+  // short press on ESP32).
   static bool consumeBackButton();
 };
 
@@ -468,6 +516,23 @@ public:
   static bool configureInput(double pin, bool pull_up);
   static bool write(double pin, bool level);
   static bool read(double pin);
+
+  // An open pin: the one backend under both TS classes, `Gpio` and the
+  // ECMA-419 `Digital`. `mode` is a platform::gpio::Gpio::Mode, `edges` a
+  // kRising | kFalling mask (0 for none). With edges, `onEdge` runs on the app
+  // thread, once per frame that saw one or more edges. Edges come from the
+  // pin's interrupt; the pin is polled instead every `pollMs` (each frame for
+  // 0) when the app asks for polling with pollMs > 0, or when the platform has
+  // no interrupt for the pin. Returns the handle, or -1 when the pin is not
+  // usable, is already open, or the mode is not supported.
+  static double open(double pin, double mode, double edges, double pollMs, std::function<void()> onEdge);
+  // 0 or 1; 0 for a closed handle.
+  static double get(double handle);
+  static bool set(double handle, double level);
+  static void close(double handle);
+  // Delivers pending edges. Application::frame calls it through
+  // gea::host::gpio::runCallbacks().
+  static void runCallbacks();
 };
 
 // A WS2812/NeoPixel strand on one pin — the "onboard LED" of most modern ESP32

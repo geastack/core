@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "internal.h"
+#include "svg_element.h"
 #include "node.h"
 #include "input_retirement.h"
 #include <stdexcept>
@@ -7,6 +8,7 @@
 #include <string>
 #include <image.h>
 #include "canvas_element.h"
+#include "canvas_hw.h"
 #include "display.h"
 #include "host/display_orientation.h"
 #include "mirror.h"
@@ -32,6 +34,7 @@ bool nodeCanDrawWithoutCanvas(const Node &node)
 	// A <camera> leaf paints itself from the platform preview buffer (or a
 	// native overlay), never via the box renderer — treat it like a canvas.
 	if (node.type == NodeType::Camera) return false;
+	if (node.type == NodeType::Lottie) return false;
 	if (node.computedStyle().has_bg || hasAnyBorder(node.computedStyle())) return true;
 	if (node.type == NodeType::Text && !node.text.empty()) return true;
 	if (node.type == NodeType::Image && node.image_id >= 0) return true;
@@ -49,6 +52,9 @@ int gCanvasLastMode = -1;
 
 bool canUseDisplayFramebuffer(TreeState &state, int id, int width, int height)
 {
+#if GEA_EMBEDDED_DISPLAY_BANDED_UI
+	return false;
+#endif
 #ifdef __EMSCRIPTEN__
 	// Web/WASM: the display "panel" IS the framebuffer the document render paints
 	// into (the browser scans it out after every frame; there is no separate GRAM).
@@ -126,7 +132,12 @@ void resetNodeSlot(TreeState &state, int id)
 	releaseRareStyle(state.nodes[id].mutableStyle().rare_style);  // frees the cold-style block
 #endif
 	state.classLists[id].clear();
+	CanvasRenderingContext2D::releaseBackground(id);
 	state.canvases.remove(id);
+#if GEA_UI_SVG
+	svg::releaseNode(id);
+#endif
+	LottieRenderer::releaseNode(id);
 	state.nodeCommandDirty[id] = 0;
 	state.nodeCommandDirtyBoundsValid[id] = 0;
 	state.nodeCommandDirtyCanOverpaint[id] = 0;
@@ -148,6 +159,10 @@ void trimInactiveTail(TreeState &state)
 bool localAbsoluteLeafTreeMutation(const TreeState &state, int child)
 {
 	if (child < 0 || child >= state.nodeCount) return false;
+#if GEA_UI_SVG
+	// SVG shapes paint through their svg's scene; validateScenes repaints it.
+	if (svg::isShape(child)) return true;
+#endif
 	const Node &node = state.nodes[child];
 	if (node.computedStyle().display == kDisplayNone) return false;
 	if (node.computedStyle().position != 1) return false;
@@ -170,6 +185,15 @@ void Tree::clear()
 	auto &state = treeState();
 	state.refreshSerial++;
 	if (state.refreshSerial == 0) state.refreshSerial = 1;
+	state.detachedRootChanges = Tree::kDetachedRepaint | Tree::kDetachedLayout;
+	state.mainSyncFull = true;
+	state.mainSyncNodes.clear();
+	state.mainCanvasNodes.clear();
+	state.detachedLayoutNodes.clear();
+	state.detachedLayoutFull = true;
+	state.detachedSyncNodes.clear();
+	state.detachedSyncBoxes.clear();
+	state.detachedSyncFull = true;
 	for (int i = 0; i < state.nodeCount; i++) {
 		forgetNodeCssAnimations(i);
 		// Listener captures stay owned until ALL structural clear writes finish.
@@ -177,6 +201,10 @@ void Tree::clear()
 	}
 	resetRareStylePool();  // drop all cold-style entries; node handles reset by the Node{} loop below
 	state.canvases.clear();
+#if GEA_UI_SVG
+	svg::clearAll();
+#endif
+	LottieRenderer::clearAll();
 	std::memset(state.nodeActive, 0, sizeof(state.nodeActive));
 	// Reset EVERY slot of state.nodes[], not just [0, nodeCount). If the
 	// next app's tree has fewer nodes than the previous app's tree, the
@@ -211,6 +239,7 @@ void Tree::clear()
 	std::memset(state.scrollDirtyNodes, 0, sizeof(state.scrollDirtyNodes));
 	state.scrollDirtyAny = false;
 	state.pendingScrollIntoViewNode = -1;
+	state.pendingScrollIntoViewKeepsPadding = false;
 #endif
 	// Drop display-list commands and growable render scratch from the previous app.
 	// Per-frame DisplayList::clear() keeps capacity for reuse; app/tree reset is the
@@ -247,13 +276,30 @@ int Tree::createNode(NodeType type)
 		break;
 	}
 	if (id < 0) {
-		if (state.nodeCount >= kMaxNodes) return -1;
+		if (state.nodeCount >= kMaxNodes) {
+			// Callers drop the -1, so the element and everything that would
+			// hang under it are never attached, laid out or drawn: without
+			// this line a view just disappears. Reported once per process.
+			static bool reported = false;
+			if (!reported) {
+				reported = true;
+				std::printf("[tree] node pool full (%d nodes, GEA_EMBEDDED_MAX_NODES): new elements are not created "
+				            "and the views they belong to are not drawn; raise GEA_EMBEDDED_MAX_NODES for this target\n",
+				            kMaxNodes);
+				std::fflush(stdout);
+			}
+			return -1;
+		}
 		id = state.nodeCount++;
 	}
 	gea::framework::identity::activate(id);
 	const auto allocatedOwner = gea::framework::identity::node(id);
 	state.nodeActive[id] = 1;
 	releaseRareData(id);  // free any block from a prior occupant before reinit
+#if GEA_UI_SVG
+	svg::releaseNode(id);
+#endif
+	LottieRenderer::releaseNode(id);
 	if (!gea::framework::identity::current(id, allocatedOwner)) return -1;
 	NodeLifecycle::init(&state.nodes[id], type);
 	LayoutEngine::instance().resetNodeLayoutState(id);
@@ -294,6 +340,10 @@ int Tree::cloneNode(int sourceId, bool deep)
 	// srcRd stays valid.)
 	if (const NodeRareData *srcRd = rareDataFor(sourceId)) {
 		NodeRareData &cloneRd = ensureRareData(id);
+		cloneRd.hasExplicitNamespace = srcRd->hasExplicitNamespace;
+		cloneRd.htmlIFrameIdentity = srcRd->htmlIFrameIdentity;
+		cloneRd.namespaceUri = srcRd->namespaceUri;
+		cloneRd.namespacePrefix = srcRd->namespacePrefix;
 		cloneRd.attributes = srcRd->attributes;
 		cloneRd.customProperties = srcRd->customProperties;
 		cloneRd.defaultStyles = srcRd->defaultStyles;
@@ -344,6 +394,7 @@ int Tree::createDocumentFragment() { return createNode(NodeType::DocumentFragmen
 int Tree::createImage() { return createNode(NodeType::Image); }
 int Tree::createCanvas() { return createNode(NodeType::Canvas); }
 int Tree::createCamera() { return createNode(NodeType::Camera); }
+int Tree::createLottie() { return createNode(NodeType::Lottie); }
 int Tree::createAudio()
 {
 	const int id = createNode(NodeType::Audio);
@@ -351,6 +402,28 @@ int Tree::createAudio()
 	return id;
 }
 int Tree::createVirtualList() { return createNode(NodeType::VirtualList); }
+
+// Bumped by every Tree::refresh. A canvas's binding (owned bitmap or the
+// display framebuffer) is decided against the laid-out tree, so between two
+// refreshes it stands; see the cache in ensureCanvas.
+unsigned gTreeRefreshSerial = 0;
+
+namespace {
+// ensureCanvas is called for every draw (the context looks its surface up
+// each time), and deciding the binding scans every node. One canvas drawn
+// many times a frame (Nimbus: hundreds of small draws) paid ~60 us a draw
+// for it. Within a refresh the answer is the same; the slot's live surface
+// is still compared, so a rebind, a removed node or a resize misses.
+struct EnsureCanvasCache {
+	int id = -1;
+	int width = 0;
+	int height = 0;
+	int nodeCount = 0;
+	unsigned serial = 0;
+	const gea::framework::graphics::Canvas *canvas = nullptr;
+};
+EnsureCanvasCache gEnsureCanvasCache;
+}  // namespace
 
 gea::framework::graphics::Canvas *Tree::ensureCanvas(int id, int width, int height)
 {
@@ -360,6 +433,37 @@ gea::framework::graphics::Canvas *Tree::ensureCanvas(int id, int width, int heig
 	Node &node = state.nodes[id];
 	if (node.type != NodeType::Canvas) return nullptr;
 
+	if (width <= 0 && height <= 0) {
+		if (auto *existing = state.canvases.find(id); existing && existing->explicitWidth > 0 && existing->explicitHeight > 0) {
+			width = existing->explicitWidth;
+			height = existing->explicitHeight;
+		} else {
+			// <canvas width="240" height="240"> laid out at 480x480: the bitmap is
+			// the attributes' size and the display scales it up, as a browser does
+			// (CanvasRenderer::record emits a scaled blit, which a board may hand to
+			// a scaling engine). Only for whole factors, so a canvas whose
+			// attributes merely disagree with its box keeps drawing at box size --
+			// except where scaling by any factor up to 2 is cheap: a board whose
+			// PPA resamples the canvas (and only its changed part, see
+			// canvas_hw::scaleRegion), and the browser.
+			const int attributeWidth = std::atoi(getAttribute(id, "width"));
+			const int attributeHeight = std::atoi(getAttribute(id, "height"));
+			const bool whole = node.layout.width >= 2 * attributeWidth && node.layout.height >= 2 * attributeHeight &&
+			                   attributeWidth > 0 && attributeHeight > 0 && node.layout.width % attributeWidth == 0 &&
+			                   node.layout.height % attributeHeight == 0;
+#if GEA_CANVAS_HW || defined(__EMSCRIPTEN__)
+			const bool anyFactor = attributeWidth > 0 && attributeHeight > 0 && node.layout.width > attributeWidth &&
+			                       node.layout.height > attributeHeight && node.layout.width <= 2 * attributeWidth &&
+			                       node.layout.height <= 2 * attributeHeight;
+#else
+			const bool anyFactor = false;
+#endif
+			if (attributeWidth > 0 && attributeHeight > 0 && (whole || anyFactor || GEA_PIXEL_FORMAT_IS_8888 || node.computedStyle().image_fit)) {
+				width = attributeWidth;
+				height = attributeHeight;
+			}
+		}
+	}
 	if (width <= 0) width = node.layout.width;
 	if (height <= 0) height = node.layout.height;
 	if (width <= 0) width = std::atoi(getAttribute(id, "width"));
@@ -368,6 +472,10 @@ gea::framework::graphics::Canvas *Tree::ensureCanvas(int id, int width, int heig
 
 	auto *slot = state.canvases.ensure(id);
 	if (!slot) return nullptr;
+	auto &cache = gEnsureCanvasCache;
+	if (cache.canvas && cache.id == id && cache.width == width && cache.height == height &&
+	    cache.nodeCount == state.nodeCount && cache.serial == gTreeRefreshSerial && slot->canvas() == cache.canvas)
+		return slot->canvas();
 	const auto previousMode = slot->mode;
 	const auto *previousCanvas = slot->canvas();
 	const int previousWidth = slot->width;
@@ -391,7 +499,29 @@ gea::framework::graphics::Canvas *Tree::ensureCanvas(int id, int width, int heig
 		markNodeDisplayCommandsDirty(id);
 	}
 
+	cache = EnsureCanvasCache{id, width, height, state.nodeCount, gTreeRefreshSerial, canvas};
 	return canvas;
+}
+
+void Tree::resizeCanvas(int id, int width, int height)
+{
+	auto &state = treeState();
+	if (id < 0 || id >= state.nodeCount) return;
+	Node &node = state.nodes[id];
+	if (node.type != NodeType::Canvas) return;
+	CanvasRenderingContext2D::materializeRetainedCanvas(id);
+	auto *slot = state.canvases.ensure(id);
+	if (!slot) return;
+	slot->explicitWidth = width > 0 ? width : 0;
+	slot->explicitHeight = height > 0 ? height : 0;
+	gEnsureCanvasCache = {};
+	if (width > 0 && height > 0) {
+		if (auto *canvas = state.canvases.bindOwned(*slot, width, height)) {
+			canvas->clear(0);
+		}
+		markNodeDisplayCommandsDirty(id);
+		markCanvasDirty(id);
+	}
 }
 
 bool Tree::canUseDisplayBackedCanvas(int id, int width, int height)
@@ -495,6 +625,20 @@ void Tree::canvasSlotDebug(int id, int *mode, int *rebinds) const
 	*rebinds = gCanvasRebindCount;
 }
 
+int Tree::canvasForPixels(const gea::framework::graphics::pixel::native_t *pixels, std::uint32_t *redraws) const
+{
+	const auto &state = treeState();
+	int found = -1;
+	state.canvases.forEach([&](const CanvasSurfaceState &surface) {
+		if (found >= 0 || !surface.ownsPixels() || surface.pixels != pixels || surface.nodeId < 0 || surface.nodeId >= state.nodeCount ||
+		    state.nodes[surface.nodeId].type != NodeType::Canvas)
+			return;
+		found = surface.nodeId;
+		*redraws = surface.redraws;
+	});
+	return found;
+}
+
 bool Tree::isDisplayBackedCanvas(int id) const
 {
 	const auto &state = treeState();
@@ -507,8 +651,9 @@ void Tree::markCanvasDirty(int id)
 {
 	auto &state = treeState();
 	if (id < 0 || id >= state.nodeCount) return;
-	const auto *surface = state.canvases.find(id);
+	auto *surface = state.canvases.find(id);
 	if (surface && surface->displayBacked()) return;
+	if (surface) ++surface->redraws;
 	// Pixels only: drawing never changes the element's box, so no layout_dirty.
 	// It used to be set here, and a canvas redrawn every frame (Ember's heat
 	// arc) then cost a full relayout of the whole screen per frame (~5.5 ms of
@@ -854,7 +999,14 @@ void Tree::removeNode(int id)
 		    !gea::framework::identity::current(id, removingOwner)) return;
 	}
 	Node *n = &state.nodes[id];
-	markDisplayListDirty();
+#if GEA_UI_SVG
+	// A shape draws nothing of its own: its svg repaints (validateScenes sees
+	// the subtree change), so the viewport needs no structural repaint.
+	if (svg::isShape(id))
+		markDisplayListContentDirty();
+	else
+#endif
+		markDisplayListDirty();
 	n->render.dirty = 1;
 	n->render.layout_dirty = 1;
 #if GEA_CSS_SCROLLING

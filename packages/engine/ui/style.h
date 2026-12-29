@@ -11,6 +11,16 @@
 
 namespace gea::embedded::ui {
 
+struct MediaQueryMatch {
+	std::string query;
+	bool matches() const;
+};
+
+inline MediaQueryMatch matchMedia(const std::string &query)
+{
+	return MediaQueryMatch{query};
+}
+
 #if defined(GEA_NATIVE_DEBUGGER) && GEA_NATIVE_DEBUGGER
 struct DebuggerCssRule {
 	std::string selector, property, value, media;
@@ -127,12 +137,46 @@ enum class Property : int {
 	BoxShadowSpread,
 	BoxShadowColor,
 	BoxShadowAlpha,
+	OutsetShadowOffsetX,
+	OutsetShadowOffsetY,
+	OutsetShadowBlur,
+	OutsetShadowSpread,
+	OutsetShadowColor,
+	OutsetShadowAlpha,
+	// box-shadow layers past the first outset and first inset, in authored
+	// order: Offsets packs x (low 16) / y (high 16), Size packs blur (low 15),
+	// the inset flag (bit 15) and spread (high 16). See RareStyle::extra_box_shadows.
+	ExtraShadow0Offsets,
+	ExtraShadow0Size,
+	ExtraShadow0Color,
+	ExtraShadow0Alpha,
+	ExtraShadow1Offsets,
+	ExtraShadow1Size,
+	ExtraShadow1Color,
+	ExtraShadow1Alpha,
+	ExtraShadow2Offsets,
+	ExtraShadow2Size,
+	ExtraShadow2Color,
+	ExtraShadow2Alpha,
+	ExtraShadow3Offsets,
+	ExtraShadow3Size,
+	ExtraShadow3Color,
+	ExtraShadow3Alpha,
+	ExtraShadow4Offsets,
+	ExtraShadow4Size,
+	ExtraShadow4Color,
+	ExtraShadow4Alpha,
+	ExtraShadow5Offsets,
+	ExtraShadow5Size,
+	ExtraShadow5Color,
+	ExtraShadow5Alpha,
 	TextDecoration,
 	TextTransform,
 	WhiteSpace,
 	TextOverflow,
 	Backface,
 	PointerEvents,
+	MixBlendMode,
 	Order,
 	BoxSizing,
 	Float,
@@ -214,6 +258,17 @@ enum class Property : int {
 	BorderLeftRelief,
 	BorderRelief,
 	FontStretch,
+	// SVG paint (RareStyle, GEA_UI_SVG). Encodings in svg_element.h.
+	SvgFill,
+	SvgStroke,
+	SvgStrokeWidth,
+	SvgFillOpacity,
+	SvgStrokeOpacity,
+	SvgStrokeLinecap,
+	SvgStrokeLinejoin,
+	SvgFillRule,
+	LetterSpacing,
+	ObjectPosition,
 	Count
 };
 
@@ -299,6 +354,7 @@ enum class StyleDeclaration : std::uint8_t {
 	TextOverflow,
 	BackfaceVisibility,
 	PointerEvents,
+	MixBlendMode,
 	Overflow,
 	OverflowX,
 	OverflowY,
@@ -349,13 +405,29 @@ enum class StyleDeclaration : std::uint8_t {
 	MarginTrim,
 	Transition,
 	AnimationPlayState,
-	FontStretch
+	FontStretch,
+	SvgFill,
+	SvgStroke,
+	SvgStrokeWidth,
+	SvgFillOpacity,
+	SvgStrokeOpacity,
+	SvgStrokeLinecap,
+	SvgStrokeLinejoin,
+	SvgFillRule,
+	LetterSpacing,
+	BorderStyle,
+	BorderTopStyle,
+	BorderRightStyle,
+	BorderBottomStyle,
+	BorderLeftStyle,
+	ObjectPosition
 };
 
 class Style {
 public:
 	explicit Style(int nodeId = -1)
 	  : nodeId_(nodeId), identity_(gea::framework::identity::node(nodeId)) {}
+	Style(int nodeId, gea::framework::identity::Owner owner) : nodeId_(nodeId), identity_(std::move(owner)) {}
 
 	int nodeId() const { return gea::framework::identity::current(nodeId_, identity_) ? nodeId_ : -1; }
 	void set(Property property, int value) const;
@@ -386,6 +458,8 @@ public:
 	// one the CSS parser feeds), rather than duplicating property-name
 	// parsing here.
 	void setProperty(const std::string &property, const std::string &value) const;
+	bool setNamedProperty(const std::string &property, const std::string &value) const;
+	bool hasNamedProperty(const std::string &property) const;
 	bool setNumberProperty(const std::string &property, double value) const;
 	bool removeProperty(const std::string &property) const;
 
@@ -424,7 +498,8 @@ enum class StaticStyleMediaFeatureKind : std::uint8_t {
 	Width,
 	Height,
 	AspectRatio,
-	Resolution
+	Resolution,
+	PrefersColorScheme
 };
 
 enum class StaticStyleMediaCompare : std::uint8_t {
@@ -642,6 +717,13 @@ public:
 	static StyleSheet &instance();
 
 	void clear();
+	// A host that shows documents (a browser, an app loader) registers the
+	// program's own rules first, then calls beginDocumentRules() before each
+	// document's. clearDocumentRules() removes exactly the rules, keyframes and
+	// compiled values registered since, and leaves the program's own in place.
+	// beginDocumentRules() drops the previous document's rules first.
+	void beginDocumentRules();
+	void clearDocumentRules();
 	void beginRuleRegistrationBatch();
 	void endRuleRegistrationBatch();
 	void registerRule(const std::string &className, const std::string &property, const std::string &value, const std::string &media = std::string());
@@ -864,8 +946,8 @@ public:
 		void applyProperty(NodeHandle node, const std::string &property, const std::string &value) const;
 		// Preserve CSS px units through device scaling before property-specific rounding.
 		bool applyPixelLengthProperty(NodeHandle node, StyleDeclaration declaration, double value) const;
-		bool applyNumberProperty(NodeHandle node, StyleDeclaration declaration, double value) const;
-		bool applyNumberProperty(NodeHandle node, const char *property, double value) const;
+		bool applyNumberProperty(const NodeHandle &node, StyleDeclaration declaration, double value) const;
+		bool applyNumberProperty(const NodeHandle &node, const char *property, double value) const;
 		bool removeProperty(NodeHandle node, const std::string &property) const;
 	void recomputeSubtree(int nodeId) const;
 	void hoverChanged() const;
@@ -876,11 +958,37 @@ private:
 };
 
 void setViewportMetrics(int width, int height, double devicePixelRatio);
+// The user's light or dark preference, as `@media (prefers-color-scheme)`
+// sees it. A target sets it from the system and again whenever it changes;
+// styles that depend on it are recomputed. Light until set.
+void setPreferredColorScheme(bool dark);
+bool prefersDarkColorScheme();
 double devicePixelRatio();
 void setDevicePixelRatio(double devicePixelRatio);
 void applyAnimatedStyleValue(int nodeId, Property property, int value);
 void setSafeAreaInsetBottom(int inset);
 int safeAreaInsetBottom();
+
+// The safe area: how far system UI drawn over the document (a status bar, a
+// home indicator) reaches in from each edge, in CSS px. Stylesheets read it as
+// env(safe-area-inset-top|right|bottom|left), the way a browser exposes the
+// notch and home indicator; the engine keeps the four values as the custom
+// properties --safe-area-inset-* that every var() lookup falls back to, and
+// rewrites env() to var() as CSS text arrives (registration, inline styles).
+// A change recomputes every style. All four start at 0.
+struct SafeAreaInsets {
+	double top = 0.0;
+	double right = 0.0;
+	double bottom = 0.0;
+	double left = 0.0;
+};
+void setSafeAreaInsets(const SafeAreaInsets &insets);
+SafeAreaInsets safeAreaInsets();
+// `value` with each env(safe-area-inset-*[, fallback]) as
+// var(--safe-area-inset-*[, fallback]); other text, and env() names the
+// engine does not know, unchanged.
+std::string rewriteCssEnvironment(const std::string &value);
+bool hasCssEnvironment(const char *value);
 
 // Drop animation timelines before a node slot can be reused.
 void forgetNodeCssAnimations(int node);

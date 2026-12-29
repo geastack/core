@@ -50,6 +50,7 @@ void styleGridBox(ComputedStyle &style, int border, int padding)
 	style.bg_color = 0x0000;
 	style.bg_alpha = 255;
 	setComputedBorderWidth(style, -1, border, nullptr);
+	setBorderSideStyle(style, -1, true);  // solid: a width only counts with a drawing style
 	for (int i = 0; i < 4; ++i) style.padding[i] = padding;
 	auto &rare = rstyleMut(style);
 	rare.bg_grid_axes = 3;
@@ -111,6 +112,7 @@ bool expectTreeNodePlacement()
 	auto &tree = Tree::instance();
 	const int id = tree.createView();
 	setComputedBorderWidth(tree.node(id).mutableStyle(), -1, 6, nullptr);
+	setBorderSideStyle(tree.node(id).mutableStyle(), -1, true);
 	Node source{};
 	styleGridBox(source.mutableStyle(), 1, 0);
 	const auto placement = StyleValues::backgroundPlacement(source.computedStyle(), id, 0, 0, 0, 100, 80);

@@ -117,3 +117,34 @@ test("type imports do not shadow Worker but local values do", () => {
   const source = "function f(Worker) { return new Worker(getURL()) }";
   assert.equal(resolveWorkerModules(source, "/app/main.ts").code, source);
 });
+
+test("cooperative worker loops let the scheduler run without restarting the callback", async () => {
+  const { geatscPlugin } = await import("../scripts/gea-worker-modules.mjs");
+  const plugin = geatscPlugin.instantiate();
+  const transform = (text) => plugin.transformSource({ fileName: "helper.ts", text });
+  assert.equal(transform('const label = "for (;;)";'), null);
+  const original = `
+    let sum = 0, i = 0;
+    outer: for (let j = 0; j < 5; j++) {
+      if (j === 2) continue outer;
+      for (let k = 0; k < 1000; k++) sum += j;
+    }
+    do i++; while (i < 3);
+    while (i < 9) ++i;
+    for (const n of [1,2]) sum += n;
+    for (const key in { a: 1 }) sum += key.length;
+    return [sum, i];
+  `;
+  const source = transform(`function work() { ${original} }`);
+  const [binding] = plugin.capabilities.hostFunctions.keys();
+  const { transpile, transpileModule, ScriptTarget } = await import("typescript");
+  const fileName = "helper.js";
+  const js = plugin.transformSource({ fileName, text: "while (false) break;" });
+  const result = transpileModule(js, { fileName, reportDiagnostics: true, compilerOptions: { allowJs: true } });
+  assert.deepEqual(result.diagnostics, []);
+  assert.match(js, /import .*workers"/);
+  let ticks = 0;
+  const run = Function(binding, transpile(source, { target: ScriptTarget.ES2022 }) + "\nreturn work();");
+  assert.deepEqual(run(() => ++ticks), Function(original)());
+  assert.equal(ticks, 5 + 4000 + 3 + 6 + 2 + 1);
+});

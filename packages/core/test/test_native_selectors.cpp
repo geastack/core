@@ -18,6 +18,54 @@ static void check(bool b, const char *s) {
     printf("FAIL %s\n", s);
   }
 }
+
+static void checkLiveTagCollection(Tree &tree, Document &document) {
+  tree.clear();
+  const auto titles = document.getElementsByTagName("TiTlE");
+  const auto copy = titles;
+  check(titles.length() == 0 && copy.identity() == titles.identity(),
+        "unmounted live list is empty and a value copy shares identity");
+  auto root = document.createElement("main");
+  auto left = document.createElement("div"), right = document.createElement("div");
+  auto first = document.createElement("title"), second = document.createElement("title");
+  first.setAttribute("name", "match");
+  second.setAttribute("id", "match");
+  root.appendChild(left);
+  root.appendChild(right);
+  left.appendChild(first);
+  right.appendChild(second);
+  root.appendChild(document.createText("ignored"));
+  auto foreign = document.createElementNS("http://www.w3.org/2000/svg", "p:linearGradient");
+  foreign.setAttribute("name", "only-html");
+  root.appendChild(foreign);
+  tree.mount(root.id(), 320, 240);
+  check(titles.length() == 2 && titles.item(0).id() == first.id() &&
+            titles.indexed(1) && titles.indexed(1)->id() == second.id(),
+        "existing list sees insertion in document order and folds HTML tag names");
+  check(titles.namedItem("match").id() == first.id() && !titles.namedItem(""),
+        "named lookup takes first HTML name or ID match in tree order");
+  check(!titles.indexed(2) && !titles.item(2) && !titles.item(-1) &&
+            titles.item(4294967296.0).id() == first.id(),
+        "bracket absence and null item follow separate index rules");
+  const auto foreignTags = document.getElementsByTagName("p:linearGradient");
+  check(foreignTags.length() == 1 && foreignTags.item(0).id() == foreign.id() &&
+            document.getElementsByTagName("p:lineargradient").length() == 0 &&
+            !foreignTags.namedItem("only-html"),
+        "foreign qualified names preserve case and foreign name is not a named key");
+  const auto all = document.getElementsByTagName("*");
+  check(all.length() == 6 && all.item(0).id() == root.id() && all.item(5).id() == foreign.id(),
+        "wildcard includes the mounted root and descendants but skips text");
+  right.appendChild(first);
+  check(titles.length() == 2 && titles.item(0).id() == second.id() &&
+            titles.namedItem("match").id() == second.id(),
+        "reparenting updates both indexed and named order");
+  auto detached = document.createElement("div");
+  detached.appendChild(second);
+  first.remove();
+  check(titles.length() == 0 && !titles.item(0) && !titles.indexed(0),
+        "detaching or removing nodes updates the retained list");
+}
+
 int main(int argc, char **argv) {
   auto &t = Tree::instance();
   auto &d = Document::instance();
@@ -138,6 +186,7 @@ int main(int argc, char **argv) {
   check(selector::parse(huge.c_str()).status() ==
             selector::ParseStatus::limitExceeded,
         "input bound");
+  checkLiveTagCollection(t, d);
   printf("native selector failures=%d\n", fails);
   return fails ? 1 : 0;
 }

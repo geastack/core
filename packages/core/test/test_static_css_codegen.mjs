@@ -29,6 +29,7 @@ fs.writeFileSync(path.join(appDir, 'styles.css'), `
 .scale-depth { transform: scaleZ(2) scaleZ(3); }
 .motion-control { transition: width 650ms ease, border-radius 650ms linear; animation-play-state: paused; }
 .shaded-border { border: 10px groove #000000; border-left: 8px ridge #804020; }
+.broken-border { border: 1px dashed #0a4a20; border-top: 1px dashed #0a4a20; border-bottom: 2px dotted #ff0000; }
 
 .zoom:hover { background-color: #00ff00; }
 
@@ -64,9 +65,24 @@ fs.writeFileSync(path.join(appDir, 'styles.css'), `
   mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 15px), transparent 100%);
 }
 
+.placed { grid-column: 1 / 3; grid-row: 2 / 3; }
+
+/* A ';' inside url() belongs to the value: the build inlines CSS images as
+   data: URLs, and splitting there cut the declaration to url('data:image/png. */
+.grain::after { background-image: url('data:image/png;base64,iVBORw0KGgo='); mix-blend-mode: multiply; }
+
 .auto-box {
   width: auto;
   height: auto;
+}
+
+.centered-toast { left: calc((100vw - 368px) / 2); }
+
+.pin[data-mode="hi"] { opacity: 0.5; }
+
+.safe-bar {
+  padding-top: calc(12px + env(safe-area-inset-top));
+  margin-bottom: env(safe-area-inset-bottom, 4px);
 }
 
 @keyframes turn {
@@ -104,9 +120,27 @@ execFileSync(process.execPath, [
 })
 
 const generated = fs.readFileSync(path.join(outDir, 'gea-style-registration.cppfrag'), 'utf8')
+// env(safe-area-inset-*) reaches the engine as the custom property it keeps
+// the safe area in, a dynamic value rather than a length frozen at build time.
+assert.match(generated, /StaticStyleLengthExpressionKind::Var[^;]*"--safe-area-inset-top", false\)/)
+assert.match(generated, /StaticStyleLengthExpressionKind::Var, \{gea::embedded::ui::StaticStyleLengthUnit::Px, 4\}[^;]*"--safe-area-inset-bottom", true\)/)
+assert.match(generated, /"safe-bar", gea::embedded::ui::StaticStyleLengthProperty::PaddingTop, \{gea::embedded::ui::StaticStyleLengthUnit::Expression/)
+assert.doesNotMatch(generated, /env\(safe-area-inset/)
+// An attribute selector gets no static plan: the engine's own parse tests the attribute.
+assert.doesNotMatch(generated, /registerStaticSelectorPlan\("\.pin\[data-mode/)
+// A parenthesised group inside calc() is a nested calc(), not a dropped declaration.
+assert.match(generated, /StaticStyleLengthExpressionKind::Subtract, \{gea::embedded::ui::StaticStyleLengthUnit::Vw, 100\}, \{gea::embedded::ui::StaticStyleLengthUnit::Px, 368\}/)
+assert.match(generated, /StaticStyleLengthExpressionKind::Divide[^;]*, 2, nullptr/)
+assert.match(generated, /"centered-toast", gea::embedded::ui::StaticStyleLengthProperty::Left, \{gea::embedded::ui::StaticStyleLengthUnit::Expression/)
 
 assert.match(generated, /registerStaticRule\("shaded-border", "border", "10px groove #000000"/)
 assert.match(generated, /registerStaticRule\("shaded-border", "border-left", "8px ridge #804020"/)
+// Dashed/dotted are per-side border-style codes 5/6: a full `border` keeps the
+// runtime shorthand (the compact width+colour rule cannot carry a style), and
+// side shorthands write the style code beside width and colour.
+assert.match(generated, /registerStaticRule\("broken-border", "border", "1px dashed #0a4a20"/)
+assert.match(generated, /registerStaticPropertyRule\([^;]*"broken-border"[^;]*Property::BorderTopRelief,\s*5/)
+assert.match(generated, /registerStaticPropertyRule\([^;]*"broken-border"[^;]*Property::BorderBottomRelief,\s*6/)
 assert.match(generated, /registerStaticPropertyGroupRule\([^;]*"zoom"[^;]*Property::BorderRelief,\s*0/)
 assert.match(generated, /registerStaticPropertyRule\([^;]*"zoom"[^;]*Property::BorderBottomRelief,\s*0/)
 assert.match(generated, /registerStaticPropertyGroupRule\([^;]*"zoom"[^;]*Property::BorderColorCurrent,\s*1/)
@@ -142,7 +176,7 @@ assert.match(generated, /registerStaticColorVarRule\([^;]*"zoom",\s*gea::embedde
 assert.match(generated, /registerStaticFilterBlurRule\([^;]*"zoom",\s*\{gea::embedded::ui::StaticStyleLengthUnit::Px,\s*2\}/)
 assert.match(generated, /registerStaticBackgroundFullRule\([^;]*"scene"[^;]*"--base-1"[^;]*"--base-2"[^;]*"--base-3"/s)
 assert.match(generated, /registerStaticBoxShadowNoneRule\([^;]*"scene"/)
-assert.match(generated, /registerStaticGridTemplateRule\([^;]*"scene",\s*gea::embedded::ui::StaticStyleGridTemplateProperty::Columns[^;]*\{2,\s*1[^;]*\{0,\s*0[^;]*\{1,\s*0,\s*\{gea::embedded::ui::StaticStyleLengthUnit::Px,\s*19\}/s)
+assert.match(generated, /registerStaticGridTemplateRule\([^;]*"scene",\s*gea::embedded::ui::StaticStyleGridTemplateProperty::Columns[^;]*\{2,\s*100,[^;]*\{0,\s*0[^;]*\{1,\s*0,\s*\{gea::embedded::ui::StaticStyleLengthUnit::Px,\s*19\}/s)
 assert.match(generated, /registerStaticLengthSpecRule\([^;]*"scene",\s*gea::embedded::ui::StaticStyleLengthProperty::MaskImage,\s*\{gea::embedded::ui::StaticStyleLengthUnit::Px,\s*15\}/)
 assert.match(generated, /registerStaticLengthRule\([^;]*"auto-box",\s*gea::embedded::ui::StaticStyleLengthProperty::Width,\s*gea::embedded::ui::StaticStyleLengthUnit::Auto,\s*0/)
 assert.match(generated, /registerStaticLengthRule\([^;]*"auto-box",\s*gea::embedded::ui::StaticStyleLengthProperty::Height,\s*gea::embedded::ui::StaticStyleLengthUnit::Auto,\s*0/)
@@ -166,6 +200,12 @@ assert.doesNotMatch(generated, /registerStaticRule\("scene",\s*"grid-template-co
 assert.doesNotMatch(generated, /registerStaticRule\("scene",\s*"mask-image"/)
 assert.doesNotMatch(generated, /registerStaticRule\("auto-box",\s*"width"/)
 assert.doesNotMatch(generated, /registerStaticRule\("auto-box",\s*"height"/)
+// Grid placement reaches the device on both axes: an item whose column is
+// dropped is auto-placed into the first track instead.
+assert.match(generated, /registerStaticRule\("placed",\s*"grid-column",\s*"1 \/ 3"/)
+assert.match(generated, /"background-image", "url\('data:image\/png;base64,iVBORw0KGgo='\)"/)
+assert.match(generated, /"\.grain::after", "mix-blend-mode", "multiply"/)
+assert.match(generated, /registerStaticRule\("placed",\s*"grid-row",\s*"2 \/ 3"/)
 assert.match(generated, /registerStaticRule\("motion-control",\s*"transition",\s*"width 650ms ease, border-radius 650ms linear"/)
 assert.match(generated, /registerStaticRule\("motion-control",\s*"animation-play-state",\s*"paused"/)
 assert.doesNotMatch(generated, /registerStaticKeyframeRule\("turn",\s*0,\s*"rotate"/)
@@ -202,3 +242,4 @@ assert.doesNotMatch(tapeGenerated, /registerStaticRule\("zoom",\s*"gap"/)
 assert.match(tapeGenerated, /"transition"/)
 assert.match(tapeGenerated, /"width 650ms ease, border-radius 650ms linear"/)
 assert.match(tapeGenerated, /"animation-play-state"/)
+assert.match(tapeGenerated, /"grid-column"/)

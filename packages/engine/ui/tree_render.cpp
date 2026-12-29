@@ -5,13 +5,18 @@
 #include "canvas_element.h"
 #include "display.h"
 #include "display_underlay.h"
+#include <graphics/font.h>
+#include <image.h>
 #include "document.h"
 #include "internal.h"
 #include "layout_snapshot.h"
+#include "memory.h"
 #include "refresh_perf.h"
 #include "root_scroll_refresh.h"
 #include "tree_state.h"
+#include "svg_element.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 #if defined(ESP_PLATFORM) && CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
 #include "esp_timer.h"
@@ -41,6 +47,51 @@
 #ifndef GEA_EMBEDDED_DISPLAY_FUSE_INTERLEAVED_REPLAY_FLUSH
 #define GEA_EMBEDDED_DISPLAY_FUSE_INTERLEAVED_REPLAY_FLUSH 0
 #endif
+
+// Called just before direct replay repaints `rects` completely. A display that
+// keeps several scanout buffers can bring its back buffer up to date everywhere
+// else and skip those rects: on the CrowPanel 7 a scrolling page otherwise
+// copied the whole viewport between buffers (~1.4 MB of PSRAM traffic a frame)
+// only to redraw it, and that traffic starved the panel's scanout.
+#if defined(GEA_LINKED_HOOK_DEFAULTS) && GEA_LINKED_HOOK_DEFAULTS
+extern "C" void gea_display_prepare_repaint(const gea::platform::display::DisplayFlushRect *, int);
+#else
+extern "C" __attribute__((weak)) void gea_display_prepare_repaint(const gea::platform::display::DisplayFlushRect *, int) {}
+#endif
+extern "C" int gea_bulk_replay_stage_rows_for_width(int width);
+extern "C" bool gea_replay_stage_begin(int x0, int y0, int x1, int y1);
+extern "C" void gea_replay_stage_end();
+extern "C" bool gea_replay_stage_active();
+extern "C" void gea_replay_stage_skip_seed(bool skip);
+// Overlaps each strip's copy-back with the next strip's replay (rgb_panel).
+extern "C" void gea_replay_stage_pipeline(bool on);
+// True when every flush presents a whole frame (an RGB panel swapping scanout
+// buffers): interleaving replay with one flush per dirty rect then costs one
+// buffer swap -- and one panel refresh of waiting -- per rect instead of per frame.
+extern "C" __attribute__((weak)) bool gea_display_flush_presents_frame() { return false; }
+// The draw canvas for reading state only (dirty box, scroll region) -- never
+// for pixels. A double-buffered panel readies its back buffer the first time
+// Display::canvas() is asked for, patching every stale pixel; asked this early
+// in the frame, that is before the replay can say which rects it repaints
+// whole, so the patch copies them too. Null: the target has no such split.
+extern "C" __attribute__((weak)) gea::framework::graphics::Canvas *gea_display_state_canvas() { return nullptr; }
+#if GEA_EMBEDDED_DISPLAY_BANDED_UI
+// A backend must explicitly provide a temporary drawing surface. A weak
+// framebuffer-backed fallback would silently break the memory contract.
+extern "C" gea::framework::graphics::Canvas *gea_display_band_canvas();
+#endif
+namespace
+{
+}
+namespace
+{
+	gea::framework::graphics::Canvas *displayStateCanvas()
+	{
+		if (auto *canvas = gea_display_state_canvas())
+			return canvas;
+		return gea::platform::display::Display::canvas();
+	}
+}
 
 #ifndef GEA_EMBEDDED_DISPLAY_FUSE_REPLAY_CLEAR_RGB565
 #define GEA_EMBEDDED_DISPLAY_FUSE_REPLAY_CLEAR_RGB565 -1
@@ -80,10 +131,21 @@
 #define GEA_EMBEDDED_SUBTREE_REVEAL_CHECK 1
 #endif
 
+// A display whose every framebuffer writer goes through the canvas's ring
+// mapping (the ESP32-S3 RGB panel) keeps the scroll region across non-scroll
+// frames; resetting it would re-lay the buffer and repaint the whole region.
+extern "C" __attribute__((weak)) bool gea_display_scroll_region_persists() { return false; }
+
 namespace gea::embedded::ui
 {
+	extern unsigned gTreeRefreshSerial;  // tree_nodes.cpp: ensureCanvas's cache key
+
 	namespace
 	{
+
+		// See fusedFramebufferStale (tree_internal.h). Stale from boot: the first
+		// fused frames never write the framebuffer.
+		bool gFusedFramebufferStale = GEA_EMBEDDED_DISPLAY_FUSE_REPLAY_FLUSH != 0;
 
 #if GEA_EMBEDDED_DISPLAY_FUSE_REPLAY_FLUSH
 		struct FusedReplayRasterCtx
@@ -152,34 +214,25 @@ namespace gea::embedded::ui
 		// and the display streams it while the next chunk renders. The PSRAM
 		// framebuffer is neither written nor read back for these frames.
 		//
-		// Nothing may therefore depend on the framebuffer holding the last frame.
-		// The paths that do are bypassed while banded: the root-scroll pixel shift,
-		// the horizontal-pan memcpy, the in-place background recolor, and the
-		// static-backdrop cache (never baked). Scenes that still need old pixels —
-		// filter: blur() captures its backdrop from the framebuffer over the node's
-		// whole bounds, and a display-backed <canvas> draws into it directly — fall
-		// back to the framebuffer path, after one full repaint that makes the
-		// framebuffer current again.
+		// Reject an incompatible scene before replay. Never issue a framebuffer
+		// draw with an unbound canvas or silently omit a requested filter.
 		bool gBandedFramebufferStaleFlag = false;
 
 		bool bandedUiEligible()
 		{
-			if (Document::directCanvasContextUsed())
-				return false;
-			if (!gea::platform::display::Display::canvas())
-				return false;
-			auto &state = treeState();
+			const char *reason = nullptr;
+			if (Document::directCanvasContextUsed()) reason = "direct Canvas";
+			if (!gea_display_band_canvas()) reason = "missing band surface";
 #if GEA_CSS_FILTERS
-			for (int i = 0; i < state.nodeCount; i++)
-			{
-				if (rstyle(state.nodes[i].computedStyle()).filter_blur_radius > 0)
-					return false;
-			}
+			auto &state = treeState();
+			for (int i = 0; i < state.nodeCount && !reason; ++i)
+				if (rstyle(state.nodes[i].computedStyle()).filter_blur_radius > 0) reason = "CSS blur";
 #endif
-			bool displayBackedCanvas = false;
-			state.canvases.forEach([&](const CanvasSurfaceState &surface)
-														 { displayBackedCanvas = displayBackedCanvas || surface.displayBacked(); });
-			return !displayBackedCanvas;
+			static bool reported = false;
+			if (reason && !reported)
+				std::fprintf(stderr, "Banded UI cannot render %s. Use renderer.framebuffer=\"full\" on a framebuffer-capable board.\n", reason);
+			reported = reason != nullptr;
+			return !reason;
 		}
 
 		struct BandedRasterCtx
@@ -215,7 +268,7 @@ namespace gea::embedded::ui
 		void bandedRaster(gea::framework::graphics::pixel::native_t *pixels, int width, int height, int ox, int oy, void *user)
 		{
 			auto *ctx = static_cast<BandedRasterCtx *>(user);
-			auto *canvas = gea::platform::display::Display::canvas();
+			auto *canvas = gea_display_band_canvas();
 			if (!canvas || !ctx)
 				return;
 			using PixT = gea::framework::graphics::pixel::native_t;
@@ -263,6 +316,59 @@ namespace gea::embedded::ui
 			int32_t y = 0;
 		};
 
+		// Scratch for one layout pass. The table is as long as the node limit:
+		// at the default limit it fits the stack, but an app that raises the
+		// limit (a document viewer, a browser) would put tens of kilobytes on
+		// a task stack that is not that large, so past a few kilobytes the pass
+		// borrows one static table instead, and a nested pass allocates. Where
+		// that table can live in PSRAM it costs nothing, so the stack is for
+		// small tables only: 1024 nodes are 8 KB of a 32 KB task stack, held
+		// for the whole refresh.
+		constexpr bool kScrollOffsetsOnStack =
+			sizeof(PreservedScrollOffset) * kMaxNodes <= (GEA_HAS_EXT_BSS ? 1024 : 8192);
+
+		class ScrollOffsetScratch
+		{
+		public:
+			ScrollOffsetScratch()
+			{
+				if (kScrollOffsetsOnStack) {
+					offsets_ = local_;
+				} else if (!sharedBusy()) {
+					sharedBusy() = true;
+					offsets_ = shared();
+				} else {
+					// Null when out of memory: this pass then keeps no offsets.
+					offsets_ = static_cast<PreservedScrollOffset *>(gea::framework::memory::Allocator::allocatePreferSpiram(
+						sizeof(PreservedScrollOffset) * kMaxNodes));
+					owned_ = true;
+				}
+			}
+			~ScrollOffsetScratch()
+			{
+				if (owned_) gea::framework::memory::Allocator::free(offsets_);
+				else if (!kScrollOffsetsOnStack) sharedBusy() = false;
+			}
+			ScrollOffsetScratch(const ScrollOffsetScratch &) = delete;
+			ScrollOffsetScratch &operator=(const ScrollOffsetScratch &) = delete;
+			PreservedScrollOffset *data() { return offsets_; }
+
+		private:
+			static PreservedScrollOffset *shared()
+			{
+				GEA_EXT_BSS static PreservedScrollOffset table[kScrollOffsetsOnStack ? 1 : kMaxNodes];
+				return table;
+			}
+			static bool &sharedBusy()
+			{
+				static bool busy = false;
+				return busy;
+			}
+			PreservedScrollOffset local_[kScrollOffsetsOnStack ? kMaxNodes : 1];
+			PreservedScrollOffset *offsets_ = nullptr;
+			bool owned_ = false;
+		};
+
 		void preserveScrollOffsets(PreservedScrollOffset *offsets, int count)
 		{
 			if (!offsets || count <= 0)
@@ -274,6 +380,9 @@ namespace gea::embedded::ui
 				offsets[i].x = state.nodes[i].layout.scroll_x;
 				offsets[i].y = state.nodes[i].layout.scroll_y;
 			}
+			// The table is reused between passes. A node this layout creates starts
+			// unscrolled, not at the offset another node left there.
+			std::fill(offsets + n, offsets + count, PreservedScrollOffset{});
 		}
 
 		void restoreScrollOffsetsAfterLayout(const PreservedScrollOffset *offsets, int count)
@@ -839,7 +948,46 @@ namespace gea::embedded::ui
 			return false;
 		}
 
-		bool commandsAreSameOpaqueFillShape(DisplayCommand oldCommand, DisplayCommand newCommand)
+#if GEA_EMBEDDED_RETAINED_PAGES
+		// In a retained page stack, preparing a hidden page must update
+		// its recorded commands. Only skip the screen damage, and only
+		// when the fully transparent ancestor itself is unchanged.
+		bool underUnchangedTransparentPage(const TreeState &state, int id)
+		{
+			for (int left = state.nodeCount; id >= 0 && id < state.nodeCount && left > 0; --left)
+			{
+				const auto &parent = state.nodes[id];
+				if (!parent.render.dirty && parent.computedStyle().opacity == 0) return true;
+				id = parent.parent;
+			}
+			return false;
+		}
+
+		// A solid bar that changes width retains its left cap and the
+		// overlap between its two bodies. Keep both right caps and two
+		// guard pixels in the damage, in either direction of travel.
+		bool barDamageStart(const Node &node, const DisplayCommand &before, const DisplayCommand *after, int &left)
+		{
+			const auto &box = node.layout;
+			if (!after || before.type != DisplayCommandType::FillRoundedRect || after->type != before.type ||
+			    node.first_child >= 0 || node.render.transform_dirty || node.computedStyle().opacity != 255 ||
+			    box.width == box.previous_width || box.height != box.previous_height ||
+			    box.x != box.previous_x || box.y != box.previous_y ||
+			    gea::platform::display::Display::aa() >= 2) return false;
+			const auto &a = before.fillRoundedRect;
+			const auto &b = after->fillRoundedRect;
+			if (a.w != box.previous_width || b.w != box.width || a.color != b.color ||
+			    a.x != b.x || a.y != b.y || b.x != box.x || b.y != box.y || a.h != b.h || b.h != box.height ||
+			    a.tl != b.tl || a.tr != b.tr || a.bl != b.bl || a.br != b.br) return false;
+			const int radius = std::max({b.tl, b.tr, b.bl, b.br});
+			const int overlap = std::min(a.w, b.w);
+			if (overlap < 2 * radius + 4) return false;
+			left = b.x + overlap - radius - 2;
+			return true;
+		}
+#endif
+
+		bool commandsAreSameOpaqueFillShape(const DisplayCommand &oldCommand, const DisplayCommand &newCommand)
 		{
 			if (oldCommand.type != newCommand.type)
 				return false;
@@ -848,32 +996,26 @@ namespace gea::embedded::ui
 					oldCommand.bw != newCommand.bw ||
 					oldCommand.bh != newCommand.bh)
 				return false;
+			auto sameShape = [](auto shape, const auto &next) {
+				shape.color = next.color;
+				return std::memcmp(&shape, &next, sizeof(shape)) == 0;
+			};
 			switch (oldCommand.type)
 			{
 			case DisplayCommandType::FillRect:
-				oldCommand.fill.color = newCommand.fill.color;
-				return std::memcmp(&oldCommand.fill, &newCommand.fill, sizeof(oldCommand.fill)) == 0;
+				return sameShape(oldCommand.fill, newCommand.fill);
 			case DisplayCommandType::FillCircle:
-				oldCommand.fillCircle.color = newCommand.fillCircle.color;
-				return std::memcmp(&oldCommand.fillCircle,
-													 &newCommand.fillCircle,
-													 sizeof(oldCommand.fillCircle)) == 0;
+				return sameShape(oldCommand.fillCircle, newCommand.fillCircle);
 			case DisplayCommandType::FillRoundedRect:
 				if (gea::platform::display::Display::aa() >= 2 &&
 						(oldCommand.fillRoundedRect.tl || oldCommand.fillRoundedRect.tr ||
 						 oldCommand.fillRoundedRect.br || oldCommand.fillRoundedRect.bl))
 					return false;
-				oldCommand.fillRoundedRect.color = newCommand.fillRoundedRect.color;
-				return std::memcmp(&oldCommand.fillRoundedRect,
-													 &newCommand.fillRoundedRect,
-													 sizeof(oldCommand.fillRoundedRect)) == 0;
+				return sameShape(oldCommand.fillRoundedRect, newCommand.fillRoundedRect);
 			case DisplayCommandType::FillTransformedRoundedRect:
 				if (gea::platform::display::Display::aa() >= 2)
 					return false;
-				oldCommand.transformedRoundedRect.color = newCommand.transformedRoundedRect.color;
-				return std::memcmp(&oldCommand.transformedRoundedRect,
-													 &newCommand.transformedRoundedRect,
-													 sizeof(oldCommand.transformedRoundedRect)) == 0;
+				return sameShape(oldCommand.transformedRoundedRect, newCommand.transformedRoundedRect);
 			default:
 				return false;
 			}
@@ -1531,6 +1673,29 @@ namespace gea::embedded::ui
 				extras[extraCount++] = i;
 			}
 
+			// A static node the shift cannot carry (a gradient backdrop behind the
+			// pages) that spans the whole viewport is repainted in full by step 5
+			// below, so the shift buys nothing: it only adds a framebuffer-sized
+			// memmove and splits the repaint into overlapping regions that replay
+			// the backdrop several times over, on one core. The plain dirty replay
+			// draws the frame once and splits it across both cores.
+			for (int i = 0; i < state.nodeCount; i++)
+			{
+				Node *n = &state.nodes[i];
+				if (n->computedStyle().display == kDisplayNone)
+					continue;
+				if (i == wrapper || panIsDescendantOf(i, wrapper) || n->render.dirty)
+					continue;
+				if (panNodeIsHorizontallyScrollSafe(*n, vx, vw))
+					continue;
+				const DirtyRegions::Rect b = transformedBoundsRect(*n, false, i);
+				if (b.x0 <= vx && b.x1 >= vx + vw - 1 && b.y0 <= vy && b.y1 >= vy + vh - 1)
+				{
+					resetPanCoverage();
+					return false;
+				}
+			}
+
 			// Every reason to decline this frame has now been checked, so it is finally
 			// safe to touch the retained display list. Nothing above this line may mutate
 			// it: `refresh()` has already done its own display-list maintenance for this
@@ -1691,18 +1856,41 @@ namespace gea::embedded::ui
 #if GEA_EMBEDDED_DISPLAY_BANDED_UI
 	bool gBandedRasterActive = false;
 
+	// Caller holds the app lock. A screenshot borrows only the supplied rows.
+	bool renderRetainedBandRgb565(std::uint16_t *dst, int width, int height, int y, int rows)
+	{
+		if (!dst || width <= 0 || y < 0 || rows <= 0 || y > height - rows ||
+		    !gBandedFramebufferStaleFlag || !bandedUiEligible()) return false;
+		BandedRasterCtx ctx{width, height, false};
+		bandedRaster(dst, width, rows, 0, y, &ctx);
+		gea::platform::display::Display::rebindCanvasToFramebuffer();
+		for (int i = 0; i < width * rows; ++i)
+			dst[i] = gea::framework::graphics::pixel::toRgb565(dst[i]);
+		return true;
+	}
+
 	bool retainedFramebufferStale()
 	{
 		return gBandedFramebufferStaleFlag;
 	}
 #endif
 
-	bool gSnapshotRasterActive = false;
+	bool fusedFramebufferStale()
+	{
+		return gFusedFramebufferStale;
+	}
+
+	void noteFusedFramebufferCurrent()
+	{
+		gFusedFramebufferStale = false;
+	}
 
 	bool renderRetainedSnapshotRgb565(std::uint16_t *dst, int width, int height)
 	{
 		if (!dst || width <= 0 || height <= 0)
 			return false;
+		// Mid-drag the scroller's commands may lag (DisplayList::beginLazyScroll).
+		DisplayList::instance().finishLazyScroll();
 		struct SnapshotRasterScope
 		{
 			bool previous = gSnapshotRasterActive;
@@ -1728,7 +1916,7 @@ namespace gea::embedded::ui
 		// bands did — black base, the underlay, then the whole display list.
 		if (gBandedFramebufferStaleFlag && DisplayList::instance().commandCount() > 0)
 		{
-			auto *bandCanvas = gea::platform::display::Display::canvas();
+			auto *bandCanvas = gea_display_band_canvas();
 			if (!bandCanvas)
 				return false;
 			using PixT = gea::framework::graphics::pixel::native_t;
@@ -1824,6 +2012,15 @@ namespace gea::embedded::ui
 		if (root < 0 || root >= state.nodeCount)
 			return;
 		state.refreshSerial++;
+		state.detachedRootChanges = kDetachedRepaint | kDetachedLayout;
+		state.mainSyncFull = true;
+		state.mainSyncNodes.clear();
+		state.mainCanvasNodes.clear();
+		state.detachedLayoutNodes.clear();
+		state.detachedLayoutFull = true;
+		state.detachedSyncNodes.clear();
+		state.detachedSyncBoxes.clear();
+		state.detachedSyncFull = true;
 
 		state.mountedRoot = root;
 		state.mountedWidth = width;
@@ -1861,24 +2058,16 @@ namespace gea::embedded::ui
 		DisplayList::instance().recordNode(root, 255);
 		DisplayList::instance().weldTransformedFaces();
 #if GEA_EMBEDDED_DISPLAY_BANDED_UI
-		if (!styleMountBatchActive() && bandedUiEligible())
-		{
-			state.displayListDirty = false;
-			state.displayListRebuildStructural = false;
-			bandedFlushFullScreen(width, height, /*direct=*/false);
-			// The framebuffer was cleared above but holds none of this frame.
-			gea::platform::display::Display::canvas()->resetDirty();
-		}
-		else
-#endif
-		{
+		if (!bandedUiEligible()) return;
+		state.displayListDirty = false;
+		state.displayListRebuildStructural = false;
+		bandedFlushFullScreen(width, height, /*direct=*/false);
+		gea_display_band_canvas()->resetDirty();
+#else
 		gea::framework::display::Underlay::paint(0, 0, width - 1, height - 1);
 		DisplayList::instance().replay();
 		state.displayListDirty = false;
 		state.displayListRebuildStructural = false; // this path already repainted everything
-#if GEA_EMBEDDED_DISPLAY_BANDED_UI
-		gBandedFramebufferStaleFlag = false; // the framebuffer holds the whole frame again
-#endif
 
 		// Don't present the very first mount while the initial style batch is still
 		// open: per-node class styles haven't been applied yet, so this frame is
@@ -1887,7 +2076,7 @@ namespace gea::embedded::ui
 		// avoiding a flash of unstyled content (text + images, no CSS) at boot.
 		if (!styleMountBatchActive())
 			gea::platform::display::Display::flush();
-		}
+#endif
 		state.canvases.forEach([](CanvasSurfaceState &surface)
 													 {
 		if (auto *canvas = surface.canvas()) canvas->resetDirty(); });
@@ -1895,11 +2084,250 @@ namespace gea::embedded::ui
 		LayoutSnapshot::capture();
 	}
 
+	void Tree::paintCapture(int root, bool transparent)
+	{
+		using gea::platform::display::Display;
+		using gea::framework::graphics::pixel::nativeColor;
+		using gea::framework::graphics::pixel::preserveCaptureAlpha;
+
+		struct RestoreCaptureAlpha {
+			bool previous = preserveCaptureAlpha;
+			~RestoreCaptureAlpha() { preserveCaptureAlpha = previous; }
+		} restoreAlpha;
+		preserveCaptureAlpha = transparent;
+
+		auto &list = DisplayList::instance();
+		Display::resetClip();
+		Display::setAlpha(255);
+		Display::canvas()->clear(transparent ? 0 : nativeColor(255, 255, 255));
+
+		list.clear();
+		list.recordNode(root, 255, false, !transparent);
+		list.weldTransformedFaces();
+		list.replay();
+		markDisplayListDirty();
+	}
+
+	bool Tree::isDetachedRoot(int node) const
+	{
+		const auto &state = treeState();
+		return node >= 0 && node < state.nodeCount && gea::embedded::ui::isDetachedRoot(state.nodes[node]);
+	}
+
+	namespace
+	{
+		// Records a change inside a `<window>` subtree before refresh() clears the
+		// frame's dirt. Walks up only from dirty nodes, so a quiet tree costs one
+		// pass over the dirty flags.
+#if GEA_CSS_SCROLLING
+		// Where each scroll container's first child sat, unscrolled, when its
+		// `<window>` was last laid out in full: the child's box plus the scroll
+		// the pass resolved it at, relative to the container's own box. A later
+		// scroll then needs no relayout -- the descendants move by the difference,
+		// as the engine's own scroll-only refresh moves them -- and since the shift
+		// is measured against this base rather than accumulated, applying it again
+		// is a no-op. Relative, the base stays right when an ancestor's scroll moves
+		// the container and its content together; held in window coordinates, the
+		// container's next scroll moved its content back by that ancestor's scroll.
+		struct ScrollBase {
+			int child = -1;
+			int x = 0;
+			int y = 0;
+		};
+		std::vector<ScrollBase> gScrollBases;
+
+		void recordScrollBases(TreeState &state, int root)
+		{
+			if (static_cast<int>(gScrollBases.size()) < state.nodeCount) gScrollBases.resize(state.nodeCount);
+			auto visit = [&](auto &&self, int id) -> void {
+				const Node &node = state.nodes[id];
+				const int child = node.first_child;
+				gScrollBases[id] = ScrollBase{};
+				if (node.computedStyle().overflow == 2 && child >= 0)
+					gScrollBases[id] = {child, state.nodes[child].layout.x + node.layout.scroll_x - node.layout.x,
+					                    state.nodes[child].layout.y + node.layout.scroll_y - node.layout.y};
+				for (int c = child; c >= 0; c = state.nodes[c].next_sibling) self(self, c);
+			};
+			visit(visit, root);
+		}
+
+		void shiftDescendants(TreeState &state, int id, int dx, int dy)
+		{
+			for (int c = state.nodes[id].first_child; c >= 0; c = state.nodes[c].next_sibling) {
+				state.nodes[c].layout.x += dx;
+				state.nodes[c].layout.y += dy;
+				shiftDescendants(state, c, dx, dy);
+			}
+		}
+
+		// A pure scroll of a container laid out by its window's last full pass:
+		// moves its descendants to the new offset and answers true, so the change
+		// costs neither a relayout nor a re-sync (AppKit already scrolled the views).
+		// A <virtual-list> too: its slots are laid out at their top minus scroll_y
+		// like any scrolled child, and a slot the app moves is re-laid from the
+		// list (its parent) or above, which records the list's base again. Leaving
+		// it out re-laid and re-synced the whole window on every scrolled pixel of
+		// a long transcript.
+		bool applyDetachedScroll(TreeState &state, int id)
+		{
+			const Node &node = state.nodes[id];
+			if (!node.render.scroll_dirty || node.render.non_scroll_dirty) return false;
+			if (node.layout.x != node.layout.previous_x || node.layout.y != node.layout.previous_y ||
+			    node.layout.width != node.layout.previous_width || node.layout.height != node.layout.previous_height)
+				return false;
+			if (id >= static_cast<int>(gScrollBases.size())) return false;
+			const ScrollBase &base = gScrollBases[id];
+			if (base.child < 0 || base.child != node.first_child) return false;
+			const Node &child = state.nodes[base.child];
+			const int dx = node.layout.x + base.x - node.layout.scroll_x - child.layout.x;
+			const int dy = node.layout.y + base.y - node.layout.scroll_y - child.layout.y;
+			if (dx || dy) shiftDescendants(state, id, dx, dy);
+			// The scroll is applied: nothing else in this refresh may apply it
+			// again. Left dirty, the mounted root's scroll-only pass (which scans
+			// every node, a window's too) found it as a pending scroll and shifted
+			// the content by the same delta once more -- the page sat a whole
+			// scroll too far until the next relayout snapped it back.
+			Node &scrolled = state.nodes[id];
+			scrolled.layout.previous_scroll_x = scrolled.layout.scroll_x;
+			scrolled.layout.previous_scroll_y = scrolled.layout.scroll_y;
+			scrolled.render.scroll_dirty = 0;
+			scrolled.render.dirty = 0;
+			scrolled.render.layout_dirty = 0;
+			return true;
+		}
+#endif
+
+		constexpr std::size_t kMaxDetachedLayoutNodes = 8192;
+
+		// Records for Tree::takeMainSyncChanges what changed outside `<window>`
+		// subtrees. Runs before a refresh clears the dirty flags and again when the
+		// renderer asks. Once a full sync is owed nothing more needs recording.
+		void noteMainSyncChanges(TreeState &state)
+		{
+			if (state.mainSyncFull) return;
+			for (int i = 0; i < state.nodeCount; i++) {
+				const Node &node = state.nodes[i];
+				if (!node.render.dirty && !state.nodeCommandDirty[i]) continue;
+				if (Tree::instance().detachedRootOf(i) >= 0) continue;
+				const bool pixelsOnly = node.type == NodeType::Canvas && node.render.canvas_pixels_only_dirty && !node.render.layout_dirty;
+				std::vector<int> &record = pixelsOnly ? state.mainCanvasNodes : state.mainSyncNodes;
+				if (record.size() >= kMaxDetachedLayoutNodes) {
+					state.mainSyncFull = true;
+					state.mainSyncNodes.clear();
+					state.mainCanvasNodes.clear();
+					return;
+				}
+				record.push_back(i);
+			}
+		}
+
+		void noteDetachedRootChanges(TreeState &state)
+		{
+			// Per node, not the display list's structural flag: that one is global,
+			// and the main window sets it for its own reasons (a class flipping on
+			// every paint). An insert or a removal marks the parent and the child
+			// layout-dirty, which this scan sees.
+			constexpr int all = Tree::kDetachedRepaint | Tree::kDetachedLayout;
+			for (int i = 0; i < state.nodeCount; i++) {
+				const Node &node = state.nodes[i];
+				if (!node.render.dirty && !state.nodeCommandDirty[i]) continue;
+#if GEA_CSS_SCROLLING
+				if (node.render.scroll_dirty && Tree::instance().detachedRootOf(i) >= 0 && applyDetachedScroll(state, i)) continue;
+#endif
+				const bool layout = node.render.dirty && node.render.layout_dirty;
+				const int change = layout ? all : Tree::kDetachedRepaint;
+				if (!layout && (state.detachedRootChanges & change) == change && state.detachedSyncFull) continue;
+				for (int id = i, left = state.nodeCount; left > 0 && id >= 0 && id < state.nodeCount; --left, id = state.nodes[id].parent) {
+					if (gea::embedded::ui::isDetachedRoot(state.nodes[id])) {
+						state.detachedRootChanges |= change;
+						if (!state.detachedSyncFull) {
+							if (state.detachedSyncNodes.size() >= kMaxDetachedLayoutNodes) {
+								state.detachedSyncNodes.clear();
+								state.detachedSyncFull = true;
+							} else {
+								state.detachedSyncNodes.push_back(i);
+							}
+						}
+						if (layout && !state.detachedLayoutFull) {
+							if (state.detachedLayoutNodes.size() >= kMaxDetachedLayoutNodes) {
+								state.detachedLayoutNodes.clear();
+								state.detachedLayoutFull = true;
+							} else {
+								state.detachedLayoutNodes.push_back(i);
+							}
+						}
+						break;
+					}
+				}
+			}
+		}
+	} // namespace
+
+	bool Tree::takeDetachedSyncNodes(std::vector<int> &changed, std::vector<int> &relaid)
+	{
+		auto &state = treeState();
+		changed.clear();
+		relaid.clear();
+		changed.swap(state.detachedSyncNodes);
+		relaid.swap(state.detachedSyncBoxes);
+		const bool scoped = !state.detachedSyncFull;
+		state.detachedSyncFull = false;
+		if (!scoped) {
+			changed.clear();
+			relaid.clear();
+		}
+		return scoped;
+	}
+
+	bool Tree::takeMainSyncChanges(std::vector<int> &changed, std::vector<int> &canvases)
+	{
+		auto &state = treeState();
+		noteMainSyncChanges(state);
+		changed.clear();
+		canvases.clear();
+		changed.swap(state.mainSyncNodes);
+		canvases.swap(state.mainCanvasNodes);
+		const bool scoped = !state.mainSyncFull;
+		state.mainSyncFull = false;
+		if (!scoped) {
+			changed.clear();
+			canvases.clear();
+		}
+		return scoped;
+	}
+
+	int Tree::takeDetachedRootChanges()
+	{
+		auto &state = treeState();
+		noteDetachedRootChanges(state);
+		const int changes = state.detachedRootChanges;
+		state.detachedRootChanges = 0;
+		return changes;
+	}
+
+	int Tree::detachedRootOf(int node) const
+	{
+		const auto &state = treeState();
+		for (int id = node, left = state.nodeCount; left > 0 && id >= 0 && id < state.nodeCount; --left, id = state.nodes[id].parent)
+			if (gea::embedded::ui::isDetachedRoot(state.nodes[id])) return id;
+		return -1;
+	}
+
 	void Tree::computeLayout(int root, int width, int height)
 	{
 		auto &state = treeState();
 		if (root < 0 || root >= state.nodeCount)
 			return;
+		// A `<window>` is `display: none` to the tree around it; laid out as its
+		// own root it takes the display its styles give it, for this pass only.
+		struct DetachedRootPass {
+			Node *node = nullptr;
+			~DetachedRootPass() { if (node) node->mutableStyle().display = kDisplayNone; }
+		} detachedRootPass;
+		if (gea::embedded::ui::isDetachedRoot(state.nodes[root])) {
+			detachedRootPass.node = &state.nodes[root];
+			detachedRootPass.node->mutableStyle().display = detachedRootDisplay(root);
+		}
 		// Whether the tree was last laid out for THIS viewport. Both cheap paths
 		// below are keyed on the dirty flags, which answer "has the tree
 		// changed" -- and that is only half of this entry point's question. A
@@ -1936,7 +2364,8 @@ namespace gea::embedded::ui
 		else
 		{
 #if GEA_CSS_SCROLLING
-			PreservedScrollOffset scrollOffsets[kMaxNodes];
+			ScrollOffsetScratch scrollOffsetScratch;
+			PreservedScrollOffset *const scrollOffsets = scrollOffsetScratch.data();
 			preserveScrollOffsets(scrollOffsets, kMaxNodes);
 #endif
 			LayoutEngine::Pass layoutPass;
@@ -1947,10 +2376,39 @@ namespace gea::embedded::ui
 			applyPendingScrollIntoView();
 			LayoutEngine::instance().resolveAbsoluteCoords(root, 0, 0);
 			noteLaidOutViewport(root, width, height);
+#if GEA_CSS_SCROLLING
+			if (gea::embedded::ui::isDetachedRoot(state.nodes[root])) recordScrollBases(state, root);
+#endif
+			if (gea::embedded::ui::isDetachedRoot(state.nodes[root])) {
+				state.detachedLayoutNodes.clear();
+				state.detachedLayoutFull = false;
+			}
 		}
 		state.refreshSerial++;
 		if (state.refreshSerial == 0)
 			state.refreshSerial = 1;
+	}
+
+	void Tree::flushLayoutFor(int node)
+	{
+		auto &state = treeState();
+		bool belongsToViewport = false;
+		int remaining = state.nodeCount;
+		for (int ancestor = node; ancestor >= 0 && ancestor < state.nodeCount && remaining-- > 0;
+		     ancestor = state.nodes[ancestor].parent) {
+			// Inside a `<window>`: the host lays that subtree out as its own root,
+			// at the window's size, every frame. Its boxes are current; laying out
+			// the mounted tree here would not reach them (the window is
+			// `display: none` to it) and would make the two viewports thrash.
+			if (gea::embedded::ui::isDetachedRoot(state.nodes[ancestor])) return;
+			if (ancestor == gLayoutViewportRoot) belongsToViewport = true;
+			if (ancestor != state.mountedRoot) continue;
+			if (belongsToViewport && gLayoutViewportRoot != state.mountedRoot)
+				computeLayout(gLayoutViewportRoot, gLayoutViewportWidth, gLayoutViewportHeight);
+			else
+				computeLayout(state.mountedRoot, state.mountedWidth, state.mountedHeight);
+			return;
+		}
 	}
 
 	namespace
@@ -1986,6 +2444,99 @@ namespace gea::embedded::ui
 				std::printf("[tree] parent chain from node=%d parent=%d exceeds nodeCount=%d -- cycle in the tree\n", from,
 				            from >= 0 && from < state.nodeCount ? state.nodes[from].parent : -2, state.nodeCount);
 			return false;
+		}
+
+		// Length expressions resolve during layout from values outside the node.
+		bool usesLayoutExpression(const ComputedStyle &style)
+		{
+			if (style.width_expression >= 0 || style.height_expression >= 0)
+				return true;
+			const RareStyle &rare = rstyle(style);
+			if (rare.flex_basis_expression >= 0 || rare.line_height_expression >= 0)
+				return true;
+			for (int side = 0; side < 4; side++)
+				if (rare.margin_expression[side] >= 0 || rare.padding_expression[side] >= 0)
+					return true;
+			return false;
+		}
+
+		// Drops the kept layout memo's entries a change can reach, before any
+		// path of this refresh consumes the dirty marks: a changed node and every
+		// ancestor (its children moved or resized). Its children need nothing: a
+		// new box reaches them as a different available box, which the memo is
+		// keyed on, and a changed inherited value marks them dirty themselves.
+		// Scroll containers are always laid out again, so their children are
+		// placed for the current offsets. A new viewport starts the memo over.
+		void invalidateRetainedLayoutForDirt(TreeState &state, bool everything)
+		{
+			auto &engine = LayoutEngine::instance();
+			if (everything)
+			{
+				engine.invalidateAllRetainedLayout();
+				return;
+			}
+			bool anyDirty = false;
+			for (int i = 0; i < state.nodeCount; i++)
+			{
+				const Node &n = state.nodes[i];
+				if (n.type == NodeType::VirtualList || n.computedStyle().overflow == 2)
+					engine.invalidateRetainedLayout(i);
+				// Descendants without their own direction or writing-mode read this
+				// node's at layout time (rightToLeft, writingMode walk up), with no
+				// mark of their own: a change here re-lays the whole subtree.
+				const int direction = n.computedStyle().direction;
+				const int writing = n.computedStyle().writing_mode;
+				const auto signature = static_cast<uint8_t>(0x80 | ((direction + 1) & 0x3) | (((writing + 1) & 0xf) << 2));
+				if (engine.retainedInheritedLayoutChanged(i, signature))
+				{
+					anyDirty = true;
+					for (int d = i; d >= 0;)
+					{
+						engine.invalidateRetainedLayout(d);
+						if (state.nodes[d].first_child >= 0)
+						{
+							d = state.nodes[d].first_child;
+							continue;
+						}
+						while (d != i && state.nodes[d].next_sibling < 0)
+							d = state.nodes[d].parent;
+						if (d == i)
+							break;
+						d = state.nodes[d].next_sibling;
+					}
+					for (int a = n.parent, steps = 0; a >= 0 && a < state.nodeCount && steps <= state.nodeCount; a = state.nodes[a].parent, steps++)
+						engine.invalidateRetainedLayout(a);
+				}
+				// Length expressions (em, rem, rlh, vw, calc ...) resolve during layout
+				// from values outside the node -- the root's font, the viewport -- so a
+				// node using one is laid out again each pass, with its ancestors.
+				const bool readsOutside = usesLayoutExpression(n.computedStyle());
+				// Any change, not only one flagged as geometry: the list of layout
+				// properties is not complete (contain, for one), and a full relayout
+				// used to cover the gaps by laying every node out again.
+				if (!n.render.dirty && !readsOutside)
+					continue;
+				anyDirty = true;
+				engine.invalidateRetainedLayout(i);
+				int steps = 0;
+				for (int a = n.parent; a >= 0 && a < state.nodeCount && steps <= state.nodeCount; a = state.nodes[a].parent, steps++)
+					engine.invalidateRetainedLayout(a);
+			}
+			// An absolute or fixed box is placed against its containing block, an
+			// ancestor its available box says nothing about: `contain` or a
+			// transform on any ancestor can become that block, and the block's
+			// size or padding places it. Lay those out again whenever anything
+			// changed; they are few, and each is a single box.
+			if (anyDirty)
+				for (int i = 0; i < state.nodeCount; i++)
+				{
+					if (!isOutOfFlowPosition(state.nodes[i].computedStyle().position))
+						continue;
+					// With its ancestors: a cached ancestor skips its whole subtree.
+					int steps = 0;
+					for (int a = i; a >= 0 && a < state.nodeCount && steps <= state.nodeCount; a = state.nodes[a].parent, steps++)
+						engine.invalidateRetainedLayout(a);
+				}
 		}
 
 		int scopedRelayoutRoot(TreeState &state, int root)
@@ -2050,6 +2601,231 @@ namespace gea::embedded::ui
 			}
 			return -1;
 		}
+
+		bool scopeIsAncestorOrSelf(TreeState &state, int node, int ancestor)
+		{
+			int steps = 0;
+			for (int c = node; c >= 0 && c < state.nodeCount; c = state.nodes[c].parent)
+			{
+				if (c == ancestor)
+					return true;
+				if (!walkParents(state, node, steps))
+					return false;
+			}
+			return false;
+		}
+
+		// A pure pixel translation preserves the paint order and shape of
+		// a flat stacking context. Only move commands that the translator
+		// represents completely. A clipped-out child may need new commands.
+		bool canTranslatePaintGroup(TreeState &state, int id, int root)
+		{
+			const auto &n = state.nodes[id];
+			const auto &style = n.computedStyle();
+			const auto &rs = rstyle(style);
+			if ((n.type != NodeType::View && n.type != NodeType::Text && n.type != NodeType::Image) ||
+			    n.render.inline_fragmented || style.position == kPositionFixed ||
+			    style.mask_right_fade_width || rs.filter_present || rs.filter_blur_radius ||
+			    rs.transform_preserve_3d || style.overflow || rs.box_shadow_alpha ||
+			    (id != root && (hasTransformState(n) || n.render.transform_dirty) &&
+			     (n.first_child >= 0 || hasThreeDimensionalTransformState(n) ||
+			      hasIndividualLinearTransform(rs) || rs.transform_rotate ||
+			      (n.render.transform_dirty && !state.nodeCommandDirty[id]))))
+				return false;
+			const auto &list = DisplayList::instance();
+			const int count = list.nodeCommandCount(id);
+			if (!count && (n.type != NodeType::View || style.has_bg || hasAnyBorder(style)))
+				return false;
+			for (int i = 0; i < count; ++i) {
+				const auto *command = list.nodeCommandAt(id, i);
+				if (!command || command->textClipOwner >= 0) return false;
+				switch (command->type) {
+				case DisplayCommandType::FillRect:
+				case DisplayCommandType::FillRoundedRect:
+				case DisplayCommandType::FillTransformedRoundedRect:
+				case DisplayCommandType::FillCircle:
+				case DisplayCommandType::DrawText:
+				case DisplayCommandType::BlitImage:
+				case DisplayCommandType::BlitImageScaled:
+				case DisplayCommandType::SetAlpha:
+					break;
+				default: return false;
+				}
+			}
+			for (int child = n.first_child; child >= 0; child = state.nodes[child].next_sibling)
+				if (!canTranslatePaintGroup(state, child, root)) return false;
+			return true;
+		}
+
+		// If a retained solid box translates horizontally, its overlapping
+		// background is unchanged. Only the edge strips and the swept ink of
+		// its descendants need replay. Refuse concurrent descendant edits.
+		struct SlidingFill {
+			int node = -1;
+			int delta = 0;
+		};
+
+		bool collectSlidingInk(TreeState &state, int parent, DirtyRegions::Rect &ink)
+		{
+			for (int c = state.nodes[parent].first_child; c >= 0; c = state.nodes[c].next_sibling) {
+				if (state.nodes[c].render.dirty || state.nodeCommandDirty[c]) return false;
+				DirtyRegions::Rect box{};
+				if (DisplayList::instance().nodeCommandBounds(c, &box.x0, &box.y0, &box.x1, &box.y1))
+					ink = uniteDirtyRects(ink, box);
+				if (!collectSlidingInk(state, c, ink)) return false;
+			}
+			return true;
+		}
+
+		bool addSlidingDamage(TreeState &state, const SlidingFill &slide, DirtyRegions::Rect *rects,
+		                      int *count, int width, int height)
+		{
+			const int id = slide.node;
+			const auto *cmd = DisplayList::instance().nodeCommandAt(id, 0);
+			if (!cmd || cmd->type != DisplayCommandType::FillRect || cmd->textClipOwner >= 0 ||
+			    cmd->fill.w < 1 || cmd->fill.h < 1 || std::abs(slide.delta) >= cmd->fill.w) return false;
+			const auto &f = cmd->fill;
+			DirtyRegions::Rect ink{32767, 32767, -32768, -32768, -1};
+			if (!collectSlidingInk(state, id, ink)) return false;
+			if (ink.x0 <= ink.x1 && ink.y0 <= ink.y1) {
+				ink = expandDirtyRect(ink, 1);
+				ink.x0 += std::min(0, -slide.delta);
+				ink.x1 += std::max(0, -slide.delta);
+			}
+			const int left = f.x - std::max(0, slide.delta);
+			const int right = f.x - std::min(0, slide.delta) - 1;
+			// A full-height edge can bisect other updates. Keep the outside
+			// segment separate; include the inside segment with the moving ink.
+			if (f.y > 0 || f.y + f.h < height || left + f.w < width || left < 0 ||
+			    right >= width || *count + 2 > DirtyRegions::kMaxRects || g_broadDirtyBbox)
+				return false;
+			if (ink.x0 < left) return false;
+			if (right == width - 1 && ink.y0 > 0 && ink.y1 < height - 1 && ink.y1 >= ink.y0) {
+				// Include the first visible frame when the old edge is
+				// completely off screen.
+				ink.x0 = left;
+				ink.x1 = right;
+			} else {
+				ink.x0 = std::max(ink.x0, right + 1);
+			}
+			int kept = 0;
+			for (int i = 0; i < *count; ++i) {
+				auto r = rects[i];
+				if (r.x1 > right)
+					ink = uniteDirtyRects(ink, {std::max(r.x0, right + 1), r.y0, r.x1, r.y1, -1});
+				if (r.x0 < left) {
+					r.x1 = std::min(r.x1, left - 1);
+					rects[kept++] = r;
+				}
+			}
+			*count = kept;
+			// A full-height narrow edge can only start near the panel's
+			// scan boundary. Transfer it as two short caps and the ink band.
+			if (kept + 3 <= DirtyRegions::kMaxRects && clipDirtyRect(&ink, width, height) &&
+			    (ink.x0 == right + 1 || right == width - 1) && ink.y0 > 0 && ink.y1 < height - 1) {
+				appendDirtyRegion(rects, count, {left, 0, right, ink.y0 - 1, -1}, width, height);
+				appendDirtyRegion(rects, count, {left, ink.y0, ink.x1, ink.y1, -1}, width, height);
+				appendDirtyRegion(rects, count, {left, ink.y1 + 1, right, height - 1, -1}, width, height);
+			} else {
+				appendDirtyRegion(rects, count, {left, 0, right, height - 1, -1}, width, height);
+				appendDirtyRegion(rects, count, ink, width, height);
+			}
+			return true;
+		}
+
+		// A scaling box changes the projection of its immediate leaves.
+		// Re-record them in place when no nested clips, text runs or 3D
+		// ordering depend on the transform. Validate the whole group before
+		// marking any child, including children allocated before the parent.
+		bool rerecordScaledGroup(TreeState &state, int id)
+		{
+			const auto &n = state.nodes[id];
+			const auto &rs = rstyle(n.computedStyle());
+			if (n.type != NodeType::View || n.render.layout_dirty ||
+			    !n.render.previous_transformable_box || !ViewRenderer::isTransformableBox(n) ||
+			    rs.transform_scale_x <= 0 || rs.transform_scale_y <= 0 ||
+			    n.render.previous_transform_scale_x <= 0 || n.render.previous_transform_scale_y <= 0 ||
+			    rs.transform_rotate || n.render.previous_transform_rotate ||
+			    hasThreeDimensionalTransformState(n) || hasIndividualLinearTransform(rs) ||
+			    hadIndividualLinearTransform(n.render) || DisplayList::instance().staticBackdropActive() ||
+			    (rs.transform_scale_x == 1000 && rs.transform_scale_y == 1000 &&
+			     n.render.previous_transform_scale_x == 1000 && n.render.previous_transform_scale_y == 1000))
+				return false;
+			for (int p = n.parent; p >= 0; p = state.nodes[p].parent)
+				if (hasTransformState(state.nodes[p]) || state.nodes[p].render.transform_dirty) return false;
+			for (int c = n.first_child; c >= 0; c = state.nodes[c].next_sibling) {
+				const auto &child = state.nodes[c];
+				if (child.first_child >= 0 || child.type == NodeType::Text ||
+				    child.render.layout_dirty || hasTransformState(child) ||
+				    DisplayList::instance().nodeCommandCount(c) != 1) return false;
+			}
+			if (!canTranslatePaintGroup(state, id, id)) return false;
+			for (int c = n.first_child; c >= 0; c = state.nodes[c].next_sibling) {
+				state.nodes[c].render.dirty = 1;
+				state.nodeCommandDirty[c] = 1;
+			}
+			return true;
+		}
+
+		bool translatePaintGroup(TreeState &state, int id)
+		{
+			const auto &n = state.nodes[id];
+			const auto &r = rstyle(n.computedStyle());
+			const auto &prev = n.render;
+			const int tx = composedTranslateX(r), ty = composedTranslateY(r);
+			// An explicit transform at zero still establishes a stacking context.
+			// Without proof for the old frame, retain the conservative start check.
+			if ((!tx && !ty && !r.transform_present && !r.translate_present) || (!prev.previous_transform_translate_x && !prev.previous_transform_translate_y) ||
+			    !prev.previous_transformable_box || !ViewRenderer::isTransformableBox(n) ||
+			    hasThreeDimensionalTransformState(n) || hasIndividualLinearTransform(r) ||
+			    hadIndividualLinearTransform(prev) || r.transform_rotate || prev.previous_transform_rotate ||
+			    r.transform_scale_x != 1000 || r.transform_scale_y != 1000 ||
+			    prev.previous_transform_scale_x != 1000 || prev.previous_transform_scale_y != 1000 ||
+			    composedTranslateXPercent(r) || composedTranslateYPercent(r) ||
+			    prev.previous_transform_translate_x_percent || prev.previous_transform_translate_y_percent ||
+			    DisplayList::instance().staticBackdropActive()) return false;
+			for (int p = n.parent; p >= 0; p = state.nodes[p].parent)
+				if (hasTransformState(state.nodes[p]) || state.nodes[p].render.transform_dirty) return false;
+			if (!canTranslatePaintGroup(state, id, id)) return false;
+			DisplayList::instance().translateSubtreeCommands(id, tx - prev.previous_transform_translate_x,
+			                                                ty - prev.previous_transform_translate_y, /*paintOnly=*/true);
+			return true;
+		}
+
+		// One stable scope per geometry-dirty node instead of one around all of
+		// them: a legend ticking in each of three cards otherwise re-lays the
+		// whole card grid (their common ancestor), when each legend row keeps its
+		// size and re-lays alone. Scopes nested in another are dropped -- the outer
+		// pass lays them too. Returns the scope count, or -1 when some dirty node
+		// has no stable ancestor (or there are too many to track): full layout.
+		int stableRelayoutScopes(TreeState &state, int root, int *scopes, int capacity)
+		{
+			int count = 0;
+			for (int i = 0; i < state.nodeCount; i++)
+			{
+				const Node &n = state.nodes[i];
+				if (!n.render.dirty || !n.render.layout_dirty)
+					continue;
+				// A dirty node's own box may change: its scope is a strict ancestor.
+				const int scope = stableScopeAt(state, n.parent, root);
+				if (scope < 0)
+					return -1;
+				bool covered = false;
+				for (int k = 0; k < count && !covered; k++)
+					covered = scopeIsAncestorOrSelf(state, scope, scopes[k]);
+				if (covered)
+					continue;
+				int kept = 0;
+				for (int k = 0; k < count; k++)
+					if (!scopeIsAncestorOrSelf(state, scopes[k], scope))
+						scopes[kept++] = scopes[k];
+				count = kept;
+				if (count >= capacity)
+					return -1;
+				scopes[count++] = scope;
+			}
+			return count;
+		}
 		// A transformed parent re-records its whole subtree (its descendants'
 		// corners all move). When no descendant paints anything -- the empty slot
 		// of `{done ? <img/> : null}` inside a pulsing dot -- there is nothing to
@@ -2070,25 +2846,120 @@ namespace gea::embedded::ui
 		}
 	} // namespace
 
+	bool Tree::relayoutDetachedRoot(int root)
+	{
+		auto &state = treeState();
+		if (root < 0 || root >= state.nodeCount || !gea::embedded::ui::isDetachedRoot(state.nodes[root])) return false;
+		if (state.detachedLayoutFull) return false;
+		// One stable scope per changed node, nested scopes dropped (as
+		// stableRelayoutScopes does for the mounted tree). A recorded node no
+		// longer in this window was removed; its parent was recorded with it.
+		constexpr int kMaxScopes = 16;
+		int scopes[kMaxScopes];
+		int count = 0;
+		for (const int node : state.detachedLayoutNodes) {
+			if (node < 0 || node >= state.nodeCount || detachedRootOf(node) != root) continue;
+			if (node == root) return false;
+			const int scope = stableScopeAt(state, state.nodes[node].parent, root);
+			if (scope < 0) return false;
+			bool covered = false;
+			for (int k = 0; k < count && !covered; k++) covered = scopeIsAncestorOrSelf(state, scope, scopes[k]);
+			if (covered) continue;
+			int kept = 0;
+			for (int k = 0; k < count; k++)
+				if (!scopeIsAncestorOrSelf(state, scopes[k], scope)) scopes[kept++] = scopes[k];
+			count = kept;
+			if (count >= kMaxScopes) return false;
+			scopes[count++] = scope;
+		}
+		struct DetachedRootPass {
+			Node *node = nullptr;
+			~DetachedRootPass() { if (node) node->mutableStyle().display = kDisplayNone; }
+		} detachedRootPass;
+		detachedRootPass.node = &state.nodes[root];
+		detachedRootPass.node->mutableStyle().display = detachedRootDisplay(root);
+#if GEA_CSS_SCROLLING
+		ScrollOffsetScratch scrollOffsetScratch;
+		PreservedScrollOffset *const scrollOffsets = scrollOffsetScratch.data();
+		preserveScrollOffsets(scrollOffsets, kMaxNodes);
+#endif
+		bool laid = true;
+		for (int k = 0; k < count && laid; k++) {
+			int scope = scopes[k];
+			laid = false;
+			// A scope that resized to its new content is rejected; retry from the
+			// next stable ancestor up (a failed attempt's partial layout is redone
+			// by the retry or by the caller's full pass).
+			for (int attempt = 0; scope >= 0 && attempt < 4 && !laid; attempt++) {
+				laid = LayoutEngine::instance().layoutNodeScoped(scope, root);
+				if (!laid) scope = stableScopeAt(state, state.nodes[scope].parent, root);
+			}
+			scopes[k] = scope;
+		}
+#if GEA_CSS_SCROLLING
+		restoreScrollOffsetsAfterLayout(scrollOffsets, kMaxNodes);
+		if (laid)
+			for (int k = 0; k < count; k++) recordScrollBases(state, scopes[k]);
+#endif
+		if (!laid) return false;
+		// Everything under a re-laid box may have moved: the window host
+		// re-syncs these boxes (skipping views that kept their frame).
+		for (int k = 0; k < count && !state.detachedSyncFull; k++) {
+			if (state.detachedSyncBoxes.size() >= kMaxDetachedLayoutNodes) {
+				state.detachedSyncBoxes.clear();
+				state.detachedSyncFull = true;
+			} else {
+				state.detachedSyncBoxes.push_back(scopes[k]);
+			}
+		}
+		state.detachedLayoutNodes.clear();
+		state.refreshSerial++;
+		if (state.refreshSerial == 0) state.refreshSerial = 1;
+		return true;
+	}
+
+	namespace {
+		bool gSoftwareRasterSuppressed = false;
+		bool gSoftwareRasterStale = false;  // frames went unrasterized since the last repaint
+	}
+
+	void Tree::setSoftwareRasterSuppressed(bool suppressed) { gSoftwareRasterSuppressed = suppressed; }
+
 	void Tree::refresh(int root, int width, int height)
 	{
+		gTreeRefreshSerial++;
 #if defined(ESP_PLATFORM) && CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
 		const auto diagnosticStart = esp_timer_get_time();
 #endif
 		auto &state = treeState();
 		if (root < 0 || root >= state.nodeCount)
 			return;
+#if GEA_PIXEL_FORMAT_IS_8888
+		state.canvases.forEach([](CanvasSurfaceState &surface) { surface.syncAlpha(); });
+#endif
+		noteDetachedRootChanges(state);
+		noteMainSyncChanges(state);
+#if GEA_UI_IMAGE_NODES
+		gea::framework::graphics::ImageStore::instance().releaseIdleDecodes();
+#endif
+#if GEA_UI_SVG
+		svg::validateScenes();
+#endif
 #if defined(GEA_NATIVE_DEBUGGER) && GEA_NATIVE_DEBUGGER
 		debuggerOverlay.prepare();
 #endif
 		const bool viewportChanged = gLayoutViewportRoot != root ||
 		    gLayoutViewportWidth != width || gLayoutViewportHeight != height;
-		if (viewportChanged) {
+		const bool rasterResumed = gSoftwareRasterStale && !gSoftwareRasterSuppressed;
+		if (rasterResumed)
+			gSoftwareRasterStale = false;
+		if (viewportChanged || rasterResumed) {
 			state.displayListDirty = true;
 			state.displayListRebuildStructural = true;
 			state.nodes[root].render.dirty = true;
 			state.nodes[root].render.layout_dirty = true;
 		}
+		invalidateRetainedLayoutForDirt(state, viewportChanged || rasterResumed);
 		state.mountedWidth = width;
 		state.mountedHeight = height;
 		// Bump before the scroll-only fast path returns: a scroll-only refresh still
@@ -2099,19 +2970,9 @@ namespace gea::embedded::ui
 		DisplayList::instance().clearRetainedBackgroundRecolors();
 
 #if GEA_EMBEDDED_DISPLAY_BANDED_UI
-		// Banded frames never touch the framebuffer (see bandedUiEligible). A frame
-		// that must take the framebuffer path after banded ones first repaints the
-		// whole viewport into it: a structural rebuild does exactly that.
-		const bool banded = bandedUiEligible();
-		const bool framebufferReadable = !GEA_EMBEDDED_DISPLAY_FUSE_REPLAY_FLUSH && !banded && !gBandedFramebufferStaleFlag;
-		if (!banded && gBandedFramebufferStaleFlag)
-		{
-			state.displayListDirty = true;
-			state.displayListRebuildStructural = true;
-			state.nodes[root].render.dirty = true;
-			state.nodes[root].render.layout_dirty = true;
-			gBandedFramebufferStaleFlag = false;
-		}
+		if (!bandedUiEligible()) return;
+		constexpr bool banded = true;
+		constexpr bool framebufferReadable = false;
 #else
 		constexpr bool banded = false;
 		constexpr bool framebufferReadable = !GEA_EMBEDDED_DISPLAY_FUSE_REPLAY_FLUSH;
@@ -2130,10 +2991,18 @@ namespace gea::embedded::ui
 				state.nodes[root].render.dirty = true;
 			}
 		}
-		if (framebufferReadable && !textClipDependencies && state.pendingScrollIntoViewNode < 0 && RootScrollOnlyRefresh::refresh(root, width, height))
-			return;
-
+		// Under fused replay the scroll path repaints a stale framebuffer before
+		// it blits (fusedFramebufferStale), so it runs there too.
+		constexpr bool scrollReadsFramebuffer = framebufferReadable || (!banded && GEA_EMBEDDED_DISPLAY_FUSE_REPLAY_FLUSH);
+		if (scrollReadsFramebuffer && !textClipDependencies && state.pendingScrollIntoViewNode < 0 && RootScrollOnlyRefresh::refresh(root, width, height)) return;
+		// A drag frame may have left the scroller's commands where they were
+		// last needed (DisplayList::beginLazyScroll): everything below reads or
+		// rewrites the list as a whole.
+		DisplayList::instance().finishLazyScroll();
 		bool scrollFallbackRepaint = false;
+#if GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH && GEA_CSS_SCROLLING
+		int scrollingList = -1;
+#endif
 #if GEA_CSS_SCROLLING
 		// A rejected scroll blit still moves every descendant's geometry during
 		// layout. The reflow guard deliberately leaves those descendants clean
@@ -2149,6 +3018,11 @@ namespace gea::embedded::ui
 			     node.layout.scroll_y != node.layout.previous_scroll_y)) {
 				markDisplayListContentDirty();
 				scrollFallbackRepaint = true;
+#if GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH
+				if (framebufferReadable && !viewportChanged && !rasterResumed && !textClipDependencies &&
+				    VirtualListRenderer::supportsBands(node, width, height))
+					scrollingList = i;
+#endif
 				break;
 			}
 		}
@@ -2164,9 +3038,14 @@ namespace gea::embedded::ui
 		// them in their unrotated placement.
 #if !defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) || !GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
 		if (!Document::directCanvasContextUsed()) {
-			if (auto *rotCanvas = gea::platform::display::Display::canvas()) {
+			if (auto *rotCanvas = displayStateCanvas()) {
 				const int regionH = rotCanvas->scrollRegionH();
-				if (regionH > 0) {
+				// Keep the rotation only when the list still owns exactly this region.
+#if GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH && GEA_CSS_SCROLLING
+				if (scrollingList < 0 || regionH != state.nodes[scrollingList].layout.height ||
+				    rotCanvas->scrollRegionY() != state.nodes[scrollingList].layout.y)
+#endif
+				if (regionH > 0 && !gea_display_scroll_region_persists()) {
 					const int regionY = rotCanvas->scrollRegionY();
 					gea::platform::display::Display::resetScrollRegion();
 					rotCanvas->markDirty(0, regionY, width - 1, regionY + regionH - 1);
@@ -2182,7 +3061,7 @@ namespace gea::embedded::ui
 		int framebufferDirtyX1 = -1;
 		int framebufferDirtyY1 = -1;
 #if !defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) || !GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
-		auto *displayCanvas = Document::directCanvasContextUsed() ? nullptr : gea::platform::display::Display::canvas();
+		auto *displayCanvas = Document::directCanvasContextUsed() ? nullptr : displayStateCanvas();
 		const bool framebuffer_was_dirty = displayCanvas &&
 																			 displayCanvas->dirty(&framebufferDirtyX0,
 																														&framebufferDirtyY0,
@@ -2210,7 +3089,8 @@ namespace gea::embedded::ui
 		else
 		{
 #if GEA_CSS_SCROLLING
-			PreservedScrollOffset scrollOffsets[kMaxNodes];
+			ScrollOffsetScratch scrollOffsetScratch;
+			PreservedScrollOffset *const scrollOffsets = scrollOffsetScratch.data();
 			preserveScrollOffsets(scrollOffsets, kMaxNodes);
 #endif
 			// Scoped relayout: when every dirty node sits under a box-stable
@@ -2239,28 +3119,61 @@ namespace gea::embedded::ui
 			{
 			if (!viewportChanged && state.pendingScrollIntoViewNode < 0)
 			{
-				int scope = scopedRelayoutRoot(state, root);
-				if (scope >= 0)
-					scope = stableScopeAt(state, scope, root);
-				if (scope < 0)
-					GEA_REFRESH_PERF(perf.treeScopedRejectReason = 1);
-				for (int attempt = 0; scope >= 0 && attempt < 2; attempt++)
+				constexpr int kMaxScopes = 16;
+				int scopes[kMaxScopes];
+				int scopeCount = stableRelayoutScopes(state, root, scopes, kMaxScopes);
+				if (scopeCount < 0)
 				{
-					scoped = LayoutEngine::instance().layoutNodeScoped(scope, root);
-					if (scoped)
+					// No per-node scope set: one scope around every dirty node.
+					int scope = scopedRelayoutRoot(state, root);
+					if (scope >= 0)
+						scope = stableScopeAt(state, scope, root);
+					scopeCount = scope >= 0 ? 1 : 0;
+					scopes[0] = scope;
+				}
+				if (scopeCount <= 0)
+					GEA_REFRESH_PERF(perf.treeScopedRejectReason = 1);
+				scoped = scopeCount > 0;
+				for (int k = 0; k < scopeCount && scoped; k++)
+				{
+					int scope = scopes[k];
+					bool laid = false;
+					for (int attempt = 0; scope >= 0 && attempt < 2; attempt++)
 					{
-						GEA_REFRESH_PERF(perf.treeScopedLayouts++);
-						break;
+						laid = LayoutEngine::instance().layoutNodeScoped(scope, root);
+						if (laid)
+						{
+							GEA_REFRESH_PERF(perf.treeScopedLayouts++);
+							break;
+						}
+						// Most rejects mean the scope autosized to the new content —
+						// retry from the next stable ancestor up (each failed attempt's
+						// partial layout is fully redone by the retry / full fallback).
+						scope = stableScopeAt(state, state.nodes[scope].parent, root);
 					}
-					// Most rejects mean the scope autosized to the new content —
-					// retry from the next stable ancestor up (each failed attempt's
-					// partial layout is fully redone by the retry / full fallback).
-					scope = stableScopeAt(state, state.nodes[scope].parent, root);
+					scoped = laid;
+					// A dirty node inside a `<window>` is re-laid here too, and the
+					// box that took it may have moved views the window host keeps:
+					// record it, or the host -- finding the node's own box already
+					// stable -- re-syncs just that box and leaves its siblings where
+					// they were (a play button growing over the one beside it).
+					if (laid && !state.detachedSyncFull && Tree::instance().detachedRootOf(scope) >= 0) {
+						if (state.detachedSyncBoxes.size() >= kMaxDetachedLayoutNodes) {
+							state.detachedSyncBoxes.clear();
+							state.detachedSyncFull = true;
+						} else {
+							state.detachedSyncBoxes.push_back(scope);
+						}
+						state.detachedRootChanges |= Tree::kDetachedRepaint;
+					}
 				}
 			}
-			LayoutEngine::Pass layoutPass(!scoped);
+			LayoutEngine::RetainedPass layoutPass(!scoped);
 			if (!scoped)
 			{
+				// Kept memo entries skip placing their children: give every box back
+				// the parent-relative position the last resolve turned absolute.
+				LayoutEngine::instance().unresolveAbsoluteCoords(root, 0, 0);
 				LayoutEngine::instance().layoutNode(root, width, height);
 			}
 #if GEA_CSS_SCROLLING
@@ -2391,9 +3304,11 @@ namespace gea::embedded::ui
 		{
 			// Dropping a live backdrop cache forces a re-bake + full-viewport sync later —
 			// the expensive event behind animation-wrap fps dips. Log why it failed.
+#if GEA_EMBEDDED_PERF
 			std::printf("[bdrop] drop directReplay=%d — settle reasons:\n", direct_replay);
 			if (direct_replay != 0)
 				staticBackdropFrameSettle(/*debugPrint=*/true);
+#endif
 			DisplayList::instance().invalidateStaticBackdrop();
 		}
 		// Set when this frame took the transform-only reproject fast path — lets the
@@ -2402,6 +3317,15 @@ namespace gea::embedded::ui
 		// Set when the display list was (re)built by a full clear()+recordNode() rather
 		// than kept via in-place command translation — the horizontal-pan fast path only
 		// engages on pure translate frames (see tryHorizontalPanRefresh).
+#if ((defined(CONFIG_IDF_TARGET_ESP32S3) && GEA_EMBEDDED_DISPLAY_LAYER_CACHE) || defined(GEA_TEST_RETAINED_RASTER)) && GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565 && !GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+		extern void invalidateChangedLayer();
+		invalidateChangedLayer();
+#endif
+		SlidingFill slide;
+		int translatedGroup = -1;
+		[[maybe_unused]] bool slideDamage = false;
+		// Stored in nodeCommandDirtyBoundsValid until the frame snapshot.
+		constexpr uint8_t recordedBounds = 1, exactLeafBounds = 2, resizedBar = 3;
 		bool displayListFullRecord = false;
 		if (keep_display_list)
 		{
@@ -2430,6 +3354,23 @@ namespace gea::embedded::ui
 				Node *n = &state.nodes[i];
 				if (!n->render.dirty)
 					continue;
+				// A <span> wrapped across line boxes has its background painted by its
+				// run, line by line (TextRenderer::record): re-record the run with it.
+				if (n->render.inline_fragmented && n->type == NodeType::View && state.nodeCommandDirty[i])
+				{
+					for (int c = n->first_child; c >= 0; c = state.nodes[c].next_sibling)
+					{
+						if (state.nodes[c].type != NodeType::Text || !state.nodes[c].render.inline_fragmented)
+							continue;
+						state.nodes[c].render.dirty = 1;
+						state.nodeCommandDirty[c] = 1;
+					}
+				}
+				if (state.nodeCommandDirty[i] && n->render.transform_dirty && n->first_child >= 0 &&
+				    !descendantsPaintNothing(state, i)) {
+					if (translatePaintGroup(state, i)) translatedGroup = i;
+					else if (!rerecordScaledGroup(state, i)) rebuild_for_transform = 1;
+				}
 				// Shift this node's commands still owe AFTER its ancestors translate theirs.
 				// Every dirty ancestor with children translates its WHOLE subtree by its own
 				// delta minus what its own ancestors already applied, so those applied deltas
@@ -2489,12 +3430,16 @@ namespace gea::embedded::ui
 					continue;
 				if (layoutSizeChangeNeedsCommandRerecord(*n))
 					state.nodeCommandDirty[i] = 1;
-				if (state.nodeCommandDirty[i] && n->render.transform_dirty && n->first_child >= 0 &&
-						!descendantsPaintNothing(state, i))
+				if (n->first_child >= 0 &&
+				    (n->layout.width != n->layout.previous_width || n->layout.height != n->layout.previous_height) &&
+				    !DisplayList::instance().patchOverflowClip(i))
 				{
-					rebuild_for_transform = 1;
-					continue;
+					can_keep_display_list = 0;
+					break;
 				}
+				if (rebuild_for_transform && state.nodeCommandDirty[i] &&
+				    n->render.transform_dirty && n->first_child >= 0)
+					continue;
 				int oldCmdX0 = 0;
 				int oldCmdY0 = 0;
 				int oldCmdX1 = -1;
@@ -2502,7 +3447,7 @@ namespace gea::embedded::ui
 				const bool hadOldCommandBounds =
 						state.nodeCommandDirty[i] &&
 						DisplayList::instance().nodeCommandBounds(i, &oldCmdX0, &oldCmdY0, &oldCmdX1, &oldCmdY1);
-				DisplayCommand oldSingleCommand{};
+				DisplayCommand oldSingleCommand;
 				bool hadOldSingleCommand = false;
 				if (state.nodeCommandDirty[i] && DisplayList::instance().nodeCommandCount(i) == 1)
 				{
@@ -2523,11 +3468,28 @@ namespace gea::embedded::ui
 				if (state.nodeCommandDirty[i])
 				{
 					state.nodeCommandDirtyCanOverpaint[i] = 0;
-					if (hadOldSingleCommand && DisplayList::instance().nodeCommandCount(i) == 1)
+					if (i == translatedGroup && !rebuild_for_transform && hadOldSingleCommand && oldSingleCommand.type == DisplayCommandType::FillRect &&
+					    n->render.transform_dirty && n->first_child >= 0 && !n->render.layout_dirty &&
+					    n->layout.x == n->layout.previous_x && n->layout.y == n->layout.previous_y &&
+					    n->computedStyle().opacity == 255 && oldSingleCommand.fill.h >= 128 &&
+					    DisplayList::instance().nodeCommandCount(i) == 1) {
+						const auto &rs = rstyle(n->computedStyle());
+						const int dx = composedTranslateX(rs) - n->render.previous_transform_translate_x;
+						const auto *now = DisplayList::instance().nodeCommandAt(i, 0);
+						if (dx && composedTranslateY(rs) == n->render.previous_transform_translate_y &&
+						    now && commandsAreSameOpaqueFillShape(oldSingleCommand, *now) &&
+						    now->fill.color == oldSingleCommand.fill.color)
+							slide = {i, dx};
+					}
+					// A translated container still needs its previous bounds repaired.
+					// Matching fill commands alone do not prove opaque coverage:
+					// the opacity scope sits outside the node's command range.
+					if (hadOldSingleCommand && !(n->render.transform_dirty && n->first_child >= 0) &&
+					    DisplayList::instance().nodeCommandCount(i) == 1)
 					{
 						if (const DisplayCommand *newCommand = DisplayList::instance().nodeCommandAt(i, 0))
 							state.nodeCommandDirtyCanOverpaint[i] =
-									commandsAreSameOpaqueFillShape(oldSingleCommand, *newCommand) ? 1 : 0;
+									n->computedStyle().opacity == 255 && commandsAreSameOpaqueFillShape(oldSingleCommand, *newCommand) ? 1 : 0;
 					}
 					int newCmdX0 = 0;
 					int newCmdY0 = 0;
@@ -2552,7 +3514,25 @@ namespace gea::embedded::ui
 							if (newCmdY1 > by1)
 								by1 = newCmdY1;
 						}
-						state.nodeCommandDirtyBoundsValid[i] = 1;
+						// Axis-aligned leaf commands already carry the projected ink
+						// bounds. Reuse the old/new union, independently of whether
+						// this leaf can cover earlier paint (a veil may be translucent).
+						auto rectangular = [](DisplayCommandType type) {
+							return type == DisplayCommandType::FillRect || type == DisplayCommandType::BlitImage ||
+							       type == DisplayCommandType::BlitImageScaled;
+						};
+						const bool exact = n->render.transform_dirty && n->first_child < 0 && hadOldSingleCommand &&
+						    hadOldCommandBounds && hasNewCommandBounds && rectangular(oldSingleCommand.type) &&
+						    !n->render.previous_filter_blur_radius && !rstyle(n->computedStyle()).filter_blur_radius &&
+						    DisplayList::instance().nodeCommandCount(i) == 1 &&
+						    rectangular(DisplayList::instance().nodeCommandAt(i, 0)->type);
+						state.nodeCommandDirtyBoundsValid[i] = exact ? exactLeafBounds : recordedBounds;
+#if GEA_EMBEDDED_RETAINED_PAGES
+						if (hadOldSingleCommand && hadOldCommandBounds && hasNewCommandBounds &&
+						    DisplayList::instance().nodeCommandCount(i) == 1 &&
+						    barDamageStart(*n, oldSingleCommand, DisplayList::instance().nodeCommandAt(i, 0), bx0))
+							state.nodeCommandDirtyBoundsValid[i] = resizedBar;
+#endif
 						state.nodeCommandDirtyX0[i] = static_cast<int16_t>(bx0);
 						state.nodeCommandDirtyY0[i] = static_cast<int16_t>(by0);
 						state.nodeCommandDirtyX1[i] = static_cast<int16_t>(bx1);
@@ -2630,6 +3610,22 @@ namespace gea::embedded::ui
 		if (reprojected)
 			GEA_REFRESH_PERF(perf.treeReprojects++);
 		GEA_REFRESH_PERF(perf.treeDisplayListUs += refreshPerfNowUs() - displayListStartUs);
+		if (gSoftwareRasterSuppressed)
+		{
+			// The host shows native views, not the framebuffer: finish the frame's
+			// bookkeeping (as the end of a rasterized refresh does) without painting.
+			gSoftwareRasterStale = true;
+			LayoutSnapshot::capture();
+			state.canvases.forEach([](CanvasSurfaceState &surface)
+														 {
+		if (auto *canvas = surface.canvas()) canvas->resetDirty(); });
+			CanvasRenderingContext2D::clearRetainedCanvasDamage();
+#if !defined(GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT) || !GEA_EMBEDDED_DIRECT_CANVAS_CONTEXT
+			if (displayCanvas)
+				displayCanvas->resetDirty();
+#endif
+			return;
+		}
 
 		// Horizontal-pan fast path: when a camera/world wrapper translated the viewport
 		// this frame (and nothing structural changed), memcpy-shift the viewport instead
@@ -2690,29 +3686,51 @@ namespace gea::embedded::ui
 				continue;
 			Node *n = &state.nodes[i];
 
+#if GEA_EMBEDDED_RETAINED_PAGES
+			if (underUnchangedTransparentPage(state, n->parent)) continue;
+#endif
 			int dr_x0 = width, dr_y0 = height, dr_x1 = -1, dr_y1 = -1;
 
 			int canvas_x0 = 0, canvas_y0 = 0, canvas_x1 = -1, canvas_y1 = -1;
+#if GEA_UI_SVG
+			int svgExtra[svg::kExtraDamage][4];
+#endif
+			int svgExtraCount = 0;  // further exact-damage boxes of an svg scene
 			const auto *canvas_surface = n->type == NodeType::Canvas ? state.canvases.find(i) : nullptr;
 			const auto *canvas = canvas_surface ? canvas_surface->canvas() : nullptr;
 			const bool bitmap_canvas_dirty =
 				canvas_surface && canvas && canvas->dirty(&canvas_x0, &canvas_y0, &canvas_x1, &canvas_y1);
 			int retained_x0, retained_y0, retained_x1, retained_y1;
 			const bool retained_canvas_dirty =
-				n->type == NodeType::Canvas && CanvasRenderingContext2D::retainedCanvasDamage(
-												   i, retained_x0, retained_y0, retained_x1, retained_y1);
+				(n->type == NodeType::Canvas && CanvasRenderingContext2D::retainedCanvasDamage(
+												   i, retained_x0, retained_y0, retained_x1, retained_y1)) ||
+				(n->type == NodeType::Lottie && LottieRenderer::damage(i, retained_x0, retained_y0, retained_x1, retained_y1));
 			bool canvas_dirty = bitmap_canvas_dirty || retained_canvas_dirty;
+			// A bitmap repainted only under clips names its damage exactly: several
+			// small boxes instead of the one box around all of them.
+			int clipBoxes[CanvasRenderingContext2D::kClipDamageBoxes][4];
+			int clipBoxCount = 0;
+			if (n->type == NodeType::Canvas &&
+			    !CanvasRenderingContext2D::takeClipDamage(i, clipBoxes, &clipBoxCount))  // always consume
+				clipBoxCount = 0;
+			if (!bitmap_canvas_dirty || retained_canvas_dirty) clipBoxCount = 0;
 
+			// A bitmap smaller than its box, shown scaled up (Tree::ensureCanvas): its
+			// damage is in bitmap pixels and is mapped onto the box below.
+			const bool scaledBitmapCanvas = n->type == NodeType::Canvas && canvas && canvas_surface &&
+			                                !canvas_surface->displayBacked() && canvas->width() > 0 &&
+			                                canvas->height() > 0 && (canvas->width() != n->layout.width ||
+			                                                         canvas->height() != n->layout.height);
 			// Drawing into an unchanged owned bitmap cannot spill beyond its pixels.
 			// CSS antialiasing guards belong to style/geometry changes, not this damage.
 			bool exactCanvasPixelDamage =
-				canvas_dirty &&
+				canvas_dirty && !n->computedStyle().image_fit &&
 				(retained_canvas_dirty || (canvas_surface && !canvas_surface->displayBacked())) &&
 				n->render.canvas_pixels_only_dirty && !n->render.layout_dirty && !n->render.transform_dirty &&
 				n->first_child < 0 && n->layout.x == n->layout.previous_x &&
 				n->layout.y == n->layout.previous_y && n->layout.width == n->layout.previous_width &&
 				n->layout.height == n->layout.previous_height &&
-				(retained_canvas_dirty ||
+				(retained_canvas_dirty || scaledBitmapCanvas ||
 				 (canvas && canvas->width() == n->layout.width && canvas->height() == n->layout.height)) &&
 				!ViewRenderer::anyTransformActive();
 			int canvasAncestorSteps = 0;
@@ -2748,6 +3766,50 @@ namespace gea::embedded::ui
 					canvas_x1 = retained_x1;
 					canvas_y1 = retained_y1;
 				}
+			}
+#if GEA_UI_SVG
+			// An svg whose box is unchanged repaints only the pixels its scene
+			// rebuild touched, through the same exact-damage path as a canvas.
+			if (!canvas_dirty && svg::isRoot(*n))
+			{
+				int sx0, sy0, sx1, sy1;
+				const bool svgDamage = svg::damage(i, sx0, sy0, sx1, sy1, svgExtra, &svgExtraCount);  // always consume
+				if (!svgDamage) svgExtraCount = 0;
+				if (svgDamage && !n->render.layout_dirty && !n->render.transform_dirty &&
+						n->layout.x == n->layout.previous_x && n->layout.y == n->layout.previous_y &&
+						n->layout.width == n->layout.previous_width && n->layout.height == n->layout.previous_height &&
+						!ViewRenderer::anyTransformActive())
+				{
+					canvas_dirty = true;
+					exactCanvasPixelDamage = true;
+					canvas_x0 = sx0;
+					canvas_y0 = sy0;
+					canvas_x1 = sx1;
+					canvas_y1 = sy1;
+				}
+				else
+					svgExtraCount = 0;
+			}
+#endif
+			// A canvas flushed with nothing drawn: only its pixels were marked and
+			// none changed, so there is nothing to repaint. Without this the
+			// node's whole box would be replayed and sent below.
+			if (n->type == NodeType::Canvas && !canvas_dirty && canvas_surface && !canvas_surface->displayBacked() &&
+			    n->render.canvas_pixels_only_dirty && !n->render.layout_dirty && !n->render.transform_dirty &&
+			    n->layout.x == n->layout.previous_x && n->layout.y == n->layout.previous_y &&
+			    n->layout.width == n->layout.previous_width && n->layout.height == n->layout.previous_height)
+				continue;
+			if (canvas_dirty && exactCanvasPixelDamage && scaledBitmapCanvas && !retained_canvas_dirty)
+			{
+				// The bitmap's damage onto the box it is scaled into, one pixel wider
+				// on each side for the scaler's filtering; clip boxes are not mapped.
+				const int bw = canvas->width(), bh = canvas->height();
+				const int boxW = n->layout.width, boxH = n->layout.height;
+				canvas_x0 = std::max(0, canvas_x0 * boxW / bw - 1);
+				canvas_y0 = std::max(0, canvas_y0 * boxH / bh - 1);
+				canvas_x1 = std::min(boxW - 1, ((canvas_x1 + 1) * boxW + bw - 1) / bw);
+				canvas_y1 = std::min(boxH - 1, ((canvas_y1 + 1) * boxH + bh - 1) / bh);
+				clipBoxCount = 0;
 			}
 			if (canvas_dirty && !exactCanvasPixelDamage)
 			{
@@ -2899,6 +3961,8 @@ namespace gea::embedded::ui
 																		cx1 > px1 ? cx1 : px1,
 																		cy1 > py1 ? cy1 : py1,
 																		i};
+				if (!displayListFullRecord && !reprojected && state.nodeCommandDirtyBoundsValid[i] == resizedBar)
+					leafRect.x0 = state.nodeCommandDirtyX0[i];
 				leafRect = dirtyRectWithRetainedMoveGuard(leafRect);
 				leafRect = dirtyRectWithRasterGuard(*n, leafRect);
 				addDirtyRegion(rects, &rect_count, leafRect, width, height);
@@ -2907,10 +3971,14 @@ namespace gea::embedded::ui
 				continue;
 			}
 
+			if (slide.node == i && !displayListFullRecord && !reprojected && direct_replay && unifiedRectPath &&
+			    (slideDamage = addSlidingDamage(state, slide, rects, &rect_count, width, height)))
+				continue;
 			bool usedReprojectRect = false;
 			const bool canUseCommandDirtyBounds =
 					state.nodeCommandDirtyBoundsValid[i] &&
-					(!n->render.transform_dirty || state.nodeCommandDirtyCanOverpaint[i]);
+					(!n->render.transform_dirty || state.nodeCommandDirtyCanOverpaint[i] ||
+					 state.nodeCommandDirtyBoundsValid[i] == exactLeafBounds);
 			if (state.nodeCommandDirtyBoundsValid[i] &&
 					canUseCommandDirtyBounds &&
 					!canvas_dirty &&
@@ -2931,6 +3999,42 @@ namespace gea::embedded::ui
 				dr_y0 = n->layout.y + canvas_y0;
 				dr_x1 = n->layout.x + canvas_x1;
 				dr_y1 = n->layout.y + canvas_y1;
+				// Clip damage: each box, cut to the bitmap's dirty box; the first
+				// takes the node's own rect below, the rest are added here.
+				bool firstClipBox = true;
+				for (int k = 0; k < clipBoxCount; ++k)
+				{
+					const int bx0 = std::max(clipBoxes[k][0], canvas_x0);
+					const int by0 = std::max(clipBoxes[k][1], canvas_y0);
+					const int bx1 = std::min(clipBoxes[k][2], canvas_x1);
+					const int by1 = std::min(clipBoxes[k][3], canvas_y1);
+					if (bx0 > bx1 || by0 > by1)
+						continue;
+					if (firstClipBox)
+					{
+						dr_x0 = n->layout.x + bx0;
+						dr_y0 = n->layout.y + by0;
+						dr_x1 = n->layout.x + bx1;
+						dr_y1 = n->layout.y + by1;
+						firstClipBox = false;
+						continue;
+					}
+					const DirtyRegions::Rect clipRect{n->layout.x + bx0, n->layout.y + by0,
+					                                  n->layout.x + bx1, n->layout.y + by1, i};
+					addDirtyRegion(rects, &rect_count, clipRect, width, height);
+					if (!unifiedRectPath)
+						addDirtyRegion(flush_rects, &flush_rect_count, clipRect, width, height);
+				}
+#if GEA_UI_SVG
+				for (int k = 0; k < svgExtraCount; ++k)
+				{
+					const DirtyRegions::Rect extraRect{n->layout.x + svgExtra[k][0], n->layout.y + svgExtra[k][1],
+					                                   n->layout.x + svgExtra[k][2], n->layout.y + svgExtra[k][3], i};
+					addDirtyRegion(rects, &rect_count, extraRect, width, height);
+					if (!unifiedRectPath)
+						addDirtyRegion(flush_rects, &flush_rect_count, extraRect, width, height);
+				}
+#endif
 			}
 				else if (reprojected && n->render.transform_dirty && n->first_child >= 0 &&
 								 DisplayList::instance().reprojectDirtyRect(&dr_x0, &dr_y0, &dr_x1, &dr_y1))
@@ -3139,6 +4243,21 @@ namespace gea::embedded::ui
 				coalesceHighCoverageDirtyRegions(flush_rects, &flush_rect_count, width, height);
 #endif
 		}
+#if GEA_EMBEDDED_VIRTUAL_LIST_BAND_FLUSH && GEA_CSS_SCROLLING
+		// A rebind needs layout, but most of the panel can still be unchanged.
+		// Narrow both replay and upload together, after dirty coalescing.
+		if (scrollingList >= 0 && !framebuffer_was_dirty && displayListFullRecord &&
+		    rect_count == 1 && rects[0].x0 == 0 && rects[0].y0 == 0 &&
+		    rects[0].x1 == width - 1 && rects[0].y1 == height - 1 && DirtyRegions::kMaxRects >= 4) {
+			RootScrollOnlyRefresh::Band bands[4];
+			const int count = RootScrollOnlyRefresh::changedBands(scrollingList, width, height, bands);
+			if (count) {
+				for (int i = 0; i < count; ++i)
+					rects[i] = flush_rects[i] = {bands[i].left, bands[i].first, bands[i].right, bands[i].last, -1};
+				rect_count = flush_rect_count = count;
+			}
+		}
+#endif
 		GEA_REFRESH_PERF(perf.treeDirtyCoalesceUs += refreshPerfNowUs() - dirtyCoalesceStartUs);
 
 		gea::platform::display::DisplayFlushRect flushRects[DirtyRegions::kMaxRects];
@@ -3163,15 +4282,62 @@ namespace gea::embedded::ui
 			}
 		}
 #endif
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+		// Once a structural repaint covers the entire surface there is no
+		// retained geometry to trust. Use the fresh draw order for both bands.
+		if (!direct_replay && displayListFullRecord && display_list_was_structural &&
+		    !framebuffer_was_dirty && !banded && rect_count == 1 &&
+		    rects[0].x0 == 0 && rects[0].y0 == 0 && rects[0].x1 == width - 1 && rects[0].y1 == height - 1 &&
+		    !DisplayList::instance().staticBackdropActive() &&
+		    DisplayList::instance().canReplayDirectDirtyRegions(width, height)) {
+			direct_replay = 1;
+			rects[0].origin = -1;
+		}
+#endif
 		const bool hasFlushOnlyRecolorRegions = preserveFlushOnlyRecolorRegions && flush_rect_count > 0;
+		// Direct replay draws node command ranges, and a scroll container's
+		// scrollbar thumb lies outside them. The direct-replay entry points paint
+		// the thumbs after the nodes, which is right while no later command covers
+		// a thumb; otherwise repaint a thumb's pixels only through the full-list
+		// path. Scrolling moves the thumb every frame, so this keeps scroll frames
+		// on direct replay and the fused flush.
+		if (direct_replay && !DisplayList::instance().scrollbarThumbsPaintLast())
+		{
+			for (int i = 0; i < rect_count && direct_replay; ++i)
+				if (DisplayList::instance().scrollbarOverlapsRegion(rects[i].x0, rects[i].y0, rects[i].x1, rects[i].y1))
+					direct_replay = 0;
+			for (int i = 0; i < flush_rect_count && direct_replay; ++i)
+				if (DisplayList::instance().scrollbarOverlapsRegion(flush_rects[i].x0, flush_rects[i].y0, flush_rects[i].x1, flush_rects[i].y1))
+					direct_replay = 0;
+		}
+		// From here to the flush the tree and display list hold still, so the
+		// simple-replay verdict's region-independent walk runs once, not once per
+		// region the replay below asks about.
+		struct SimpleReplayScope
+		{
+			bool open = true;
+			SimpleReplayScope() { DisplayList::instance().beginSimpleReplayScope(); }
+			void close()
+			{
+				if (open)
+					DisplayList::instance().endSimpleReplayScope();
+				open = false;
+			}
+			~SimpleReplayScope() { close(); }
+		} simpleReplayScope;
 		DisplayReplayRegion simpleTransferRegions[DirtyRegions::kMaxRects];
 		for (int i = 0; i < flush_rect_count; ++i)
 		{
 			const auto &r = flush_rects[i];
 			simpleTransferRegions[i] = DisplayReplayRegion{r.x0, r.y0, r.x1, r.y1, -1};
 		}
+		// A badge-only transfer can miss every transformed command. A live
+		// backdrop still owns the static pixels omitted from the lean list,
+		// so route that transfer through the backdrop-aware replay too.
 		const bool simpleDirtyReplayAvailable =
-				direct_replay && unifiedRectPath && DisplayList::instance().canReplaySimpleDirtyRegions(width, height, simpleTransferRegions, flush_rect_count);
+				direct_replay && unifiedRectPath && !DisplayList::instance().staticBackdropActive() &&
+				DisplayList::instance().canReplaySimpleDirtyRegions(width, height, simpleTransferRegions, flush_rect_count);
+		bool streamedImages = false;
 		const bool simpleUnifiedReplay = simpleDirtyReplayAvailable && rect_count > 0 && !hasFlushOnlyRecolorRegions;
 		const bool interleavedUnifiedFlush =
 				direct_replay && unifiedRectPath && rect_count > 0 && !simpleDirtyReplayAvailable && !hasFlushOnlyRecolorRegions;
@@ -3244,6 +4410,7 @@ namespace gea::embedded::ui
 					// longer pays the blocking cross-core wakeup that capped it at 35fps.
 					gea::platform::display::Display::flushRectsRasterized(sparseRects, sparseCount, fusedReplayRaster, &fctx, /*allowPerChunkDrain=*/false);
 					gea::platform::display::Display::rebindCanvasToFramebuffer();
+					gFusedFramebufferStale = true;
 				}
 				GEA_REFRESH_PERF(perf.treeFlushRectsUs += refreshPerfNowUs() - flushStartUs);
 			}
@@ -3385,23 +4552,85 @@ namespace gea::embedded::ui
 			if (sparseCount > 0)
 			{
 				gea::platform::display::Display::flushRectsRasterized(sparseRects, sparseCount, fusedDirectReplayRaster, &fctx, /*allowPerChunkDrain=*/false);
+				gFusedFramebufferStale = true;
 				gea::platform::display::Display::rebindCanvasToFramebuffer();
 			}
 			GEA_REFRESH_PERF(perf.treeFlushRectsUs += refreshPerfNowUs() - flushStartUs);
 #else
+			// A panel whose flush presents a whole frame takes one flush after the
+			// last rect: a flush per rect would be a buffer swap -- and a panel
+			// refresh of waiting -- per rect.
+			const bool flushOncePerFrame = gea_display_flush_presents_frame();
+			// One flush presents the frame, so the back buffer is readied once:
+			// hand it every rect this frame repaints, or it copies the stale
+			// pixels under rects 2..n from the front only for them to be painted
+			// over (on a busy screen that copy was the whole repaint area again).
+			gea::platform::display::DisplayFlushRect repaints[DirtyRegions::kMaxRects];
+			int repaintCount = 0;
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+			// A parked edge first enters as three vertically disjoint
+			// windows. Start the leading cap before lateral updates so
+			// the scan can advance while their commands are replayed.
+			if (slideDamage && slide.delta < 0 && rect_count > 3 && !flushOncePerFrame &&
+			    rects[rect_count - 3].y0 == 0 && rects[rect_count - 3].x1 == width - 1)
+				std::swap(rects[0], rects[rect_count - 3]);
+#endif
+			if (flushOncePerFrame && rect_count > 0)
+			{
+				for (int i = 0; i < rect_count && repaintCount < DirtyRegions::kMaxRects; i++)
+				{
+					const DirtyRegions::Rect *r = &rects[i];
+					if (r->x0 <= r->x1 && r->y0 <= r->y1)
+						repaints[repaintCount++] = gea::platform::display::DisplayFlushRect{r->x0, r->y0, r->x1, r->y1};
+				}
+				gea_display_prepare_repaint(repaints, repaintCount);
+			}
 			for (int i = 0; i < rect_count; i++)
 			{
 				DirtyRegions::Rect *r = &rects[i];
+				const gea::platform::display::DisplayFlushRect repaint{r->x0, r->y0, r->x1, r->y1};
+				if (!flushOncePerFrame)
+					gea_display_prepare_repaint(&repaint, 1);
 				gea::platform::display::Display::resetClip();
 				gea::platform::display::Display::setAlpha(255);
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565 && !GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+				// Start transmitting the completed rows while the second core
+				// paints the trailing band. Each window is fully retained.
+				if (!flushOncePerFrame && !banded) {
+					extern bool streamTranslatedLayer(int, int, const gea::platform::display::DisplayFlushRect &);
+					bool isolated = slideDamage;
+					for (int k = 0; isolated && k < rect_count; ++k)
+						if (k != i && rects[k].y1 >= r->y0 && rects[k].y0 <= r->y1 && rects[k].x1 >= r->x0)
+							isolated = false;
+					if (isolated && streamTranslatedLayer(slide.node, slide.delta, repaint))
+						continue;
+					extern bool streamRetainedBands(const DisplayReplayRegion &, const gea::platform::display::DisplayFlushRect *);
+					if (streamRetainedBands({r->x0, r->y0, r->x1, r->y1, r->origin}, &repaint))
+						continue;
+				}
+#endif
 				gea::platform::display::Display::pushClip(r->x0, r->y0, r->x1 - r->x0 + 1, r->y1 - r->y0 + 1);
 				const std::int64_t replayStartUs = refreshPerfNowUs();
 				const DisplayReplayRegion region{r->x0, r->y0, r->x1, r->y1, r->origin};
 				DisplayList::instance().replayDirectDirtyRegions(&region, 1);
 				GEA_REFRESH_PERF(perf.treeReplayUs += refreshPerfNowUs() - replayStartUs);
 				gea::platform::display::Display::popClip();
+				if (flushOncePerFrame) continue;
 				const std::int64_t flushStartUs = refreshPerfNowUs();
 				gea::platform::display::Display::flush();
+				GEA_REFRESH_PERF(perf.treeFlushRectsUs += refreshPerfNowUs() - flushStartUs);
+			}
+			if (flushOncePerFrame)
+			{
+				const std::int64_t flushStartUs = refreshPerfNowUs();
+				// Publish the rects themselves, not the canvas's one dirty box: the
+				// panel copies what it publishes into the other buffer before the
+				// next frame draws there, and the box spans everything between
+				// separate rects (two meters a screen apart).
+				if (repaintCount > 0)
+					gea::platform::display::Display::flushRects(repaints, repaintCount);
+				else
+					gea::platform::display::Display::flush();
 				GEA_REFRESH_PERF(perf.treeFlushRectsUs += refreshPerfNowUs() - flushStartUs);
 			}
 #endif
@@ -3415,26 +4644,89 @@ namespace gea::embedded::ui
 				gea::platform::display::Display::resetClip();
 				gea::platform::display::Display::setAlpha(255);
 				DisplayReplayRegion regions[DirtyRegions::kMaxRects];
+				gea::platform::display::DisplayFlushRect repaints[DirtyRegions::kMaxRects];
 				for (int i = 0; i < rect_count; i++)
 				{
 					DirtyRegions::Rect *r = &rects[i];
 					regions[i] = DisplayReplayRegion{r->x0, r->y0, r->x1, r->y1, r->origin};
+					repaints[i] = gea::platform::display::DisplayFlushRect{r->x0, r->y0, r->x1, r->y1};
 				}
-				DisplayList::instance().replayDirectDirtyRegions(regions, rect_count);
+				// The direct replay repaints every region completely.
+				gea_display_prepare_repaint(repaints, rect_count);
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565 && !GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+				if (!hasFlushOnlyRecolorRegions && !banded && flush_rect_count <= DirtyRegions::kMaxRects) {
+					extern bool tryStreamImageRegions(const DisplayReplayRegion *, int, const gea::platform::display::DisplayFlushRect *, int);
+					for (int i = 0; i < flush_rect_count; ++i) {
+						const auto &f = flush_rects[i];
+						const int left = !unifiedRectPath && GEA_EMBEDDED_FLUSH_ANCHOR_LEFT_PARTIAL_RECTS ? 0 : f.x0;
+						repaints[i] = {left, f.y0, f.x1, f.y1};
+					}
+					streamedImages = tryStreamImageRegions(regions, rect_count, repaints, flush_rect_count);
+					if (!streamedImages && rect_count == 1 && flush_rect_count == 1) {
+						extern bool streamRetainedBands(const DisplayReplayRegion &, const gea::platform::display::DisplayFlushRect *);
+						streamedImages = streamRetainedBands(regions[0], repaints);
+					}
+				}
+#endif
+				if (!streamedImages) DisplayList::instance().replayDirectDirtyRegions(regions, rect_count);
 			}
 			else
 			{
 				// Conservative paint path for full display-list replay.
+				// Raster each rect in SRAM strips where the display stages, so the
+				// back-buffer writes cannot starve a PSRAM scanout refill.
+				// An opaque underlay (a gea3d frame) paints every pixel of the rects
+				// it covers before the tree replays over it: those are repainted
+				// whole, so the display need not first restore their old pixels
+				// (on a double-buffered panel, a full-screen copy every frame).
+				{
+					gea::platform::display::DisplayFlushRect covered[DirtyRegions::kMaxRects];
+					int coveredCount = 0;
+					for (int i = 0; i < rect_count; i++)
+						if (gea::framework::display::Underlay::covers(rects[i].x0, rects[i].y0, rects[i].x1, rects[i].y1))
+							covered[coveredCount++] = gea::platform::display::DisplayFlushRect{rects[i].x0, rects[i].y0, rects[i].x1, rects[i].y1};
+					if (coveredCount > 0) gea_display_prepare_repaint(covered, coveredCount);
+				}
+				gea_replay_stage_pipeline(true);
 				for (int i = 0; i < rect_count; i++)
 				{
 					DirtyRegions::Rect *r = &rects[i];
+					const int stageRows = gea_bulk_replay_stage_rows_for_width(r->x1 - r->x0 + 1);
+					const int band = stageRows > 0 && !gea_replay_stage_active() ? stageRows : r->y1 - r->y0 + 1;
+					// One occlusion-cull scan for the whole rect, reused by every strip.
 					gea::platform::display::Display::resetClip();
-					gea::platform::display::Display::setAlpha(255);
 					gea::platform::display::Display::pushClip(r->x0, r->y0, r->x1 - r->x0 + 1, r->y1 - r->y0 + 1);
-					gea::framework::display::Underlay::paint(r->x0, r->y0, r->x1, r->y1);
-					DisplayList::instance().replay();
+					DisplayList::instance().setReplayCullStart(DisplayList::instance().replayCullStart());
+					// An opaque underlay paints every pixel of the strips it covers
+					// first, so their seed from the back buffer would be overwritten.
+					gea_replay_stage_skip_seed(DisplayList::instance().replayCullCovered() ||
+					                           gea::framework::display::Underlay::covers(r->x0, r->y0, r->x1, r->y1));
 					gea::platform::display::Display::popClip();
+#ifndef GEA_EMBEDDED_STAGE_GRID_STRIPS
+#define GEA_EMBEDDED_STAGE_GRID_STRIPS 0
+#endif
+					// With GEA_EMBEDDED_STAGE_GRID_STRIPS (an app opt-in) staged
+					// strips sit on a fixed grid of the staging height, so a strip's
+					// rows map to one band of an underlay that keeps per-band lists
+					// (gea3d); strips that start wherever the dirty box does straddle
+					// two bands and rescan the whole primitive list.
+					const bool gridStrips = GEA_EMBEDDED_STAGE_GRID_STRIPS && band == stageRows && stageRows > 0;
+					for (int sy0 = r->y0, sy1 = 0; sy0 <= r->y1; sy0 = sy1 + 1)
+					{
+						sy1 = std::min(r->y1, gridStrips ? (sy0 / band + 1) * band - 1 : sy0 + band - 1);
+						gea::platform::display::Display::resetClip();
+						gea::platform::display::Display::setAlpha(255);
+						const bool staged = stageRows > 0 && band == stageRows && gea_replay_stage_begin(r->x0, sy0, r->x1, sy1);
+						gea::platform::display::Display::pushClip(r->x0, sy0, r->x1 - r->x0 + 1, sy1 - sy0 + 1);
+						gea::framework::display::Underlay::paint(r->x0, sy0, r->x1, sy1);
+						DisplayList::instance().replay();
+						gea::platform::display::Display::popClip();
+						if (staged) gea_replay_stage_end();
+					}
+					DisplayList::instance().setReplayCullStart(-1);
+					gea_replay_stage_skip_seed(false);
 				}
+				gea_replay_stage_pipeline(false);
 			}
 			GEA_REFRESH_PERF(perf.treeReplayUs += refreshPerfNowUs() - replayStartUs);
 		}
@@ -3464,14 +4756,17 @@ namespace gea::embedded::ui
 				width,
 				height,
 				!display_list_was_structural && staticBackdropStable,
-				!banded && direct_replay != 0 && !simpleDirtyReplayAvailable && staticBackdropStable,
+				// maybeBakeStaticBackdrop checks the whole scene for simple replay.
+				// A single simple transfer says nothing about scene stability.
+				!banded && direct_replay != 0 && staticBackdropStable,
 				staticBackdropEligible);
 
 		const std::int64_t flushRectsStartUs = refreshPerfNowUs();
 #if defined(ESP_PLATFORM) && CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
 		const auto diagnosticReplayEnd = esp_timer_get_time();
 #endif
-		if (!banded && !simpleUnifiedReplay && !interleavedUnifiedFlush)
+		simpleReplayScope.close();
+		if (!banded && !simpleUnifiedReplay && !interleavedUnifiedFlush && !streamedImages)
 		{
 			for (int i = 0; i < flush_rect_count; i++)
 			{
@@ -3488,7 +4783,7 @@ namespace gea::embedded::ui
 					// window at x=0; DSI targets without that artifact can keep the actual dirty
 					// x0 so narrow transformed-leaf strips stay narrow on the wire.
 #if GEA_EMBEDDED_FLUSH_ANCHOR_LEFT_PARTIAL_RECTS
-					const int flushX0 = 0;
+										const int flushX0 = 0;
 #else
 					const int flushX0 = r->x0;
 #endif
@@ -3514,6 +4809,12 @@ namespace gea::embedded::ui
 			displayCanvas->resetDirty();
 #endif
 		GEA_REFRESH_PERF(perf.treeSnapshotUs += refreshPerfNowUs() - snapshotStartUs);
+#if ((defined(CONFIG_IDF_TARGET_ESP32S3) && GEA_EMBEDDED_DISPLAY_LAYER_CACHE) || defined(GEA_TEST_RETAINED_RASTER)) && GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565 && !GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
+		if (!banded && !slideDamage && direct_replay && !displayListFullRecord) {
+			extern void warmTranslatedLayer(int, int, bool (*)(TreeState &, int, int));
+			warmTranslatedLayer(width, height, canTranslatePaintGroup);
+		}
+#endif
 #if defined(ESP_PLATFORM) && CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
 		const auto diagnosticEnd = esp_timer_get_time();
 		if (diagnosticEnd - diagnosticStart > 30000)
@@ -3584,6 +4885,9 @@ namespace gea::embedded::ui
 		}
 #endif
 
+		if (LottieRenderer::tick(timestamp_ms))
+			changed = 1;
+
 		// Live <camera> preview: while a camera is streaming, repaint each camera
 		// leaf every frame so fresh frames reach the panel — the same idea as the
 		// caret/blink ticks above, but driven by the platform preview provider
@@ -3611,6 +4915,18 @@ namespace gea::embedded::ui
 					// would otherwise never update.)
 					CameraRenderer::positionNativeOverlay(*n, cameraProvider);
 					continue; // camera owns its rect; presented directly below
+				}
+				// The usual frame: the retained surface is already blitted at the
+				// node's size, so a new frame changes only its pixels. Repaint it
+				// like a redrawn <canvas>: the node alone is re-recorded (record()
+				// copies the frame in) and only its rect is flushed. The path below
+				// costs a layout pass and a display-list rebuild every frame instead
+				// (16 ms of a 29 ms frame for a 224x168 preview on the ESP32-S31).
+				if (CameraRenderer::hasRetainedSurface(*n))
+				{
+					markCanvasDirty(i);
+					changed = 1;
+					continue;
 				}
 				n->render.dirty = 1;
 				n->render.layout_dirty = 1;
@@ -3640,3 +4956,6 @@ namespace gea::embedded::ui
 	}
 
 } // namespace gea::embedded::ui
+
+// Inline SVG lives in this translation unit (see svg_element_impl.h).
+#include "svg_element_impl.h"
