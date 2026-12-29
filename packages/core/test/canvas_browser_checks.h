@@ -155,6 +155,73 @@ void browserChecks(CanvasRenderingContext2D &ctx)
 		++gFailures;
 	}
 	ctx.restore();
+#if GEA_PIXEL_FORMAT_IS_8888
+	// Reference scanlines from the full-size mask, covering both blur
+	// kernels. The source is off screen and the clip cuts through the halo.
+	const std::uint8_t expected[][26] = {
+		{0,0,0,22,63,128,193,233,251,255,255,255,255,255,252,236,199,137,69,25,6,0,0,0,0,0},
+		{0,0,0,68,91,117,142,164,185,201,210,214,211,202,187,167,144,120,95,71,50,33,20,0,0,0},
+	};
+	for (int k = 0; k < 2; ++k) {
+		ctx.save();
+		background(ctx, kBlack, 96);
+		ctx.beginPath();
+		ctx.rect(21, 8, 20, 20);
+		ctx.clip();
+		ctx.setShadowColor("#ff0000");
+		ctx.setShadowBlur(k ? 7 : 3);
+		ctx.setShadowOffsetX(40.25);
+		ctx.setShadowOffsetY(1.125);
+		ctx.setFillStyle("#ffffff");
+		ctx.fillRect(-16.75, 10.5, 12.125, 14.);
+		ctx.restore();
+		for (int x = 0; x < 26; ++x)
+			expectPixel("clipped fractional shadow", 18 + x, 16, pixel::nativeColor(expected[k][x], 0, 0));
+	}
+	ctx.save();
+	background(ctx, kWhite, 96);
+	ctx.setGlobalCompositeOperation("destination-in");
+	ctx.setShadowColor("#ff0000");
+	ctx.setShadowBlur(3);
+	ctx.setShadowOffsetX(3.25);
+	ctx.fillRect(20., 20., 20., 20.);
+	ctx.restore();
+	std::uint8_t uncovered[4]{};
+	ctx.readImageData(65, 65, 1, 1, uncovered);
+	if (uncovered[3]) {
+		std::printf("FAIL destination-in retained uncovered pixels\n");
+		++gFailures;
+	}
+	// A fractional CSS size magnified by the transform must retain the
+	// same ink as text rasterized at that size in device pixels. Use the
+	// built-in 8x16 font so the check needs no installed system font.
+	for (double spacing : {0., .6}) {
+		std::vector<std::uint8_t> reference(96 * 96 * 4), scaled(reference.size());
+		for (bool zoom : {false, true}) {
+			ctx.save();
+			background(ctx, kBlack, 96);
+			ctx.setFillStyle("#ffdd99");
+			ctx.setTextAlign("center");
+			ctx.setTextBaseline("middle");
+			ctx.setFont(zoom ? "3.55px TestBitmap" : "15.975px TestBitmap");
+			ctx.setLetterSpacing(std::to_string(zoom ? spacing : spacing * 4.5) + "px");
+			ctx.setShadowColor("#ff0000");
+			ctx.setShadowOffsetY(1.1);
+			ctx.setShadowBlur(3.);
+			const double width = ctx.measureText("HUD").width;
+			if (zoom) ctx.setTransform(4.5, 0, 0, 4.5, 1.5, 2.25);
+			ctx.fillText("HUD", zoom ? 10. : 46.5, zoom ? 9.5 : 45.);
+			ctx.fillText("HUD", zoom ? 10. : 46.5, zoom ? 15.5 : 72., zoom ? 4.5 : 20.25);
+			if (ctx.measureText("HUD").width != width) ++gFailures;
+			ctx.readImageData(0, 0, 96, 96, (zoom ? scaled : reference).data());
+			ctx.restore();
+		}
+		if (reference != scaled || std::none_of(reference.begin(), reference.end(), [](auto v) { return v == 0xdd; })) {
+			std::printf("FAIL scaled masked text or letter spacing %.2f\n", spacing);
+			++gFailures;
+		}
+	}
+#endif
 	for (const auto *op : canvas2d::names) {
 		ctx.save();
 		ctx.beginPath();

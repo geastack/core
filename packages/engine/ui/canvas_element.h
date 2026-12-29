@@ -296,6 +296,7 @@ public:
 	void setFontVariantCaps(const std::string & v) { if (v == "normal" || v == "small-caps" || v == "all-small-caps" || v == "petite-caps" || v == "all-petite-caps" || v == "unicase" || v == "titling-caps") state_->paint.fontVariantCaps = v; }
 	std::string textRendering() const { return state_->paint.textRendering; }
 	void setTextRendering(const std::string & v) { if (v == "auto" || v == "optimizeSpeed" || v == "optimizeLegibility" || v == "geometricPrecision") state_->paint.textRendering = v; }
+	double letterSpacingPixels() const { return state_->paint.letterPx; }
 	std::string letterSpacing() const { return state_->paint.letterSpacing; }
 	void setLetterSpacing(const std::string & v);
 	std::string wordSpacing() const { return state_->paint.wordSpacing; }
@@ -573,10 +574,11 @@ public:
 private:
 	Path2D &currentPath();
 	svg::Path transformed(const Path2D &p);
-	void paintPath(const svg::Path &p,bool stroke,bool evenOdd,const CanvasBitmap *bitmap=nullptr);
+	void paintPath(const svg::Path &p,bool stroke,bool evenOdd,const CanvasBitmap *bitmap=nullptr,bool deviceBitmap=false);
 	svg::Path strokeOutline(const svg::Path &path);
 	void drawTextMask(const std::string &text,double x,double y,double maxWidth,bool stroke);
-	void paintBitmap(const CanvasBitmap &bitmap);
+	void paintBitmap(const CanvasBitmap &bitmap,bool deviceBitmap=false);
+	double textAdvance(const std::string &text, int size, double density) const;
 
 	gea::framework::graphics::Canvas *canvas();
 	gea::framework::graphics::Canvas *drawingCanvas();

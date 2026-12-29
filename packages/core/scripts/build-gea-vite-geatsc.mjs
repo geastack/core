@@ -4541,6 +4541,12 @@ const geaPluginSpecifier = path.resolve(
   (process.env.GEA_PLUGIN_DIR ? path.join(process.env.GEA_PLUGIN_DIR, 'dist/index.js') : undefined) ??
   requireFromLib.resolve('@geastack/geatsc-plugin-gea'))
 const extraGeatscPlugins = readAllOptions('--extra-geatsc-plugin').map((plugin) => path.resolve(plugin))
+// The native Three texture host imports Core's DomCanvas even when the
+// application only uses meshes. Keep the bindings beside the runtime they read.
+if (resolveGeaThreeAliasModules(appDir).geaThreeSrcDir &&
+    !extraGeatscPlugins.some(file => path.basename(file) === 'dom-canvas.mts')) {
+  extraGeatscPlugins.push(path.join(coreRoot, 'scripts/dom-canvas.mts'))
+}
 const appendJsFiles = readAllOptions('--append-js').map((file) => path.resolve(file))
 const entry = readOption('--entry') ?? 'index.tsx'
 const entrySymbol = readOption('--entry-symbol')

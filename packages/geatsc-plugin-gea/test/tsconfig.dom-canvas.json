@@ -1,0 +1,16 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "../..",
+    "noEmit": true,
+    "lib": ["ES2022"],
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true
+  },
+  "include": [
+    "../../core/runtime/dom-canvas.ts",
+    "../src/dom-canvas.mts",
+    "dom-canvas.native.mts",
+    "dom-canvas.test.mts"
+  ]
+}

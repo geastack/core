@@ -152,6 +152,10 @@ inline svg::Path dashed(const svg::Path &path, const std::vector<double> &patter
 }
 // The integral of three unit box filters gives the cubic profile of
 // an axis-aligned shadow. Evaluate once per row and column.
+inline int shadowProfileRadius(float blur)
+{
+	return int(std::ceil(3 * blur)) / 2;
+}
 inline std::vector<int> shadowProfile(int count, int start, int length, float blur)
 {
 	std::vector<int> profile(count);
@@ -160,7 +164,7 @@ inline std::vector<int> shadowProfile(int count, int start, int length, float bl
 		const float v = t <= 0 ? 0 : t <= 1 ? t * t * t / 6.f : .5f - std::abs(x) * (.75f - x * x / 3.f);
 		return x >= 0 ? v : 1 - v;
 	};
-	const int pad = int(std::ceil(3 * blur)) / 2;
+	const int pad = shadowProfileRadius(blur);
 	for (int i = 0; i < count; i++) {
 		const int depth = std::min(i - start, start + length - 1 - i);
 		if (depth < -pad)
@@ -179,10 +183,10 @@ inline bool isAxisBox(const svg::Path &path)
 	return (p[0].x == p[1].x && p[1].y == p[2].y && p[2].x == p[3].x && p[3].y == p[0].y) ||
 		   (p[0].y == p[1].y && p[1].x == p[2].x && p[2].y == p[3].y && p[3].x == p[0].x);
 }
-inline void blurMask(std::vector<std::uint8_t> &mask, int w, int h, double sigma)
+inline std::vector<double> blurWeights(double sigma, int limit)
 {
 	if (!(sigma > 0))
-		return;
+		return {};
 	// Below two pixels use the discrete heat kernel (modified Bessel
 	// functions, normalized after truncation). For larger radii use three
 	// boxes, widening the last one to keep the kernel centered.
@@ -204,7 +208,7 @@ inline void blurMask(std::vector<std::uint8_t> &mask, int w, int h, double sigma
 			initial *= z / (n + 1);
 		}
 	} else {
-		int box = int(std::min(std::round(1.879971206 * sigma), double(std::max(w, h))));
+		int box = int(std::min(std::round(1.879971206 * sigma), double(limit)));
 		std::vector<double> line{1};
 		for (int count : {box, box, box + (1 - box % 2)}) {
 			std::vector<double> next(line.size() + count - 1);
@@ -221,24 +225,54 @@ inline void blurMask(std::vector<std::uint8_t> &mask, int w, int h, double sigma
 		sum = std::accumulate(line.begin(), line.end(), 0.);
 		weights.assign(line.begin() + line.size() / 2, line.end());
 	}
-	const int radius = int(weights.size()) - 1;
 	const double normalization = sigma < 2 ? 1. / sum : std::round(4294967296. / sum) / 4294967296.;
 	for (auto &v : weights)
 		v *= normalization;
 	// Small masks use 16 fractional bits for weights and eight for each
 	// contribution. Rounding between passes makes their order significant.
-	const bool small = sigma < 2;
-	if (small)
+	if (sigma < 2)
 		for (auto &v : weights)
 			v = std::round(v * 65536.);
+	return weights;
+}
+struct MaskBounds {
+	int left, top, right, bottom;
+	bool empty() const { return left >= right || top >= bottom; }
+	void include(int x, int y, int count)
+	{
+		left = std::min(left, x);
+		top = std::min(top, y);
+		right = std::max(right, x + count);
+		bottom = std::max(bottom, y + 1);
+	}
+	void expand(int dx, int dy, int w, int h)
+	{
+		if (empty())
+			return;
+		left = std::max(0, left - dx);
+		top = std::max(0, top - dy);
+		right = std::min(w, right + dx);
+		bottom = std::min(h, bottom + dy);
+	}
+};
+inline void blurMask(std::vector<std::uint8_t> &mask, int w, int h, MaskBounds &ink,
+					 const std::vector<double> &weights, bool small)
+{
+	if (weights.empty() || ink.empty())
+		return;
+	const int radius = int(weights.size()) - 1;
 	std::vector<std::uint8_t> temp(mask.size());
 	for (int pass = 0; pass < 2; pass++) {
 		const bool axis = small ? pass == 0 : pass == 1;
-		for (int y = 0; y < h; y++)
-			for (int x = 0; x < w; x++) {
-				int pos = axis ? y : x, limit = axis ? h : w, stride = axis ? w : 1;
+		// Glyph bitmaps include transparent padding. Only this axis can
+		// increase the nonzero footprint during the current pass.
+		const int start = axis ? ink.top : ink.left, end = axis ? ink.bottom : ink.right;
+		ink.expand(axis ? 0 : radius, axis ? radius : 0, w, h);
+		for (int y = ink.top; y < ink.bottom; y++)
+			for (int x = ink.left; x < ink.right; x++) {
+				int pos = axis ? y : x, stride = axis ? w : 1;
 				double v = 0;
-				for (int k = std::max(-pos, -radius); k <= std::min(limit - pos - 1, radius); k++) {
+				for (int k = std::max(start - pos, -radius); k <= std::min(end - pos - 1, radius); k++) {
 					double product = weights[std::abs(k)] * mask[y * w + x + k * stride];
 					v += small ? (int(product) >> 8) / 256. : product;
 				}
@@ -436,13 +470,16 @@ static void filterColor(canvas2d::Color &color, const CanvasFilterStep &step)
 		ch = std::clamp(ch, 0., 1.);
 }
 
-void CanvasRenderingContext2D::paintBitmap(const CanvasBitmap &image)
+void CanvasRenderingContext2D::paintBitmap(const CanvasBitmap &image, bool deviceBitmap)
 {
 	if (!image.pixels || image.width <= 0 || image.height <= 0 || !image.w || !image.h)
 		return;
 	Path2D rect;
 	rect.rect(image.x, image.y, image.w, image.h);
-	paintPath(transformed(rect), false, false, &image);
+	if (deviceBitmap)
+		paintPath(*rect.data, false, false, &image, true);
+	else
+		paintPath(transformed(rect), false, false, &image);
 }
 
 svg::Path CanvasRenderingContext2D::strokeOutline(const svg::Path &path)
@@ -637,7 +674,7 @@ void CanvasRenderingContext2D::reset()
 	clear();
 }
 
-void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bool evenOdd, const CanvasBitmap *bitmap)
+void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bool evenOdd, const CanvasBitmap *bitmap, bool deviceBitmap)
 {
 	using canvas2d::Color;
 	using canvas2d::Op;
@@ -696,6 +733,8 @@ void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bo
 		if (!bitmap)
 			return color;
 		const auto &im = *bitmap;
+		// Keep gradient sampling in user space even for a device-resolution mask.
+		if (deviceBitmap) p = {float(x + .5), float(y + .5)};
 		const double u = im.sx + (p.x - im.x) / im.w * (im.sw ? im.sw : im.width);
 		const double v = im.sy + (p.y - im.y) / im.h * (im.sh ? im.sh : im.height);
 		auto fetch = [&](int col, int row) {
@@ -916,24 +955,39 @@ void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bo
 								  for (int i = 0; i < n; ++i)
 									  write(x + i, y, source(x + i, y), cov[i] / 255.);
 							  });
-	}
-	else
-	{
-		std::vector<std::uint8_t> mask(std::size_t(width) * height);
-		svg::fillCoverage(
-			raster, row, shape.contours, 0, 0, width, height, evenOdd, 1,
-			[&](int y, int x, const std::uint8_t *cov, int n) { std::copy_n(cov, n, mask.data() + y * width + x); });
+	} else {
+		// Keep the full raster's coordinates and strip boundaries. Translating
+		// edges into a cropped mask can change antialiasing at fractional pixels.
+		auto scan = [&](const svg::EdgeList &edges, int w, int h, auto emit) {
+			if (edges.empty())
+				return;
+			const int top = int(std::clamp(std::floor(double(edges.front().a.y)), 0., double(h)));
+			double end = 0;
+			for (const auto &edge : edges)
+				end = std::max(end, double(edge.b.y));
+			const int bottom = int(std::min(std::ceil(end), double(h)));
+			if (bottom <= top)
+				return;
+			svg::fillCoverage(raster, row, edges, 0, 0, w, h, evenOdd, 1, emit,
+							  [&](int y, int x, int n, std::uint8_t cov) {
+								  std::memset(row.data() + x, cov, n);
+								  emit(y, x, row.data() + x, n);
+							  }, top, bottom);
+		};
 		if (shadow && !bitmap && !gradient && solid.a == 1 && paint.blur >= 1 &&
 			paint.blur <= std::max(width, height) && box && x0 == std::floor(x0) && x1 == std::floor(x1) &&
 			y0 == std::floor(y0) && y1 == std::floor(y1) && std::abs(x0 + paint.offsetX) < 1e8 &&
 			std::abs(y0 + paint.offsetY) < 1e8 && x1 - x0 < 1e8 && y1 - y0 < 1e8 &&
 			std::min(x1 - x0, y1 - y0) >= 2 * int(std::ceil(3 * paint.blur) / 2) + 3) {
-			auto horizontal =
-				canvas2d::shadowProfile(width, int(std::round(x0 + paint.offsetX)), int(x1 - x0), paint.blur);
-			auto vertical =
-				canvas2d::shadowProfile(height, int(std::round(y0 + paint.offsetY)), int(y1 - y0), paint.blur);
-			for (int y = 0; y < height; y++)
-				for (int x = 0; x < width; x++)
+			const int xStart = int(std::round(x0 + paint.offsetX)), yStart = int(std::round(y0 + paint.offsetY));
+			const int w = int(x1 - x0), h = int(y1 - y0);
+			auto horizontal = canvas2d::shadowProfile(width, xStart, w, paint.blur);
+			auto vertical = canvas2d::shadowProfile(height, yStart, h, paint.blur);
+			const int pad = canvas2d::shadowProfileRadius(paint.blur);
+			const int right = unbounded ? width : std::min(width, xStart + w + pad);
+			const int bottom = unbounded ? height : std::min(height, yStart + h + pad);
+			for (int y = unbounded ? 0 : std::max(0, yStart - pad); y < bottom; y++)
+				for (int x = unbounded ? 0 : std::max(0, xStart - pad); x < right; x++)
 					write(x, y, paint.shadow, ((horizontal[x] * vertical[y] + 127) / 255) / 255., true);
 		} else if (shadow) {
 			// Rasterize in shadow coordinates so an off-canvas shape can cast a visible shadow.
@@ -942,51 +996,94 @@ void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bo
 			const double dx = paint.offsetX + pad, dy = paint.offsetY + pad;
 			auto shifted = shape;
 			canvas2d::apply(shifted, {1, 0, 0, 1, float(dx), float(dy)});
-			std::vector<std::uint8_t> shade(std::size_t(sw) * sh);
-			svg::fillCoverage(raster, row, shifted.contours, 0, 0, sw, sh, evenOdd, 1,
-							  [&](int y, int x, const std::uint8_t *cov, int n) {
-								  for (int i = 0; i < n; ++i)
-									  shade[std::size_t(y) * sw + x + i] =
-										  std::uint8_t(cov[i] * source(x + i - dx, y - dy).a + .5);
-							  });
-			canvas2d::blurMask(shade, sw, sh, paint.blur * .5);
-			for (int y = 0; y < height; y++)
-				for (int x = 0; x < width; x++)
-					write(x, y, paint.shadow, shade[std::size_t(y + pad) * sw + x + pad] / 255., true);
+			svg::EdgeList edges;
+			svg::buildEdges(shifted.contours, edges);
+			const double sigma = paint.blur * .5;
+			const auto weights = canvas2d::blurWeights(sigma, std::max(sw, sh));
+			const int radius = std::max(0, int(weights.size()) - 1);
+			canvas2d::MaskBounds mask{0, 0, sw, sh};
+			if (!unbounded) {
+				// Measure actual runs so even a nearly horizontal edge rounded
+				// onto a scanline is retained. The kernel support can exceed pad
+				// for small blurs. Outside this rectangle both passes see zero.
+				mask = {sw, sh, 0, 0};
+				scan(edges, sw, sh, [&](int y, int x, const std::uint8_t *, int n) {
+					mask.include(x, y, n);
+				});
+				mask.expand(radius, radius, sw, sh);
+			}
+			if (!mask.empty()) {
+				const int w = mask.right - mask.left, h = mask.bottom - mask.top;
+				canvas2d::MaskBounds ink{w, h, 0, 0};
+				std::vector<std::uint8_t> shade(std::size_t(w) * h);
+				scan(edges, sw, sh, [&](int y, int x, const std::uint8_t *cov, int n) {
+					auto *dst = shade.data() + std::size_t(y - mask.top) * w + (x - mask.left);
+					for (int i = 0; i < n; ++i) {
+						dst[i] = std::uint8_t(cov[i] * source(x + i - dx, y - dy).a + .5);
+						if (dst[i])
+							ink.include(x + i - mask.left, y - mask.top, 1);
+					}
+				});
+				canvas2d::blurMask(shade, w, h, ink, weights, sigma < 2);
+				if (unbounded)
+					ink = {0, 0, w, h};
+				const int ox = mask.left - pad, oy = mask.top - pad;
+				for (int y = std::max(-oy, ink.top); y < std::min(height - oy, ink.bottom); y++)
+					for (int x = std::max(-ox, ink.left); x < std::min(width - ox, ink.right); x++)
+						write(x + ox, y + oy, paint.shadow, shade[std::size_t(y) * w + x] / 255., true);
+			}
 		}
-		if (paint.filterBlur > 0)
-		{
-			std::array<std::vector<std::uint8_t>, 4> planes;
-			for (auto &plane : planes)
-				plane.resize(mask.size());
-			for (int y = 0; y < height; y++)
-				for (int x = 0; x < width; x++)
-				{
-					auto i = y * width + x;
-					auto pixel = source(x, y);
-					double a = pixel.a * mask[i] / 255.;
-					for (int ch = 0; ch < 3; ch++)
-						planes[ch][i] = Color::byte(pixel.rgb[ch] * a);
-					planes[3][i] = Color::byte(a);
-				}
-			for (auto &plane : planes)
-				canvas2d::blurMask(plane, width, height, paint.filterBlur);
-			for (int y = 0; y < height; y++)
-				for (int x = 0; x < width; x++)
-				{
-					auto i = y * width + x;
-					Color color;
-					color.a = planes[3][i] / 255.;
-					if (color.a)
+		// Transparent source pixels matter only for destination-replacing
+		// operators. Otherwise draw the covered runs directly over the shadow.
+		svg::EdgeList edges;
+		svg::buildEdges(shape.contours, edges);
+		if (unbounded || paint.filterBlur > 0) {
+			std::vector<std::uint8_t> mask(std::size_t(width) * height);
+			scan(edges, width, height, [&](int y, int x, const std::uint8_t *cov, int n) {
+				std::copy_n(cov, n, mask.data() + std::size_t(y) * width + x);
+			});
+			if (paint.filterBlur > 0)
+			{
+				std::array<std::vector<std::uint8_t>, 4> planes;
+				for (auto &plane : planes)
+					plane.resize(mask.size());
+				for (int y = 0; y < height; y++)
+					for (int x = 0; x < width; x++)
+					{
+						auto i = y * width + x;
+						auto pixel = source(x, y);
+						double a = pixel.a * mask[i] / 255.;
 						for (int ch = 0; ch < 3; ch++)
-							color.rgb[ch] = double(planes[ch][i]) / planes[3][i];
-					write(x, y, color, 1);
+							planes[ch][i] = Color::byte(pixel.rgb[ch] * a);
+						planes[3][i] = Color::byte(a);
+					}
+				for (auto &plane : planes)
+					{
+					canvas2d::MaskBounds ink{0, 0, width, height};
+					canvas2d::blurMask(plane, width, height, ink, canvas2d::blurWeights(paint.filterBlur, std::max(width, height)), paint.filterBlur < 2);
 				}
+				for (int y = 0; y < height; y++)
+					for (int x = 0; x < width; x++)
+					{
+						auto i = y * width + x;
+						Color color;
+						color.a = planes[3][i] / 255.;
+						if (color.a)
+							for (int ch = 0; ch < 3; ch++)
+								color.rgb[ch] = double(planes[ch][i]) / planes[3][i];
+						write(x, y, color, 1);
+					}
+			}
+			else
+				for (int y = 0; y < height; y++)
+					for (int x = 0; x < width; x++)
+						write(x, y, source(x, y), mask[y * width + x] / 255.);
+		} else {
+			scan(edges, width, height, [&](int y, int x, const std::uint8_t *cov, int n) {
+				for (int i = 0; i < n; ++i)
+					write(x + i, y, source(x + i, y), cov[i] / 255.);
+			});
 		}
-		else
-			for (int y = 0; y < height; y++)
-				for (int x = 0; x < width; x++)
-					write(x, y, source(x, y), mask[y * width + x] / 255.);
 	}
 	markDrawDirty();
 }

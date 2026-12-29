@@ -1,6 +1,6 @@
 {
   "name": "@geastack/geatsc-plugin-gea",
-  "version": "0.1.46",
+  "version": "0.1.47",
   "description": "Gea IR backend plugin for geatsc.",
   "license": "Apache-2.0",
   "repository": {
@@ -30,7 +30,12 @@
       "import": "./dist/cpp-ir.js",
       "default": "./dist/cpp-ir.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./class-module": {
+      "types": "./dist/class-module.d.ts",
+      "import": "./dist/class-module.js",
+      "default": "./dist/class-module.js"
+    }
   },
   "files": [
     "dist/**/*.js",

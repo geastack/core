@@ -2711,9 +2711,24 @@ void CanvasRenderingContext2D::drawTextMask(const std::string &text, double x, d
 		return;
 	prepareBitmapOnlyDraw();
 	const auto &paint = state_->paint;
-	double advance = measureText(text).width;
-	double ratio = advance > maxWidth ? maxWidth / advance : 1.;
-	const int size = state_->fontSizePx_;
+	const auto *m = state_->transform_;
+	const double zoom = std::max(std::hypot(m[0], m[1]), std::hypot(m[2], m[3]));
+	const double cssPx = 16. * state_->fontScale_;
+	const int family = state_->fontFamilyId_;
+	int size = state_->fontSizePx_;
+	double density = 1.;
+	// Stroke outlines are already transformed as paths in user coordinates.
+	if (!stroke && zoom > 1 && std::isfinite(zoom) && cssPx > 0) {
+		const int requested = int(std::min(std::round(cssPx * zoom), 8192.));
+		const int available = family >= 0 ? FontRegistry::rasterizedFamily(family, requested).sizePx()
+										  : std::min(requested, 16);
+		if (available > size && requested > size) {
+			density = available == requested && cssPx * zoom < 8192.5 ? zoom : available / cssPx;
+			size = available;
+		}
+	}
+	const double advance = textAdvance(text, size, density);
+	const double ratio = advance > maxWidth * density ? maxWidth * density / advance : 1.;
 	const double margin = std::max(double(size), stroke ? std::ceil(state_->lineWidth_ / 2) + 1 : 0.);
 	if (margin > 8192 || std::abs(advance) > 1e7)
 		return;
@@ -2725,7 +2740,7 @@ void CanvasRenderingContext2D::drawTextMask(const std::string &text, double x, d
 	Canvas glyphs;
 	glyphs.bindPixels(mask.data(), width, height);
 	const auto white = pixel::nativeColor(255, 255, 255);
-	int ascender = rounded(12.0 * state_->fontScale_);
+	int ascender = rounded(12.0 * state_->fontScale_ * density);
 	if (state_->fontFamilyId_ >= 0)
 	{
 		auto raster = FontRegistry::rasterizedFamily(state_->fontFamilyId_, size);
@@ -2736,7 +2751,7 @@ void CanvasRenderingContext2D::drawTextMask(const std::string &text, double x, d
 		if (state_->fontFamilyId_ >= 0)
 			glyphs.drawTextFontFamily(part.c_str(), pos, pad, white, state_->fontFamilyId_, size);
 		else
-			glyphs.drawText(part.c_str(), pos, pad, white, state_->fontScale_);
+			glyphs.drawText(part.c_str(), pos, pad, white, float(state_->fontScale_ * density));
 	};
 	if (!paint.spaced())
 		render(text, pad);
@@ -2750,7 +2765,7 @@ void CanvasRenderingContext2D::drawTextMask(const std::string &text, double x, d
 				++end;
 			auto part = text.substr(start, end - start);
 			render(part, rounded(pen));
-			pen += measureText(part).width;
+			pen += textAdvance(part, size, density);
 		}
 	}
 	// Synthesize missing faces in glyph space before applying the canvas transform.
@@ -2779,8 +2794,14 @@ void CanvasRenderingContext2D::drawTextMask(const std::string &text, double x, d
 			std::copy(row.begin(), row.end(), line);
 		}
 	}
-	const double left = textOriginX(paint, x, advance * ratio) - pad * ratio;
-	const double top = textOriginY(paint, y, ascender, size) - pad;
+	if (density > 1 && m[0] == density && m[3] == density && m[1] == 0 && m[2] == 0) {
+		const double left = textOriginX(paint, x * density + m[4], advance * ratio) - pad * ratio;
+		const double top = textOriginY(paint, y * density + m[5], ascender, size) - pad;
+		paintBitmap({mask.data(), nullptr, width, height, left, top, width * ratio, double(height), true}, true);
+		return;
+	}
+	const double left = textOriginX(paint, x, advance * ratio / density) - pad * ratio / density;
+	const double top = textOriginY(paint, y, ascender / density, size / density) - pad / density;
 	if (stroke)
 	{
 		// Trace complete outlines, keeping the ink on the right. Isolated
@@ -2881,7 +2902,7 @@ void CanvasRenderingContext2D::drawTextMask(const std::string &text, double x, d
 		restore();
 		return;
 	}
-	paintBitmap({mask.data(), nullptr, width, height, left, top, width * ratio, double(height), true});
+	paintBitmap({mask.data(), nullptr, width, height, left, top, width * ratio / density, height / density, true});
 }
 void CanvasRenderingContext2D::fillText(const std::string &text, double x, double y)
 {
@@ -3601,27 +3622,34 @@ double CanvasRenderingContext2D::measureTextInkCenter(const std::string &text)
 		gea::framework::graphics::Canvas::measureTextInkCenterFontFamily(text.c_str(), state_->fontFamilyId_, state_->fontSizePx_));
 }
 
-CanvasTextMetrics CanvasRenderingContext2D::measureText(const std::string &text)
+double CanvasRenderingContext2D::textAdvance(const std::string &text, int size, double density) const
 {
-	CanvasTextMetrics m{};
+	double width = 0;
 	if (state_->fontFamilyId_ >= 0) {
-		m.width = static_cast<double>(
-			gea::framework::graphics::Canvas::measureTextFontFamily(text.c_str(), state_->fontFamilyId_, state_->fontSizePx_));
+		width = static_cast<double>(
+			gea::framework::graphics::Canvas::measureTextFontFamily(text.c_str(), state_->fontFamilyId_, size));
 	} else {
 		std::size_t glyphs = 0;
 		for (unsigned char ch : text)
 			if ((ch & 0xC0u) != 0x80u) ++glyphs;
-		const int glyphW = std::max(1, static_cast<int>(8.0f * state_->fontScale_ + 0.5f));
-		m.width = static_cast<double>(glyphs * static_cast<std::size_t>(glyphW));
+		const int glyphW = std::max(1, static_cast<int>(8.0f * float(state_->fontScale_ * density) + 0.5f));
+		width = static_cast<double>(glyphs * static_cast<std::size_t>(glyphW));
 	}
 	if (state_->paint.spaced())
 		for (unsigned char ch : text)
 		{
 			if ((ch & 0xc0) != 0x80)
-				m.width += state_->paint.letterPx;
+				width += state_->paint.letterPx * density;
 			if (ch == ' ')
-				m.width += state_->paint.wordPx;
+				width += state_->paint.wordPx * density;
 		}
+	return width;
+}
+
+CanvasTextMetrics CanvasRenderingContext2D::measureText(const std::string &text)
+{
+	CanvasTextMetrics m{};
+	m.width = textAdvance(text, state_->fontSizePx_, 1.);
 	using namespace gea::framework::graphics;
 	const auto &paint = state_->paint;
 	double size = state_->fontSizePx_, asc = rounded(12. * state_->fontScale_);
