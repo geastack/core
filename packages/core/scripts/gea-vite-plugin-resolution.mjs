@@ -27,12 +27,21 @@ function workspaceOwner(appDir) {
 }
 
 export function resolveAppGeaVitePlugin(appDir, corePackageJson) {
+  return resolveGeaToolchain(appDir, corePackageJson).plugin
+}
+
+// The generated helper imports belong to the plugin's runtime ABI. An app
+// inheriting Core's plugin may still have an older runtime in node_modules.
+export function resolveGeaToolchain(appDir, corePackageJson) {
   const manifest = path.join(appDir, 'package.json')
   // A bare fixture directory has no manifest and so declares no plugin of its own.
   const app = fs.existsSync(manifest) ? JSON.parse(fs.readFileSync(manifest, 'utf8')) : {}
   const declared = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']
     .some(field => Object.hasOwn(app[field] || {}, '@geajs/vite-plugin'))
-  if (!declared) return resolveImport(path.dirname(corePackageJson instanceof URL ? fileURLToPath(corePackageJson) : corePackageJson))
+  if (!declared) {
+    const owner = path.dirname(corePackageJson instanceof URL ? fileURLToPath(corePackageJson) : corePackageJson)
+    return { plugin: resolveImport(owner), owner }
+  }
   // Resolving from the app may otherwise walk up to an unrelated ancestor install.
   // Require an actual app-owned installation entry, or the hoisted one of an npm
   // workspace root that lists this app among its workspaces.
@@ -43,7 +52,7 @@ export function resolveAppGeaVitePlugin(appDir, corePackageJson) {
     if (actual.name !== '@geajs/vite-plugin') throw new Error('installed package name mismatch')
     const resolved = resolveImport(appDir)
     if (!resolved.startsWith(packageRoot + path.sep)) throw new Error('resolved outside declared installation')
-    return resolved
+    return { plugin: resolved, owner: appDir }
   } catch (error) {
     throw new Error(`App declares @geajs/vite-plugin but its installation is unavailable: ${error.message}`)
   }
