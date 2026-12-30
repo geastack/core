@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
+#include <image.h>
 #include "canvas_path.h"
 #include "pixel.h"
 #if defined(__aarch64__) && defined(__ARM_NEON)
@@ -332,6 +333,8 @@ class CanvasPattern {
 		int width,height;
 		bool repeatX,repeatY;
 		std::vector<Color> texels;
+		gea::framework::graphics::ImageReference owner;
+		gea::framework::graphics::ImageSource source{};
 		svg::Matrix matrix;
 	};
 	std::shared_ptr<Tile> tile;
@@ -353,7 +356,12 @@ class CanvasPattern {
 		};
 		auto at=[&](double col,double row){
 			int i=index(col,t.width,t.repeatX),j=index(row,t.height,t.repeatY);
-			return i<0||j<0?Color{}:t.texels[j*t.width+i];
+			if (i < 0 || j < 0) return Color{};
+			if (!t.source) return t.texels[j*t.width+i];
+			const auto scan = t.source.row(j, t.width);
+			auto value = Color::native(scan.pixels[i]);
+			if (scan.alpha) value.a = scan.alpha[i] / 255.;
+			return value;
 		};
 		if(!smooth)return at(u,v);
 		u-=.5;v-=.5;
@@ -497,6 +505,8 @@ struct CanvasBitmap {
 	double x, y, w, h;
 	bool glyph = false;
 	double sx = 0, sy = 0, sw = 0, sh = 0;
+	const gea::framework::graphics::ImageRow *rows = nullptr;
+	gea::framework::graphics::ImageSource source() const { return {pixels, alpha, rows}; }
 };
 
 struct CanvasFilterStep {

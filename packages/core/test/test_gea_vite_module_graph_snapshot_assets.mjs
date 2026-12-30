@@ -49,7 +49,8 @@ test('original snapshot asset bindings survive transforms without resurrecting u
   const entry = fileURLToPath(import.meta.url)
   const unreachable = path.join(testDir, 'test_embedded_asset_policy.mjs')
   const image = fs.realpathSync(path.join(testDir, 'fixtures/native-jpeg.jpg'))
-  const text = fs.realpathSync(path.join(testDir, '../package.json'))
+  // Use real source containing __GEA_IR_KEEP__ as raw data, like a bundled web app.
+  const text = fs.realpathSync(path.join(testDir, '../scripts/gea-vite-module-graph-plugin.mjs'))
   const deadText = fs.realpathSync(path.join(testDir, '../LICENSE'))
   const plugins = geaModuleGraphPlugins({ outDir, entryReachableOnly: true })
   for (const plugin of plugins) plugin.configResolved?.({ root: testDir })
@@ -65,7 +66,7 @@ test('original snapshot asset bindings survive transforms without resurrecting u
     getModuleIds: () => [entry, unreachable],
     getModuleInfo: (id) => id === entry ? { isEntry: true, importedIds: [], moduleSideEffects: false } : null,
   }
-  const original = "import image from './fixtures/native-jpeg.jpg'\nimport text from '../package.json?raw'\nexport const result = image + text\n"
+  const original = "import image from './fixtures/native-jpeg.jpg'\nimport text from '../scripts/gea-vite-module-graph-plugin.mjs?raw'\nexport const result = image + text\n"
   plugins[1].transform(original, entry)
   // A component transform consumed both bindings. Rollup sees neither module;
   // geatsc still compiles the original snapshot and must resolve both imports.
@@ -93,7 +94,11 @@ test('original snapshot asset bindings survive transforms without resurrecting u
   assert.ok(imageModule, 'unloaded asset module must remain compiler-visible')
   assert.ok(rawModule, 'unloaded raw module must remain compiler-visible')
   assert.equal(writes.get(path.join(outDir, imageModule.originalSource)).trim(), `export default ${JSON.stringify(imageModule.assetUrl)}`)
-  assert.equal(writes.get(path.join(outDir, rawModule.originalSource)).trim(), `export default ${JSON.stringify(fs.readFileSync(text, 'utf8'))}`)
+  for (const snapshot of [rawModule.originalSource, rawModule.transformedSource]) {
+    const code = writes.get(path.join(outDir, snapshot))
+    assert.ok(code.startsWith('export default '), 'raw data must survive compiler-marker cleanup')
+    assert.equal(JSON.parse(code.slice('export default '.length)), fs.readFileSync(text, 'utf8'))
+  }
   assert.ok(!graph.modules.some(module => module.id === deadText + '.gearawmodule.js'), 'unreachable original bindings remain pruned')
   const source = graph.modules.find(module => module.id === entry)
   assert.equal(source.imports.length, 2)

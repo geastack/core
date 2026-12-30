@@ -984,6 +984,17 @@ struct SafeAreaInsets {
 };
 void setSafeAreaInsets(const SafeAreaInsets &insets);
 SafeAreaInsets safeAreaInsets();
+
+inline int displayCornerRadius([[maybe_unused]] int width, [[maybe_unused]] int height)
+{
+#if defined(GEA_EMBEDDED_DISPLAY_ROUND) && GEA_EMBEDDED_DISPLAY_ROUND
+	return (width < height ? width : height) / 2;
+#elif defined(GEA_EMBEDDED_DISPLAY_CORNER_RADIUS)
+	return GEA_EMBEDDED_DISPLAY_CORNER_RADIUS;
+#else
+	return 0;
+#endif
+}
 // `value` with each env(safe-area-inset-*[, fallback]) as
 // var(--safe-area-inset-*[, fallback]); other text, and env() names the
 // engine does not know, unchanged.

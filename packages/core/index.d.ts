@@ -2464,6 +2464,12 @@ export interface DisplayController {
   supportedOrientations: DisplayOrientationSupport[]
   autoRotate: boolean
   pixelFormat: DisplayPixelFormat
+  /** Physical panel corner radius in pixels, independent of safe-area insets. */
+  readonly cornerRadius: number
+  /** Nominal #rrggbb panel colors. Empty for continuous color. */
+  readonly palette: string[]
+  /** Typical full refresh time in milliseconds, or zero when unspecified. */
+  readonly refreshTime: number
   readonly panelPixelFormat: DisplayPixelFormat
   readonly supportedPixelFormats: DisplayPixelFormat[]
   /** The current safe-area insets (see SafeAreaInsets). Read it again after the system UI changes. */

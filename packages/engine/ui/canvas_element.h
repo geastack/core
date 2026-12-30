@@ -111,8 +111,7 @@ struct CanvasPresentCommand {
 	CanvasPresentCommandType type = CanvasPresentCommandType::Clear;
 	gea::framework::graphics::pixel::native_t clearColor = 0;
 	gea::framework::graphics::pixel::native_t color = 0;
-	const gea::framework::graphics::pixel::native_t *pixels = nullptr;
-	const std::uint8_t *alphaPixels = nullptr;
+	gea::framework::graphics::ImageSource source{};
 	int srcWidth = 0;
 	int srcHeight = 0;
 	int x = 0;
@@ -632,14 +631,12 @@ private:
 	                            const CanvasNumericArrayView &colors,
 	                            const CanvasNumericArrayView &order,
 	                            int count);
-	void appendPresentDrawImage(const gea::framework::graphics::pixel::native_t *pixels,
-	                            const std::uint8_t *alphaPixels,
+	void appendPresentDrawImage(gea::framework::graphics::ImageSource source,
 	                            int srcWidth,
 	                            int srcHeight,
 	                            int x,
 	                            int y, int imageId = -1);
-	void appendPresentDrawImageScaled(int imageId, const gea::framework::graphics::pixel::native_t *pixels,
-	                                  const std::uint8_t *alphaPixels,
+	void appendPresentDrawImageScaled(int imageId, gea::framework::graphics::ImageSource source,
 	                                  int srcWidth,
 	                                  int srcHeight,
 	                                  int x,
@@ -647,16 +644,14 @@ private:
 	                                  int w,
 	                                  int h,
 	                                  int radius = 0);
-	void appendPresentDrawImageRotated90CW(const gea::framework::graphics::pixel::native_t *pixels,
-	                                       const std::uint8_t *alphaPixels,
+	void appendPresentDrawImageRotated90CW(gea::framework::graphics::ImageSource source,
 	                                       int srcWidth,
 	                                       int srcHeight,
 	                                       int x,
 	                                       int y,
 	                                       int w,
 	                                       int h);
-		void appendPresentDrawImageTiledX(const gea::framework::graphics::pixel::native_t *pixels,
-		                                  const std::uint8_t *alphaPixels,
+		void appendPresentDrawImageTiledX(gea::framework::graphics::ImageSource source,
 		                                  int srcWidth,
 		                                  int srcHeight,
 		                                  int x,

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { projectClassModule } from '../dist/class-module.js'
+import fs from 'node:fs'
+import path from 'node:path'
+import { loadClassModule, loadSceneIr, parseTemplateRoot, projectClassModule } from '../dist/class-module.js'
 
 function fixture() {
   return {
@@ -66,4 +68,19 @@ test('Array and record annotations come from Gea field shapes', () => {
   const { source } = projectClassModule(ir)
   assert.ok(source.includes('levels: number[] = [];'))
   assert.ok(source.includes('config: {"lit": boolean} = {lit:true};'))
+})
+
+test('Scene and class projections read the same relative IR file and reject unknown versions', (t) => {
+  const file = 'dist/inkapp/gea-ir.json'
+  const ir = { schema: 'gea-ir', version: 1, modules: [], hostCapabilities: [], ...fixture() }
+  t.mock.method(fs, 'readFileSync', (name) => {
+    assert.equal(name, path.resolve(file))
+    return JSON.stringify(ir)
+  })
+  const scene = loadSceneIr(file)
+  assert.deepEqual(scene, ir)
+  assert.equal(parseTemplateRoot(scene.components[0].template.html).tag, 'div')
+  assert.deepEqual(loadClassModule(file), projectClassModule(ir))
+  ir.version++
+  assert.throws(() => loadSceneIr(file), /unsupported gea IR version/)
 })

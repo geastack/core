@@ -127,9 +127,8 @@ void ImageRenderer::record(const Node &node)
 	if (n->type != NodeType::Image || n->image_id < 0) return;
 
 	auto &images = gea::framework::graphics::ImageStore::instance();
-	const gea::framework::graphics::pixel::native_t *pixels = images.currentPixels(n->image_id);
-	if (!pixels) return;
-	const uint8_t *alpha = images.currentAlpha(n->image_id);
+	auto source = images.source(n->image_id);
+	if (!source) return;
 
 	int iw = images.width(n->image_id);
 	int ih = images.height(n->image_id);
@@ -142,8 +141,7 @@ void ImageRenderer::record(const Node &node)
 		DisplayList::instance().retainImage(n->image_id);
 		cmd->type = DisplayCommandType::BlitImageProjected;
 		auto &image = cmd->projectedBlit;
-		image.pixels = pixels;
-		image.alpha = alpha;
+		static_cast<gea::framework::graphics::ImageSource &>(image) = source;
 		image.sourceWidth = iw;
 		image.sourceHeight = ih;
 		image.x = fit.x;
@@ -171,7 +169,8 @@ void ImageRenderer::record(const Node &node)
 	// filtering it again on every frame cost a photo carousel ~30 ms per frame.
 	// Rounded images keep their own scaled path.
 	if ((fit.width > iw || fit.height > ih) && !hasImageRadius(*n) &&
-	    images.scaledPixels(n->image_id, fit.width, fit.height, &pixels, &alpha)) {
+	    images.scaledPixels(n->image_id, fit.width, fit.height, &source.pixels, &source.alpha)) {
+		source.rows = nullptr;
 		iw = fit.width;
 		ih = fit.height;
 	}
@@ -182,8 +181,7 @@ void ImageRenderer::record(const Node &node)
 		DisplayList::instance().retainImage(n->image_id);
 		cmd->type = DisplayCommandType::BlitImage;
 		cmd->bx = fit.x; cmd->by = fit.y; cmd->bw = fit.width; cmd->bh = fit.height;
-		cmd->blit.pixels = pixels;
-		cmd->blit.alpha = alpha;
+		static_cast<gea::framework::graphics::ImageSource &>(cmd->blit) = source;
 		cmd->blit.sourceWidth = iw;
 		cmd->blit.sourceHeight = ih;
 		cmd->blit.dx = fit.x;
@@ -197,8 +195,7 @@ void ImageRenderer::record(const Node &node)
 	DisplayList::instance().retainImage(n->image_id);
 	cmd->type = DisplayCommandType::BlitImageScaled;
 	cmd->bx = fit.x; cmd->by = fit.y; cmd->bw = fit.width; cmd->bh = fit.height;
-	cmd->scaledBlit.pixels = pixels;
-	cmd->scaledBlit.alpha = alpha;
+	static_cast<gea::framework::graphics::ImageSource &>(cmd->scaledBlit) = source;
 	cmd->scaledBlit.sourceWidth = iw;
 	cmd->scaledBlit.sourceHeight = ih;
 	cmd->scaledBlit.dx = fit.x;

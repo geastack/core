@@ -294,6 +294,12 @@ declare const __gea_Display: {
   supportedOrientations: EmbeddedDisplayOrientationSupport[]
   autoRotate: boolean
   pixelFormat: EmbeddedDisplayPixelFormat
+  /** Physical panel corner radius in pixels, independent of safe-area insets. */
+  readonly cornerRadius: number
+  /** Nominal #rrggbb panel colors. Empty for continuous color. */
+  readonly palette: string[]
+  /** Typical full refresh time in milliseconds, or zero when unspecified. */
+  readonly refreshTime: number
   readonly panelPixelFormat: EmbeddedDisplayPixelFormat
   readonly supportedPixelFormats: EmbeddedDisplayPixelFormat[]
   readonly safeAreaInsets: EmbeddedSafeAreaInsets

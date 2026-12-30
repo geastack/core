@@ -1905,20 +1905,48 @@ GEA_SVG_HOT inline void fillCoverage(Rasterizer &r, ScratchVector<std::uint8_t> 
 	}
 }
 
-// Same, with every run delivered as coverage bytes.
+// Keep one raster loop for all byte consumers. Instantiating the hot
+// template for each Canvas lambda puts a copy in scarce ESP instruction RAM.
+// The borrowed callback is invoked synchronously once per run, never per pixel.
+struct CoverageSink {
+	void *context;
+	void (*write)(void *, int, int, const std::uint8_t *, int);
+};
+
+#if defined(ESP_PLATFORM)
+__attribute__((noinline))
+#endif
+inline void rasterCoverageBytes(Rasterizer &r, ScratchVector<std::uint8_t> &rowBuf, const EdgeList &edges,
+                                int x0, int y0, int x1, int y1, bool evenOdd, float alpha, CoverageSink sink,
+                                int clipTop, int clipBottom)
+{
+	fillCoverage(
+	    r, rowBuf, edges, x0, y0, x1, y1, evenOdd, alpha,
+	    [&](int y, int x, const std::uint8_t *cov, int count) { sink.write(sink.context, y, x, cov, count); },
+	    [&](int y, int x, int count, std::uint8_t cov) {
+		    auto *base = rowBuf.data() + (x - x0);
+		    std::memset(base, cov, static_cast<std::size_t>(count));
+		    sink.write(sink.context, y, x, base, count);
+	    }, clipTop, clipBottom);
+}
+
+template <typename Emit>
+inline void fillCoverageBytes(Rasterizer &r, ScratchVector<std::uint8_t> &rowBuf, const EdgeList &edges,
+                              int x0, int y0, int x1, int y1, bool evenOdd, float alpha, Emit &&emit,
+                              int clipTop = INT_MIN, int clipBottom = INT_MAX)
+{
+	auto forward = [&](int y, int x, const std::uint8_t *cov, int count) { emit(y, x, cov, count); };
+	CoverageSink sink{&forward, [](void *ctx, int y, int x, const std::uint8_t *cov, int count) {
+		(*static_cast<decltype(forward) *>(ctx))(y, x, cov, count);
+	}};
+	rasterCoverageBytes(r, rowBuf, edges, x0, y0, x1, y1, evenOdd, alpha, sink, clipTop, clipBottom);
+}
+
 template <typename Emit>
 inline void fillCoverage(Rasterizer &r, ScratchVector<std::uint8_t> &rowBuf, const EdgeList &edges,
                          int x0, int y0, int x1, int y1, bool evenOdd, float alpha, Emit &&emit)
 {
-	std::uint8_t *base = nullptr;
-	fillCoverage(
-	    r, rowBuf, edges, x0, y0, x1, y1, evenOdd, alpha,
-	    [&](int y, int x, const std::uint8_t *cov, int count) { emit(y, x, cov, count); },
-	    [&](int y, int x, int count, std::uint8_t cov) {
-		    base = rowBuf.data() + (x - x0);
-		    std::memset(base, cov, static_cast<std::size_t>(count));
-		    emit(y, x, base, count);
-	    });
+	fillCoverageBytes(r, rowBuf, edges, x0, y0, x1, y1, evenOdd, alpha, emit);
 }
 
 template <typename Emit>

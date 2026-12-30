@@ -10,6 +10,7 @@
 #include "program.h"
 
 #include "display.h"
+#include "canvas.h"
 #include "gea/embedded-host.h"
 #include "host/fetch.h" // gea::host::fetch for fetchBytes/fetchText (WiFi tile download)
 #include "image.h"
@@ -418,16 +419,14 @@ std::vector<std::uint8_t> ImageService::readMapArchive() const {
 
 void ImageService::draw(double id, double x, double y) const {
   const int slot = integer(id);
-  const gea::framework::graphics::pixel::native_t *pixels =
-      store().currentPixels(slot);
-  if (!pixels)
-    return;
-
-  const unsigned char *alpha = store().currentAlpha(slot);
-  const int width = store().width(slot);
-  const int height = store().height(slot);
-  gea::platform::display::Display::blitImage(pixels, alpha, width, height,
-                                             integer(x), integer(y));
+  const auto source = store().source(slot);
+  if (!source) return;
+  const int width = store().width(slot), height = store().height(slot);
+  using gea::platform::display::Display;
+  if (source.pixels)
+    Display::blitImage(source.pixels, source.alpha, width, height, integer(x), integer(y));
+  else if (auto *canvas = Display::canvas())
+    canvas->drawImage(source, width, height, integer(x), integer(y));
 }
 
 double ImageService::width(double id) const {
@@ -472,7 +471,7 @@ GeaEmbeddedImage ImageService::make(double id) const {
 }
 
 bool GeaEmbeddedImage::decode() const {
-  return store().currentPixels(id) != nullptr;
+  return bool(store().source(id));
 }
 void GeaEmbeddedImage::play() const { store().setPlaying(id, true); }
 void GeaEmbeddedImage::pause() const { store().setPlaying(id, false); }

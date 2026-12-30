@@ -7,6 +7,7 @@
 #include "services/frame_scheduler.h"
 #include "ui/document.h"
 #include "ui/style.h"
+#include "pixel.h"
 
 namespace gea::host {
 
@@ -201,6 +202,38 @@ struct DisplayFacade {
     return gea::framework::display::DisplayBackend::supportedPixelFormats();
   }
   std::vector<std::string> getSupportedPixelFormats() const { return supportedPixelFormats(); }
+  double cornerRadius() const {
+    return gea::embedded::ui::displayCornerRadius(static_cast<int>(width()), static_cast<int>(height()));
+  }
+  double refreshTime() const {
+#ifdef GEA_EMBEDDED_DISPLAY_REFRESH_MS
+    return GEA_EMBEDDED_DISPLAY_REFRESH_MS;
+#else
+    return 0;
+#endif
+  }
+  std::vector<std::string> palette() const {
+#ifdef GEA_EMBEDDED_DISPLAY_PALETTE
+    constexpr unsigned colors[] = {GEA_EMBEDDED_DISPLAY_PALETTE};
+    std::vector<std::string> result;
+    for (unsigned rgb : colors) {
+      std::string hex = "#000000";
+      for (int i = 6; i > 0; --i, rgb >>= 4) hex[i] = "0123456789abcdef"[rgb & 15];
+      result.push_back(hex);
+    }
+    return result;
+#elif defined(GEA_EMBEDDED_DISPLAY_MONOCHROME) && GEA_EMBEDDED_DISPLAY_MONOCHROME
+#if GEA_PIXEL_FORMAT_IS_GRAY4
+    std::vector<std::string> shades;
+    for (char digit : std::string("0123456789abcdef")) shades.push_back("#" + std::string(6, digit));
+    return shades;
+#else
+    return {"#000000", "#ffffff"};
+#endif
+#else
+    return {};
+#endif
+  }
   SafeAreaInsets safeAreaInsets() const {
     const auto insets = gea::embedded::ui::safeAreaInsets();
     return {insets.top, insets.right, insets.bottom, insets.left};

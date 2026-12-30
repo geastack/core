@@ -12,10 +12,15 @@
 #include <string_view>
 #include <limits>
 
-#if GEA_EMBEDDED_PERF && defined(ESP_PLATFORM)
-#include "esp_timer.h"
+#if defined(ESP_PLATFORM) || defined(GEA_TEST_IMAGE_PAGES)
 #include <atomic>
 #include <cstdio>
+#ifdef ESP_PLATFORM
+#include "esp_timer.h"
+#else
+#include <chrono>
+#endif
+#define GEA_IMAGE_STATS 1
 #endif
 
 // Baseline JPEGs can stream from the S3 ROM decoder directly into native
@@ -275,6 +280,50 @@ private:
 	int width_ = 0;
 };
 
+#if GEA_IMAGE_STATS
+// Cumulative counters, sampled between frames without locking the decoder.
+// Unsigned deltas tolerate wrap. No per-pixel or per-frame instrumentation.
+struct ImageStats {
+	std::atomic<unsigned> flat{0}, retries{0}, paged{0}, failed{0}, evicted{0};
+	std::atomic<unsigned> allocations{0}, allocationUs{0}, decodeUs{0};
+	std::atomic<unsigned> large{0}, largeUs{0}, lastBytes{0}, lastUs{0}, lastEndUs{0};
+};
+ImageStats stats;
+
+unsigned imageTimeUs()
+{
+#ifdef ESP_PLATFORM
+	return static_cast<unsigned>(esp_timer_get_time());
+#else
+	using namespace std::chrono;
+	return static_cast<unsigned>(duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count());
+#endif
+}
+
+struct MeasureDecode {
+	const ImageSlot &image;
+	unsigned start = imageTimeUs();
+
+	~MeasureDecode()
+	{
+		const unsigned end = imageTimeUs();
+		const unsigned elapsed = end - start;
+		stats.decodeUs.fetch_add(elapsed, std::memory_order_relaxed);
+		if (image.storage) ++stats.paged;
+		else if (image.pixels) ++stats.flat;
+		else { ++stats.failed; return; }
+		const auto bytes = std::size_t(image.width) * image.height * sizeof(pixel::native_t);
+		if (bytes >= 128 * 1024) {
+			stats.lastBytes = static_cast<unsigned>(bytes);
+			stats.lastUs = elapsed;
+			stats.lastEndUs = end;
+			stats.largeUs.fetch_add(elapsed, std::memory_order_relaxed);
+			++stats.large;
+		}
+	}
+};
+#endif
+
 class ImageMemory {
 public:
 	template <typename T>
@@ -286,7 +335,15 @@ public:
 		// few bytes per allocation.
 		constexpr std::size_t kDmaAlign = 128;
 		const std::size_t align = alignof(T) > kDmaAlign ? alignof(T) : kDmaAlign;
-		return static_cast<T *>(memory::Allocator::allocatePreferSpiram(sizeof(T) * count, align));
+#if GEA_IMAGE_STATS
+		const unsigned start = imageTimeUs();
+#endif
+		auto *result = static_cast<T *>(memory::Allocator::allocatePreferSpiram(sizeof(T) * count, align));
+#if GEA_IMAGE_STATS
+		stats.allocationUs.fetch_add(imageTimeUs() - start, std::memory_order_relaxed);
+		++stats.allocations;
+#endif
+		return result;
 	}
 
 	static void release(void *ptr)
@@ -294,6 +351,149 @@ public:
 		memory::Allocator::free(ptr);
 	}
 };
+
+}  // namespace
+
+#if GEA_IMAGE_STATS
+extern "C" int gea_image_stats(char *out, std::size_t capacity)
+{
+	return std::snprintf(out, capacity,
+	    "flat=%u retries=%u paged=%u failed=%u evicted=%u allocs=%u alloc_us=%u decode_us=%u "
+	    "large=%u large_us=%u last_bytes=%u last_us=%u last_end_us=%u",
+	    stats.flat.load(), stats.retries.load(), stats.paged.load(), stats.failed.load(), stats.evicted.load(),
+	    stats.allocations.load(), stats.allocationUs.load(), stats.decodeUs.load(), stats.large.load(),
+	    stats.largeUs.load(), stats.lastBytes.load(), stats.lastUs.load(), stats.lastEndUs.load());
+}
+#endif
+
+// Pages are only visited at allocation and disposal. Sampling indexes the
+// row table directly, including when a filter straddles a page boundary.
+struct ImagePage {
+	pixel::native_t *pixels = nullptr;
+	std::uint8_t *alpha = nullptr;
+	int rows = 0;
+	ImagePage *next = nullptr;
+};
+
+struct ImageStorage {
+	ImagePage *head = nullptr;
+	ImageRow *rows = nullptr;
+	std::uint8_t *opaque = nullptr;
+
+	void clear()
+	{
+		while (head) {
+			auto *page = head;
+			head = page->next;
+			ImageMemory::release(page->pixels);
+			ImageMemory::release(page->alpha);
+			ImageMemory::release(page);
+		}
+		ImageMemory::release(rows);
+		ImageMemory::release(opaque);
+	}
+};
+
+namespace {
+void releaseStorage(ImageSlot &image)
+{
+	if (!image.storage) return;
+	image.storage->clear();
+	ImageMemory::release(image.storage);
+	image.storage = nullptr;
+}
+
+// Only output allocation failures warrant a different storage layout.
+// Unsupported formats and corrupt input keep their normal codec handling.
+constexpr int kImagePlaneUnavailable = -3;
+struct PageWriter;
+#if defined(CONFIG_IDF_TARGET_ESP32S3) || defined(GEA_TEST_IMAGE_PAGES)
+#define GEA_IMAGE_PAGES 1
+struct PageWriter {
+	ImageStorage storage;
+	ImagePage *current = nullptr;
+	int firstRow = 0;
+
+	~PageWriter() { storage.clear(); }
+
+	bool publish(ImageSlot &image)
+	{
+		const auto w = image.width;
+		storage.rows = ImageMemory::allocate<ImageRow>(image.height);
+		if (!storage.rows) return false;
+		bool hasAlpha = false;
+		for (auto *p = storage.head; p; p = p->next) hasAlpha |= p->alpha != nullptr;
+		int y = 0;
+		for (auto *p = storage.head; p; p = p->next) {
+			if (hasAlpha && !p->alpha && !storage.opaque) {
+				storage.opaque = ImageMemory::allocate<std::uint8_t>(w);
+				if (!storage.opaque) return false;
+				std::memset(storage.opaque, 255, w);
+			}
+			for (int i = 0; i < p->rows; ++i) {
+				const auto offset = std::size_t(i) * w;
+				storage.rows[y++] = {p->pixels + offset, p->alpha ? p->alpha + offset : storage.opaque};
+			}
+		}
+		auto *owner = ImageMemory::allocate<ImageStorage>();
+		if (!owner) return false;
+		image.storage = new (owner) ImageStorage(std::exchange(storage, ImageStorage{}));
+		return true;
+	}
+
+	bool allocate(int width, int height)
+	{
+		const auto rowBytes = std::size_t(width) * sizeof(pixel::native_t);
+		if (!rowBytes || rowBytes > 64 * 1024) return false;
+		int rows = int(64 * 1024 / rowBytes);
+		auto **tail = &storage.head;
+		while (height > 0) {
+			auto *storage = ImageMemory::allocate<ImagePage>();
+			if (!storage) return false;
+			auto *page = new (storage) ImagePage{};
+			*tail = page;
+			if (rows > height) rows = height;
+			while (rows && !(page->pixels = ImageMemory::allocate<pixel::native_t>(std::size_t(rows) * width)))
+				rows /= 2;
+			if (!rows) return false;
+			page->rows = rows;
+			height -= rows;
+			tail = &page->next;
+		}
+		current = storage.head;
+		return true;
+	}
+
+	// PNG rows are sequential. A JPEG decoder revisits rows for the next MCU.
+	ImagePage &at(int y)
+	{
+		if (y < firstRow) { current = storage.head; firstRow = 0; }
+		while (y >= firstRow + current->rows) {
+			firstRow += current->rows;
+			current = current->next;
+		}
+		return *current;
+	}
+};
+#endif
+
+template <typename Decode>
+int decodeStreaming(ImageSlot &image, bool allowPages, Decode decode)
+{
+	const int result = decode(nullptr);
+#if GEA_IMAGE_PAGES
+	if (allowPages && result == kImagePlaneUnavailable) {
+		// The first attempt has released all buffers, including any pixels
+		// decoded before the PNG's first translucent scanline.
+		++stats.retries;
+		PageWriter writer;
+		if (decode(&writer) != 0 || !writer.publish(image)) return kImagePlaneUnavailable;
+		image.frameCount = 1;
+		return 0;
+	}
+#endif
+	return result;
+}
 
 // Convert one decoded RGBA8888 source pixel to this target's native framebuffer
 // pixel. RGB565 targets get the exact original truncating pack (byte-identical);
@@ -653,6 +853,9 @@ struct TjpgdCtx {
 	pixel::native_t *out;
 	int outW;
 	int outH;
+#if GEA_IMAGE_PAGES
+	PageWriter *pages = nullptr;
+#endif
 };
 
 // Stream bytes from the in-memory JPEG. A null buf means "skip nbyte".
@@ -675,12 +878,20 @@ UINT geaTjpgdOutput(JDEC *jd, void *bitmap, JRECT *rect)
 	    rect->right >= c->outW || rect->bottom >= c->outH) return 0;
 	const std::uint8_t *rgb = static_cast<const std::uint8_t *>(bitmap);
 	for (int y = rect->top; y <= rect->bottom; y++) {
+		const auto offset = static_cast<std::size_t>(y) * c->outW;
+		auto *row = c->out ? c->out + offset : nullptr;
+#if GEA_IMAGE_PAGES
+		if (c->pages) {
+			auto &page = c->pages->at(y);
+			row = page.pixels + std::size_t(y - c->pages->firstRow) * c->outW;
+		}
+#endif
 		for (int x = rect->left; x <= rect->right; x++) {
 			const std::uint8_t r = rgb[0];
 			const std::uint8_t g = rgb[1];
 			const std::uint8_t b = rgb[2];
 			rgb += 3;
-			c->out[static_cast<std::size_t>(y) * c->outW + x] = rgbaToNative(r, g, b, 255);
+			row[x] = rgbaToNative(r, g, b, 255);
 		}
 	}
 	return 1;
@@ -688,7 +899,7 @@ UINT geaTjpgdOutput(JDEC *jd, void *bitmap, JRECT *rect)
 }  // namespace
 
 // Decode at the source dimensions with bounded scratch plus the native image.
-int ImageStore::decodeJpegTjpgd(ImageSlot &image, const std::uint8_t *data, int length)
+static int streamJpeg(ImageSlot &image, const std::uint8_t *data, int length, PageWriter *pages)
 {
 	TjpgdCtx ctx{data, static_cast<std::size_t>(length), 0, nullptr, 0, 0};
 
@@ -717,10 +928,19 @@ int ImageStore::decodeJpegTjpgd(ImageSlot &image, const std::uint8_t *data, int 
 	}
 	ctx.outW = static_cast<int>(jd.width);
 	ctx.outH = static_cast<int>(jd.height);
-	auto *px = ImageMemory::allocate<pixel::native_t>(static_cast<std::size_t>(ctx.outW) * ctx.outH);
-	if (!px) {
+	auto *px = pages ? nullptr : ImageMemory::allocate<pixel::native_t>(static_cast<std::size_t>(ctx.outW) * ctx.outH);
+#if GEA_IMAGE_PAGES
+	ctx.pages = pages;
+	if (pages && (ctx.outW != image.width || ctx.outH != image.height || !pages->allocate(ctx.outW, ctx.outH))) {
 		memory::Allocator::free(pool);
 		return -1;
+	}
+#endif
+	if (!px && !pages) {
+		memory::Allocator::free(pool);
+		image.width = ctx.outW;
+		image.height = ctx.outH;
+		return kImagePlaneUnavailable;
 	}
 	ctx.out = px;
 	const JRESULT rc = jd_decomp(&jd, geaTjpgdOutput, 0);
@@ -729,6 +949,7 @@ int ImageStore::decodeJpegTjpgd(ImageSlot &image, const std::uint8_t *data, int 
 		ImageMemory::release(px);
 		return -1;
 	}
+	if (pages) return 0;
 	image.width = ctx.outW;
 	image.height = ctx.outH;
 	image.frameCount = 1;
@@ -769,7 +990,9 @@ struct PngStream {
 	bool opaqueHint = false;
 	pixel::native_t *pixels = nullptr;
 	std::uint8_t *alpha = nullptr;
+	PageWriter *pages = nullptr;
 	bool hasZero = false;
+	bool alphaAllocationFailed = false;
 	std::uint8_t *prev = nullptr;
 	std::uint8_t *cur = nullptr;  // filter byte + stride
 	std::size_t filled = 0;
@@ -788,9 +1011,14 @@ struct PngStream {
 		}
 		if (a == 0) hasZero = true;
 		if (!alpha) {
-			const std::size_t count = static_cast<std::size_t>(width) * height;
+			int rows = height;
+#if GEA_IMAGE_PAGES
+			if (pages) rows = pages->current->rows;
+#endif
+			const std::size_t count = static_cast<std::size_t>(width) * rows;
 			alpha = ImageMemory::allocate<std::uint8_t>(count);
 			if (!alpha) {
+				alphaAllocationFailed = true;
 				failed = true;
 				return;
 			}
@@ -833,7 +1061,15 @@ struct PngStream {
 			break;
 		default: failed = true; return;
 		}
-		const int base = row * width;
+		int base = row * width;
+#if GEA_IMAGE_PAGES
+		if (pages) {
+			auto &page = pages->at(row);
+			pixels = page.pixels;
+			alpha = page.alpha;
+			base = (row - pages->firstRow) * width;
+		}
+#endif
 		if (colorType == 2) {
 			auto *dst = pixels + base;
 			for (int x = 0; x < width; ++x) {
@@ -855,6 +1091,9 @@ struct PngStream {
 				}
 			}
 		}
+#if GEA_IMAGE_PAGES
+		if (pages) pages->current->alpha = alpha;
+#endif
 		std::uint8_t *swap = prev;
 		prev = cur;
 		cur = swap;
@@ -889,7 +1128,7 @@ long nextIdat(const std::uint8_t *data, int length, long pos)
 	return -1;
 }
 
-int decodePngStreaming(ImageSlot &image, const std::uint8_t *data, int length, bool opaqueHint)
+int decodePngStreaming(ImageSlot &image, const std::uint8_t *data, int length, bool opaqueHint, PageWriter *pages = nullptr)
 {
 	static const std::uint8_t kSignature[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
 	if (length < 33 || std::memcmp(data, kSignature, 8) != 0 || std::memcmp(data + 12, "IHDR", 4) != 0) return kPngUnsupported;
@@ -944,7 +1183,18 @@ int decodePngStreaming(ImageSlot &image, const std::uint8_t *data, int length, b
 	if (idat < 0) return kPngUnsupported;
 
 	const std::size_t pixelCount = static_cast<std::size_t>(width) * height;
-	png.pixels = ImageMemory::allocate<pixel::native_t>(pixelCount);
+	if (!pages) {
+		image.width = png.width;
+		image.height = png.height;
+		png.pixels = ImageMemory::allocate<pixel::native_t>(pixelCount);
+		if (!png.pixels) return kImagePlaneUnavailable;
+	}
+#if GEA_IMAGE_PAGES
+	if (pages) {
+		if (png.width != image.width || png.height != image.height || !pages->allocate(png.width, png.height)) return -1;
+		png.pages = pages;
+	}
+#endif
 	png.prev = ImageMemory::allocate<std::uint8_t>(png.stride + 1);
 	png.cur = ImageMemory::allocate<std::uint8_t>(png.stride + 1);
 	auto *inflator = ImageMemory::allocate<tinfl_decompressor>();
@@ -954,12 +1204,12 @@ int decodePngStreaming(ImageSlot &image, const std::uint8_t *data, int length, b
 		ImageMemory::release(png.cur);
 		ImageMemory::release(inflator);
 		ImageMemory::release(window);
-		if (!keepResult) {
+		if (!pages && !keepResult) {
 			ImageMemory::release(png.pixels);
 			ImageMemory::release(png.alpha);
 		}
 	};
-	if (!png.pixels || !png.prev || !png.cur || !inflator || !window) {
+	if (!png.prev || !png.cur || !inflator || !window) {
 		cleanup(false);
 		return -1;
 	}
@@ -992,8 +1242,9 @@ int decodePngStreaming(ImageSlot &image, const std::uint8_t *data, int length, b
 	}
 	if (png.failed || png.row < png.height) {
 		cleanup(false);
-		return -1;
+		return png.alphaAllocationFailed ? kImagePlaneUnavailable : -1;
 	}
+	if (pages) { cleanup(true); return 0; }
 	if (opaqueHint && png.alpha && !png.hasZero) {
 		ImageMemory::release(png.alpha);
 		png.alpha = nullptr;
@@ -1013,11 +1264,27 @@ int decodePngStreaming(ImageSlot &image, const std::uint8_t *data, int length, b
 }  // namespace
 #endif
 
-int ImageStore::decodeStatic(ImageSlot &image, const std::uint8_t *data, int length, bool opaqueHint)
+int ImageStore::decodeStatic(ImageSlot &image, const std::uint8_t *data, int length, bool opaqueHint, bool allowPages)
 {
+#if GEA_IMAGE_STATS
+	MeasureDecode measure{image};
+#endif
 	int width = 0;
 	int height = 0;
 	int components = 0;
+
+	// Preserve accelerated whole-image decoding when its allocation fits.
+	// A fragmented heap falls through to the streaming page writer.
+#if defined(GEA_EMBEDDED_HW_JPEG) && GEA_EMBEDDED_HW_JPEG
+	if (detectFormat(data, length) == ImageFormat::Jpeg) {
+		if (decodeJpegHardware(image, data, length) == 0) return 0;
+	}
+#endif
+#if defined(GEA_EMBEDDED_ESP_JPEG) && GEA_EMBEDDED_ESP_JPEG && GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565
+	if (detectFormat(data, length) == ImageFormat::Jpeg) {
+		if (decodeJpegEsp(image, data, length) == 0) return 0;
+	}
+#endif
 
 	// "GTHM": raw 8-bit grayscale thumbnail with a fixed 8-byte header
 	// (magic, u16le width, u16le height), written by app-side thumbnailers
@@ -1077,22 +1344,14 @@ int ImageStore::decodeStatic(ImageSlot &image, const std::uint8_t *data, int len
 		return 0;
 	}
 
-#if defined(GEA_EMBEDDED_HW_JPEG) && GEA_EMBEDDED_HW_JPEG
-	if (detectFormat(data, length) == ImageFormat::Jpeg) {
-		if (decodeJpegHardware(image, data, length) == 0) return 0;
-	}
-#endif
-#if defined(GEA_EMBEDDED_ESP_JPEG) && GEA_EMBEDDED_ESP_JPEG && GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565
-	if (detectFormat(data, length) == ImageFormat::Jpeg) {
-		if (decodeJpegEsp(image, data, length) == 0) return 0;
-	}
-#endif
-
 #if defined(GEA_EMBEDDED_ROM_TJPGD) && GEA_EMBEDDED_ROM_TJPGD
 	// JPEG has no alpha; both loadBytes and loadBytesOpaque can use the native
 	// streaming path. Unsupported encodings (e.g. progressive) fall back to stb.
 	if (detectFormat(data, length) == ImageFormat::Jpeg) {
-		if (decodeJpegTjpgd(image, data, length) == 0) return 0;
+		const int rc = decodeStreaming(image, allowPages, [&](PageWriter *pages) {
+			return streamJpeg(image, data, length, pages);
+		});
+		if (rc == 0 || rc == kImagePlaneUnavailable) return rc;
 	}
 #endif
 
@@ -1158,7 +1417,9 @@ int ImageStore::decodeStatic(ImageSlot &image, const std::uint8_t *data, int len
 
 #if defined(GEA_EMBEDDED_ROM_PNG_STREAM) && GEA_EMBEDDED_ROM_PNG_STREAM
 	if (detectFormat(data, length) == ImageFormat::Png) {
-		const int rc = decodePngStreaming(image, data, length, opaqueHint);
+		const int rc = decodeStreaming(image, allowPages, [&](PageWriter *pages) {
+			return decodePngStreaming(image, data, length, opaqueHint, pages);
+		});
 		if (rc != kPngUnsupported) return rc;
 	}
 #endif
@@ -1220,8 +1481,8 @@ int ImageStore::decodeWithHint(const std::uint8_t *data, int length, int preferr
 	ImageSlot &image = images_[id];
 	image.format = detectFormat(data, length);
 
-	const int rc = image.format == ImageFormat::Gif ? decodeGif(image, data, length)
-	                                                : decodeStatic(image, data, length, opaqueHint);
+	int rc = image.format == ImageFormat::Gif ? decodeGif(image, data, length)
+	                                         : decodeStatic(image, data, length, opaqueHint, true);
 	if (rc < 0) {
 		ImageStoreLock lock(slotMutex_);
 		disposeLocked(id);
@@ -1274,14 +1535,20 @@ bool ImageStore::materializeOneDeferred()
 {
 	for (int i = 0; i < kImageMax; i++) {
 		if (used_[i] && images_[i].deferredData) {
-			materializeDeferred(i);
+			materializeDeferred(i, true);
 			return true;
 		}
 	}
 	return false;
 }
 
-void ImageStore::materializeDeferred(int id) const
+#if defined(ESP_PLATFORM) || defined(GEA_TEST_IMAGE_CACHE)
+// Private to the singleton, protected by slotMutex_. Keep cache policy out of
+// the ImageSlot layout shared with installed applications.
+static std::uint16_t idleFrames[kImageMax]{};
+#endif
+
+void ImageStore::materializeDeferred(int id, bool allowPages) const
 {
 	auto *self = const_cast<ImageStore *>(this);
 	ImageSlot *image = self->slot(id);
@@ -1290,7 +1557,7 @@ void ImageStore::materializeDeferred(int id) const
 	// both cores, so the second core to reach a fresh image used to return
 	// here and draw it blank; a frame carried forward by a scroll or a slide
 	// then kept the hole.
-	if (!image || (!image->deferredData && (image->pixels || !image->sourceData))) return;
+	if (!image || (!image->deferredData && (image->pixels || image->storage || !image->sourceData))) return;
 	ImageStoreLock lock(self->slotMutex_);
 	if (!image->deferredData) return;  // decoded by the thread we waited for
 	const std::uint8_t *data = image->deferredData;
@@ -1302,6 +1569,11 @@ void ImageStore::materializeDeferred(int id) const
 	image->sourceData = data;
 	image->sourceLength = length;
 	image->sourceOpaque = opaque;
+#if defined(ESP_PLATFORM) || defined(GEA_TEST_IMAGE_CACHE)
+	idleFrames[id] = 0;
+	const auto incoming = std::size_t(image->width) * image->height * (sizeof(pixel::native_t) + !opaque);
+	self->trimIdleLocked(incoming);
+#endif
 #if defined(CONFIG_IDF_TARGET_ESP32S3) && GEA_EMBEDDED_DISPLAY_LAYER_CACHE && GEA_EMBEDDED_PIXEL_PANEL_ENDIAN && GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565
 	if (gea_embedded_rgb565) {
 		if (auto *panel = gea_embedded_rgb565(data, length, image->width, image->height)) {
@@ -1324,7 +1596,7 @@ void ImageStore::materializeDeferred(int id) const
 		}
 	}
 #endif
-	if (self->decodeStatic(*image, data, length, opaque) == 0) return;
+	if (self->decodeStatic(*image, data, length, opaque, allowPages) == 0) return;
 	// Out of memory, most likely: keep the bytes so a later draw tries again,
 	// instead of leaving the image blank until the program ends.
 	image->pixels = nullptr;
@@ -1341,46 +1613,91 @@ void ImageStore::materializeDeferred(int id) const
 #define GEA_IMAGE_IDLE_DECODE_RELEASE_BYTES (256 * 1024)
 #endif
 
+#if defined(ESP_PLATFORM) || defined(GEA_TEST_IMAGE_CACHE)
+enum class CachePressure { None, Fragmented, Low };
+static CachePressure imageCachePressure(std::size_t incoming)
+{
+#ifdef ESP_PLATFORM
+	const auto free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+#else
+	extern std::size_t testFreeImageRam();
+	const auto free = testFreeImageRam();
+#endif
+	// ESP-IDF walks the entire heap under lock to find the largest block.
+	// Reuse a healthy sample for up to 15 frames when free space is stable.
+	// Check the total every frame and always probe before a new decode.
+	static std::size_t sampledFree = 0;
+	static unsigned remaining = 0;
+	if (!incoming && remaining && free == sampledFree) {
+		--remaining;
+		return CachePressure::None;
+	}
+	remaining = 0;
+	if (free < 768 * 1024 + incoming) return CachePressure::Low;
+	if (free >= 1536 * 1024 + incoming) return CachePressure::None;
+#ifdef ESP_PLATFORM
+	const auto largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+#else
+	extern std::size_t testLargestImageBlock();
+	const auto largest = testLargestImageBlock();
+#endif
+	if (largest < 512 * 1024) return CachePressure::Fragmented;
+	sampledFree = free;
+	remaining = incoming ? 0 : 15;
+	return CachePressure::None;
+}
+#endif
+
 void ImageStore::releaseIdleDecodes()
 {
 	ImageStoreLock lock(slotMutex_);
-	std::size_t releaseBytes = GEA_IMAGE_IDLE_DECODE_RELEASE_BYTES;
-#if defined(ESP_PLATFORM)
-	// A 480x272 RGB565 photo is 1 KiB below the normal cutoff. A sequence
-	// of idle photos can exhaust PSRAM even when no individual one qualifies.
-	// Use the same headroom as the backing-store cache, keeping small icons.
-	const bool pressure = heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < 1536 * 1024;
-	if (pressure && releaseBytes > 64 * 1024) releaseBytes = 64 * 1024;
-#endif
-#if defined(ESP_PLATFORM) && GEA_EMBEDDED_DISPLAY_LAYER_CACHE
-	// Hold at most one recently retired opaque backing store for reverse
-	// navigation. No extra reference: dispose and replacement still win.
-	static int recent = -1;
-	int keep = -1;
+	trimIdleLocked(0);
 	for (int id = 0; id < kImageMax; ++id) {
-		const auto &im = images_[id];
-		if (touched_[id] || !used_[id] || references_[id] || retired_[id] || !im.sourceData ||
-		    !im.ownsPixels || !im.pixels || im.mutablePixels || im.alpha) continue;
-		const auto size = std::size_t(im.width) * im.height * sizeof(pixel::native_t);
-		if (size < GEA_IMAGE_IDLE_DECODE_RELEASE_BYTES || size > 512 * 1024) continue;
-		if (pressure) break;
-		keep = id;
-		if (id != recent) break;
-	}
-	recent = keep;
+#if defined(ESP_PLATFORM) || defined(GEA_TEST_IMAGE_CACHE)
+		if (used_[id] && images_[id].sourceData) {
+			if (touched_[id] || references_[id]) idleFrames[id] = 0;
+			else if (idleFrames[id] < UINT16_MAX) ++idleFrames[id];
+		}
 #endif
+		touched_[id] = false;
+	}
+}
+
+void ImageStore::trimIdleLocked(std::size_t incoming)
+{
+#if defined(ESP_PLATFORM) || defined(GEA_TEST_IMAGE_CACHE)
+	// Reserve decoder workspace and headroom for non-image allocations.
+	// Recheck actual free bytes after each release (pages, alpha and variants).
+	for (;;) {
+		const auto pressure = imageCachePressure(incoming);
+		if (pressure == CachePressure::None) break;
+		int oldest = -1, small = -1;
+		for (int i = 0; i < kImageMax; ++i) {
+			if (!used_[i] || touched_[i] || references_[i] || retired_[i]) continue;
+			const auto &im = images_[i];
+			if (!im.sourceData || im.mutablePixels || (!im.storage && (!im.ownsPixels || !im.pixels))) continue;
+			// Tiny icons rarely coalesce into a canvas-sized block. Reclaim
+			// them only when larger candidates cannot cover the byte deficit.
+			const auto bytes = std::size_t(im.width) * im.height * sizeof(pixel::native_t);
+			auto &candidate = bytes >= 64 * 1024 ? oldest : small;
+			if (candidate < 0 || idleFrames[i] > idleFrames[candidate]) candidate = i;
+		}
+		if (oldest < 0 && pressure == CachePressure::Low) oldest = small;
+		if (oldest < 0) break;
+		auto &image = images_[oldest];
+#else
+	(void)incoming;
 	for (int id = 0; id < kImageMax; ++id) {
 		ImageSlot &image = images_[id];
-		const bool touched = touched_[id];
-		touched_[id] = false;
-#if defined(ESP_PLATFORM) && GEA_EMBEDDED_DISPLAY_LAYER_CACHE
-		if (id == keep) continue;
+		if (touched_[id] || !used_[id] || references_[id] != 0 || retired_[id]) continue;
+		if (!image.sourceData || (!image.storage && (!image.ownsPixels || !image.pixels)) || image.mutablePixels) continue;
+		const std::size_t bytes = std::size_t(image.width) * image.height * sizeof(pixel::native_t);
+		if (!image.storage && bytes < GEA_IMAGE_IDLE_DECODE_RELEASE_BYTES) continue;
 #endif
-		if (touched || !used_[id] || references_[id] != 0 || retired_[id]) continue;
-		if (!image.sourceData || !image.ownsPixels || !image.pixels || image.mutablePixels) continue;
-		const std::size_t bytes = static_cast<std::size_t>(image.width) * static_cast<std::size_t>(image.height) *
-		                          sizeof(pixel::native_t);
-		if (bytes < releaseBytes) continue;
+#if GEA_IMAGE_STATS
+		++stats.evicted;
+#endif
+		releaseStorage(image);
 		ImageMemory::release(image.pixels);
 		ImageMemory::release(image.alpha);
 		releaseScaledVariants(image);
@@ -1426,9 +1743,44 @@ bool ImageStore::pixelsMayChange(const pixel::native_t *pixels) const
 	return false;
 }
 
-const pixel::native_t *ImageStore::currentPixels(int id) const
+ImageSource ImageStore::source(int id) const
+{
+	materializeDeferred(id, true);
+	const auto *image = slot(id);
+	if (!image) return {};
+	touched_[id] = true;
+	if (image->storage) return {nullptr, nullptr, image->storage->rows};
+	return {image->pixels, image->alpha, nullptr};
+}
+
+// Only legacy raw-buffer readers need a linear copy. Keep the original
+// pages alive for any recorded command that already references them.
+void ImageStore::ensureContiguous(int id) const
 {
 	materializeDeferred(id);
+	auto *image = const_cast<ImageStore *>(this)->slot(id);
+	if (!image || !image->storage || image->pixels) return;
+	ImageStoreLock lock(slotMutex_);
+	if (!image->storage || image->pixels) return;
+	const auto count = std::size_t(image->width) * image->height;
+	const auto *rows = image->storage->rows;
+	auto *pixels = ImageMemory::allocate<pixel::native_t>(count);
+	if (!pixels) return;
+	auto *alpha = rows[0].alpha ? ImageMemory::allocate<std::uint8_t>(count) : nullptr;
+	if (rows[0].alpha && !alpha) { ImageMemory::release(pixels); return; }
+	for (int y = 0; y < image->height; ++y) {
+		const auto offset = std::size_t(y) * image->width;
+		std::memcpy(pixels + offset, rows[y].pixels, image->width * sizeof(*pixels));
+		if (alpha) std::memcpy(alpha + offset, rows[y].alpha, image->width);
+	}
+	image->alpha = alpha;
+	image->ownsPixels = true;
+	image->pixels = pixels;
+}
+
+const pixel::native_t *ImageStore::currentPixels(int id) const
+{
+	ensureContiguous(id);
 	const ImageSlot *image = slot(id);
 	if (!image) return nullptr;
 	touched_[id] = true;
@@ -1436,7 +1788,7 @@ const pixel::native_t *ImageStore::currentPixels(int id) const
 }
 const std::uint8_t *ImageStore::currentAlpha(int id) const
 {
-	materializeDeferred(id);
+	ensureContiguous(id);
 	const ImageSlot *image = slot(id);
 	if (!image) return nullptr;
 	touched_[id] = true;
@@ -1484,7 +1836,7 @@ bool ImageStore::advance(int id, int deltaMs)
 
 const pixel::native_t *ImageStore::framePixels(int id, int frame) const
 {
-	materializeDeferred(id);
+	ensureContiguous(id);
 	const ImageSlot *image = slot(id);
 	if (!image || !image->pixels) return nullptr;
 	if (image->frameCount > 1 && frame != image->currentFrame) return nullptr;
@@ -1494,23 +1846,33 @@ const pixel::native_t *ImageStore::framePixels(int id, int frame) const
 bool ImageStore::rotate90(int id)
 {
 	ImageSlot *image = slot(id);
-	if (!image || !image->pixels || image->alpha) return false;
+	if (!image || image->alpha || (!image->pixels && !image->storage)) return false;
 	const int w = image->width;
-	const int h = image->height;
-	if (w != h || w <= 0) return false;
-	pixel::native_t *scratch = ImageMemory::allocate<pixel::native_t>(static_cast<std::size_t>(w) * h);
-	if (!scratch) return false;
-	// panel-local (px,py) <- landscape-local (lx,ly): px=ly, py=w-1-lx
-	// => rotated[py*w+px] = src[px*w + (w-1-py)]
-	for (int py = 0; py < h; py++) {
-		pixel::native_t *dst = scratch + static_cast<std::size_t>(py) * w;
-		const int sx = w - 1 - py;
-		for (int px = 0; px < w; px++) {
-			dst[px] = image->pixels[static_cast<std::size_t>(px) * w + sx];
+	if (w != image->height || w <= 0) return false;
+	if (image->storage && image->storage->rows[0].alpha) return false;
+	// Rotate each ring in place. A legacy flat view, if requested, must
+	// stay coherent with the owned pages without allocating another plane.
+	auto rotate = [w](auto row) {
+		for (int lo = 0; lo < w / 2; ++lo) {
+			const int hi = w - 1 - lo;
+			auto *top = row(lo);
+			auto *bottom = row(hi);
+			for (int x = lo; x < hi; ++x) {
+				const int opposite = w - 1 - x;
+				auto &right = row(x)[hi];
+				auto &left = row(opposite)[lo];
+				const auto saved = top[x];
+				top[x] = right;
+				right = bottom[opposite];
+				bottom[opposite] = left;
+				left = saved;
+			}
 		}
-	}
-	std::memcpy(image->pixels, scratch, static_cast<std::size_t>(w) * h * sizeof(pixel::native_t));
-	ImageMemory::release(scratch);
+	};
+	if (image->storage) rotate([&](int y) {
+		return const_cast<pixel::native_t *>(image->storage->rows[y].pixels);
+	});
+	if (image->pixels) rotate([&](int y) { return image->pixels + std::size_t(y) * w; });
 	releaseScaledVariants(*image);
 	return true;
 }
@@ -1543,6 +1905,7 @@ int ImageStore::idForPixels(const pixel::native_t *pixels, int hint) const
 		if (!used_[id]) continue;
 		const ImageSlot &image = images_[id];
 		if (image.pixels == pixels) return id;
+		if (image.storage && image.storage->rows[0].pixels == pixels) return id;
 		for (const ImageScaledVariant &variant : image.scaled)
 			if (variant.pixels == pixels) return id;
 	}
@@ -1590,12 +1953,14 @@ void scaledSourceAxis(int dest, int srcSize, int dstSize, int *i0, int *i1, int 
 // The filter of Canvas::drawImage (scaled), writing into a w x h buffer instead
 // of the framebuffer. `dstAlpha` is null for an opaque source, which the canvas
 // also always writes opaque.
-void resampleBilinear(const pixel::native_t *src, const std::uint8_t *alpha, int srcW, int srcH,
+void resampleBilinear(ImageSource src, int srcW, int srcH,
                       pixel::native_t *dst, std::uint8_t *dstAlpha, int w, int h)
 {
 	for (int y = 0; y < h; y++) {
 		int sy0 = 0, sy1 = 0, fy = 0;
 		scaledSourceAxis(y, srcH, h, &sy0, &sy1, &fy);
+		const auto row0 = src.row(sy0, srcW);
+		const auto row1 = src.row(sy1, srcW);
 		const int wy0 = 256 - fy;
 		const int wy1 = fy;
 		for (int x = 0; x < w; x++) {
@@ -1605,42 +1970,41 @@ void resampleBilinear(const pixel::native_t *src, const std::uint8_t *alpha, int
 			const int wx1 = fx;
 			const std::size_t out = static_cast<std::size_t>(y) * w + x;
 #if GEA_EMBEDDED_PIXEL_FORMAT == GEA_PIXEL_RGB565
-			if (!alpha) {
+			if (!row0.alpha) {
 				unsigned rSum = 0, gSum = 0, bSum = 0;
-				auto addOpaque = [&](int sx, int sy, unsigned weight) {
+				auto addOpaque = [&](int sx, ImageRow row, unsigned weight) {
 					if (!weight) return;
 					int r = 0, g = 0, b = 0, unused = 0;
-					pixel::unpackNative8(src[sy * srcW + sx], &r, &g, &b, &unused);
+					pixel::unpackNative8(row.pixels[sx], &r, &g, &b, &unused);
 					rSum += static_cast<unsigned>(r) * weight;
 					gSum += static_cast<unsigned>(g) * weight;
 					bSum += static_cast<unsigned>(b) * weight;
 				};
-				addOpaque(sx0, sy0, wx0 * wy0);
-				addOpaque(sx1, sy0, wx1 * wy0);
-				addOpaque(sx0, sy1, wx0 * wy1);
-				addOpaque(sx1, sy1, wx1 * wy1);
+				addOpaque(sx0, row0, wx0 * wy0);
+				addOpaque(sx1, row0, wx1 * wy0);
+				addOpaque(sx0, row1, wx0 * wy1);
+				addOpaque(sx1, row1, wx1 * wy1);
 				dst[out] = pixel::packNative8((rSum + 32768) >> 16, (gSum + 32768) >> 16, (bSum + 32768) >> 16, 255);
 				continue;
 			}
 #endif
 			float rSum = 0.0f, gSum = 0.0f, bSum = 0.0f, alphaSum = 0.0f;
-			auto addSample = [&](int sx, int sy, int weight) {
+			auto addSample = [&](int sx, ImageRow row, int weight) {
 				if (weight <= 0) return;
-				const int index = sy * srcW + sx;
-				const int a = alpha ? alpha[index] : 255;
+				const int a = row.opacity(sx);
 				if (a <= 0) return;
 				int r = 0, g = 0, b = 0, sa = 0;
-				pixel::unpackNative8(src[index], &r, &g, &b, &sa);
+				pixel::unpackNative8(row.pixels[sx], &r, &g, &b, &sa);
 				const float aw = static_cast<float>(a * weight);
 				rSum += static_cast<float>(r) * aw;
 				gSum += static_cast<float>(g) * aw;
 				bSum += static_cast<float>(b) * aw;
 				alphaSum += aw;
 			};
-			addSample(sx0, sy0, wx0 * wy0);
-			addSample(sx1, sy0, wx1 * wy0);
-			addSample(sx0, sy1, wx0 * wy1);
-			addSample(sx1, sy1, wx1 * wy1);
+			addSample(sx0, row0, wx0 * wy0);
+			addSample(sx1, row0, wx1 * wy0);
+			addSample(sx0, row1, wx0 * wy1);
+			addSample(sx1, row1, wx1 * wy1);
 			if (alphaSum <= 0.0f) {
 				dst[out] = 0;
 				if (dstAlpha) dstAlpha[out] = 0;
@@ -1660,11 +2024,11 @@ void resampleBilinear(const pixel::native_t *src, const std::uint8_t *alpha, int
 bool ImageStore::scaledPixels(int id, int w, int h, const pixel::native_t **pixels, const std::uint8_t **alpha)
 {
 	if (!pixels || !alpha || w <= 0 || h <= 0) return false;
-	const pixel::native_t *base = currentPixels(id);
-	const std::uint8_t *baseAlpha = currentAlpha(id);
+	const auto input = source(id);
 	ImageStoreLock lock(slotMutex_);
 	ImageSlot *image = slot(id);
-	if (!image || !base || image->pixels != base) return false;
+	if (!image || !input) return false;
+	if (input.rows ? (!image->storage || image->storage->rows != input.rows) : image->pixels != input.pixels) return false;
 	if (image->frameCount > 1 || image->mutablePixels) return false;
 	const int srcW = image->width;
 	const int srcH = image->height;
@@ -1689,14 +2053,14 @@ bool ImageStore::scaledPixels(int id, int w, int h, const pixel::native_t **pixe
 	pixel::native_t *dst = ImageMemory::allocate<pixel::native_t>(count);
 	if (!dst) return false;
 	std::uint8_t *dstAlpha = nullptr;
-	if (baseAlpha) {
+	if (input.hasAlpha()) {
 		dstAlpha = ImageMemory::allocate<std::uint8_t>(count);
 		if (!dstAlpha) {
 			ImageMemory::release(dst);
 			return false;
 		}
 	}
-	resampleBilinear(base, baseAlpha, srcW, srcH, dst, dstAlpha, w, h);
+	resampleBilinear(input, srcW, srcH, dst, dstAlpha, w, h);
 	vacant->width = w;
 	vacant->height = h;
 	vacant->pixels = dst;
@@ -1717,8 +2081,10 @@ void ImageStore::dispose(int id)
 void ImageStore::disposeLocked(int id)
 {
 	if (id < 0 || id >= kImageMax) return;
+	touched_[id] = false;
 	ImageSlot *image = &images_[id];
 
+	releaseStorage(*image);
 	if (image->gifDecoder) {
 		GIF_close(static_cast<GIFIMAGE *>(image->gifDecoder));
 		ImageMemory::release(image->gifDecoder);

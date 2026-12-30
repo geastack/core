@@ -133,6 +133,8 @@ struct Command {
 	std::uint8_t occupied[8]{};
 	const gea::framework::graphics::pixel::native_t *pixels = nullptr;
 	const std::uint8_t *alphaPixels = nullptr;
+	const gea::framework::graphics::ImageRow *imageRows = nullptr;
+	gea::framework::graphics::ImageSource source() const { return {pixels, alphaPixels, imageRows}; }
 	int srcWidth = 0;
 	int srcHeight = 0;
 	int x = 0;
@@ -391,16 +393,16 @@ inline bool commandsEqual(const Command &a, const Command &b)
 		return true;
 	}
 	case Type::DrawImage:
-		return a.pixels == b.pixels && a.alphaPixels == b.alphaPixels &&
+		return a.imageRows == b.imageRows && a.pixels == b.pixels && a.alphaPixels == b.alphaPixels &&
 			   a.srcWidth == b.srcWidth && a.srcHeight == b.srcHeight && a.x == b.x && a.y == b.y && imagePixelsStable(a);
 	case Type::DrawImageScaled:
 	case Type::DrawImageRotated90CW:
-		return a.pixels == b.pixels && a.alphaPixels == b.alphaPixels &&
+		return a.imageRows == b.imageRows && a.pixels == b.pixels && a.alphaPixels == b.alphaPixels &&
 		       a.srcWidth == b.srcWidth && a.srcHeight == b.srcHeight &&
 		       a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.tint == b.tint && a.pixelDouble == b.pixelDouble && a.bilinearBlocks == b.bilinearBlocks &&
 		       a.radius == b.radius && ((a.tint == 0 && !a.bilinearBlocks) || a.color == b.color) && imagePixelsStable(a);
 	case Type::DrawImageTiledX:
-		return a.pixels == b.pixels && a.alphaPixels == b.alphaPixels &&
+		return a.imageRows == b.imageRows && a.pixels == b.pixels && a.alphaPixels == b.alphaPixels &&
 		       a.srcWidth == b.srcWidth && a.srcHeight == b.srcHeight &&
 		       a.x == b.x && a.y == b.y && a.w == b.w && imagePixelsStable(a);
 	case Type::FillText:
@@ -592,8 +594,9 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 			break;
 		}
 		case gea::platform::display::DisplayPresentCommandType::DrawImage:
-			if (!command.drawImage.pixels || command.drawImage.srcWidth <= 0 || command.drawImage.srcHeight <= 0) return reject();
+			if ((!command.drawImage.pixels && !command.imageRows) || command.drawImage.srcWidth <= 0 || command.drawImage.srcHeight <= 0) return reject();
 			out.pixels = command.drawImage.pixels;
+			out.imageRows = command.imageRows;
 			if (command.drawImage.imageSlotPlusOne > 0) imageHint = command.drawImage.imageSlotPlusOne - 1;
 			out.alphaPixels = command.drawImage.alphaPixels;
 			out.srcWidth = command.drawImage.srcWidth;
@@ -603,12 +606,13 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 			out.alpha = command.drawImage.alpha;
 			break;
 		case gea::platform::display::DisplayPresentCommandType::DrawImageScaled:
-			if (!command.drawImageScaled.pixels || command.drawImageScaled.srcWidth <= 0 ||
+			if ((!command.drawImageScaled.pixels && !command.imageRows) || command.drawImageScaled.srcWidth <= 0 ||
 			    command.drawImageScaled.srcHeight <= 0 || command.drawImageScaled.w <= 0 ||
 			    command.drawImageScaled.h <= 0)
 				return reject();
 			imageHint = command.drawImageScaled.imageSlotPlusOne - 1;
 			out.pixels = command.drawImageScaled.pixels;
+			out.imageRows = command.imageRows;
 			out.alphaPixels = command.drawImageScaled.alphaPixels;
 			out.srcWidth = command.drawImageScaled.srcWidth;
 			out.srcHeight = command.drawImageScaled.srcHeight;
@@ -620,7 +624,7 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 			out.radius = command.drawImageScaled.radius;
 			out.tint = command.drawImageScaled.tint;
 			out.pixelDouble = command.drawImageScaled.pixelDouble;
-			out.bilinearBlocks = command.drawImageScaled.bilinearBlocks && !out.alphaPixels && !out.radius &&
+			out.bilinearBlocks = command.drawImageScaled.bilinearBlocks && !out.source().hasAlpha() && !out.radius &&
 			                     !out.tint && out.alpha == 255 && out.w == 8LL * out.srcWidth && out.h == 8LL * out.srcHeight;
 			out.color = (command.drawImageScaled.tint || command.drawImageScaled.bilinearBlocks) ? command.drawImageScaled.tintColor : 0;
 			if (out.bilinearBlocks) {
@@ -632,7 +636,7 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 						const int bottom = std::min(y + th + 1, out.srcHeight);
 						bool active = false;
 						for (int j = std::max(y - 1, 0); j < bottom && !active; ++j) {
-							const auto *row = out.pixels + std::size_t(j) * out.srcWidth;
+							const auto *row = out.source().row(j, out.srcWidth).pixels;
 							for (int k = std::max(x - 1, 0); k < right; ++k)
 								if (row[k] != out.color) { active = true; break; }
 						}
@@ -642,11 +646,12 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 			}
 			break;
 		case gea::platform::display::DisplayPresentCommandType::DrawImageRotated90CW:
-			if (!command.drawImageRotated90CW.pixels || command.drawImageRotated90CW.srcWidth <= 0 ||
+			if ((!command.drawImageRotated90CW.pixels && !command.imageRows) || command.drawImageRotated90CW.srcWidth <= 0 ||
 			    command.drawImageRotated90CW.srcHeight <= 0 || command.drawImageRotated90CW.w <= 0 ||
 			    command.drawImageRotated90CW.h <= 0)
 				return reject();
 			out.pixels = command.drawImageRotated90CW.pixels;
+			out.imageRows = command.imageRows;
 			out.alphaPixels = command.drawImageRotated90CW.alphaPixels;
 			out.srcWidth = command.drawImageRotated90CW.srcWidth;
 			out.srcHeight = command.drawImageRotated90CW.srcHeight;
@@ -657,10 +662,11 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 			out.alpha = command.drawImageRotated90CW.alpha;
 			break;
 		case gea::platform::display::DisplayPresentCommandType::DrawImageTiledX:
-			if (!command.drawImageTiledX.pixels || command.drawImageTiledX.srcWidth <= 0 ||
+			if ((!command.drawImageTiledX.pixels && !command.imageRows) || command.drawImageTiledX.srcWidth <= 0 ||
 			    command.drawImageTiledX.srcHeight <= 0 || command.drawImageTiledX.w <= 0)
 				return reject();
 			out.pixels = command.drawImageTiledX.pixels;
+			out.imageRows = command.imageRows;
 			out.alphaPixels = command.drawImageTiledX.alphaPixels;
 			out.srcWidth = command.drawImageTiledX.srcWidth;
 			out.srcHeight = command.drawImageTiledX.srcHeight;
@@ -689,9 +695,9 @@ inline bool extractFrame(const gea::platform::display::DisplayPresentCommand *co
 			out.h = command.paintRows.h;
 			break;
 		}
-		if (out.pixels)
+		if (out.source())
 			out.imageReference = gea::framework::graphics::ImageReference(
-				gea::framework::graphics::ImageStore::instance().idForPixels(out.pixels, imageHint));
+				gea::framework::graphics::ImageStore::instance().idForPixels(out.source().identity(), imageHint));
 	}
 	return true;
 }
@@ -707,7 +713,7 @@ inline bool frameHasOpaqueBase(const Frame &frame, int width, int height)
 	Rect bounds;
 	if (first.type == Type::FillRectRgb565) {
 		bounds = rectFromBox(first.x, first.y, first.w, first.h);
-	} else if (first.type == Type::DrawImage && first.alphaPixels == nullptr) {
+	} else if (first.type == Type::DrawImage && !first.source().hasAlpha()) {
 		// A full-panel opaque image (putImageData of a whole-screen buffer)
 		// paints every pixel, the same as a full-panel fill.
 		bounds = rectFromBox(first.x, first.y, first.srcWidth, first.srcHeight);
@@ -1019,7 +1025,7 @@ inline void rasterCommandRows(gea::framework::graphics::Canvas &canvas,
 		break;
 	}
 	case Type::DrawImage:
-		canvas.drawImage(command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight,
+		canvas.drawImage(command.source(), command.srcWidth, command.srcHeight,
 		                 command.x - ox, command.y - oy);
 		break;
 	case Type::DrawImageScaled:
@@ -1028,7 +1034,7 @@ inline void rasterCommandRows(gea::framework::graphics::Canvas &canvas,
 		// no alpha plane at all, which is both smaller in flash and cheaper to
 		// blit than carrying a mask channel.
 		if (command.radius > 0) {
-			canvas.drawImageRounded(command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight,
+			canvas.drawImageRounded(command.source(), command.srcWidth, command.srcHeight,
 			                        command.x - ox, command.y - oy, command.w, command.h,
 			                        command.radius, command.radius, command.radius, command.radius);
 			break;
@@ -1037,19 +1043,19 @@ inline void rasterCommandRows(gea::framework::graphics::Canvas &canvas,
 		// row memcpys instead of per-pixel nearest sampling (~2.5x faster).
 		canvas.setImageTint(command.color, command.tint);
 		if (command.w == command.srcWidth && command.h == command.srcHeight && command.tint == 0)
-			canvas.drawImage(command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight,
+			canvas.drawImage(command.source(), command.srcWidth, command.srcHeight,
 			                 command.x - ox, command.y - oy);
 		else
-			canvas.drawImage(command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight,
+			canvas.drawImage(command.source(), command.srcWidth, command.srcHeight,
 			                 command.x - ox, command.y - oy, command.w, command.h, command.pixelDouble, command.bilinearBlocks);
 		canvas.setImageTint(0, 0);
 		break;
 	case Type::DrawImageRotated90CW:
-		canvas.drawImageRotated90CW(command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight,
+		canvas.drawImageRotated90CW(command.source(), command.srcWidth, command.srcHeight,
 		                            command.x - ox, command.y - oy, command.w, command.h);
 		break;
 	case Type::DrawImageTiledX:
-		canvas.drawImageTiledX(command.pixels, command.alphaPixels, command.srcWidth, command.srcHeight,
+		canvas.drawImageTiledX(command.source(), command.srcWidth, command.srcHeight,
 		                       command.x - ox, command.y - oy, command.w);
 		break;
 	case Type::FillText:

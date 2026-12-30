@@ -2,6 +2,7 @@
 #pragma once
 
 #include "tree_internal.h"
+#include "image_source.h"
 
 #include <cstdint>
 #include <vector>
@@ -269,27 +270,21 @@ void rootScrollImageHoldTick();
 				gea::framework::graphics::pixel::native_t color;
 				uint8_t backfaceHidden;
 			} transformedRoundedRect;
-			struct
+			struct : gea::framework::graphics::ImageSource
 			{
-				const gea::framework::graphics::pixel::native_t *pixels;
-				const uint8_t *alpha;
 				int16_t sourceWidth, sourceHeight, dx, dy;
 				// Packed grayscale targets only: the source is a sub-byte-packed canvas
 				// surface (2 px/byte on GRAY4, 4 px/byte on GRAY2) rather than an
 				// unpacked decoded image, so the blit must unpack it.
 				uint8_t sourcePacked;
 			} blit;
-			struct
+			struct : gea::framework::graphics::ImageSource
 			{
-				const gea::framework::graphics::pixel::native_t *pixels;
-				const uint8_t *alpha;
 				int16_t sourceWidth, sourceHeight, dx, dy, dw, dh;
 				int16_t tl, tr, br, bl;
 			} scaledBlit;
-			struct
+			struct : gea::framework::graphics::ImageSource
 			{
-				const gea::framework::graphics::pixel::native_t *pixels;
-				const uint8_t *alpha;
 				int16_t sourceWidth, sourceHeight, x, y, width, height;
 				int16_t xs[4], ys[4];
 				int16_t tl, tr, br, bl;

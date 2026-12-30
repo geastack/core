@@ -3,16 +3,22 @@
 #include "display_present.h"
 #include "host/image.h"
 #include "image.h"
+#include "fixtures/rom-png/miniz.h"
 #include "native_test_harness.h"
 #include "platform/file_cache.h"
 #include "ui/canvas_element.h"
 #include "ui/document.h"
 #include "ui/image.h"
+#include <fstream>
+#include <iterator>
 #include "ui/internal.h"
 #include "ui/tree_internal.h"
 #include "ui/tree_state.h"
 
 #include <array>
+#include <algorithm>
+#include <ctime>
+#include <cstdlib>
 #include <cassert>
 #include <cstdio>
 #include <string>
@@ -44,6 +50,69 @@ using namespace gea::embedded::ui;
 using namespace gea::embedded::test;
 namespace graphics = gea::framework::graphics;
 namespace pixel = graphics::pixel;
+
+static void compareLayouts(graphics::ImageSource pages) {
+  constexpr int w = 319, h = 293;
+  std::vector<pixel::native_t> rgb(w * h), a(410 * 502), b(a.size());
+  std::vector<uint8_t> alpha(w * h);
+  for (int y = 0; y < h; ++y) {
+    auto row = pages.row(y, w);
+    std::copy_n(row.pixels, w, rgb.data() + y * w);
+    if (row.alpha) std::copy_n(row.alpha, w, alpha.data() + y * w);
+  }
+  graphics::ImageSource flat{rgb.data(), pages.hasAlpha() ? alpha.data() : nullptr, nullptr};
+  graphics::Canvas canvas;
+  auto check = [&](const char *name, auto draw) {
+    std::fill(a.begin(), a.end(), 0);
+    std::fill(b.begin(), b.end(), 0);
+    canvas.bindPixels(a.data(), 410, 502);
+    draw(flat);
+    canvas.bindPixels(b.data(), 410, 502);
+    draw(pages);
+    assert(a == b && std::any_of(a.begin(), a.end(), [](auto v) { return v != 0; }));
+    if (!std::getenv("GEA_IMAGE_BENCH")) return;
+    auto time = [&](graphics::ImageSource src) {
+      auto now = []() -> double {
+#ifdef CLOCK_THREAD_CPUTIME_ID
+        timespec t{};
+        if (!clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)) return t.tv_sec * 1e6 + t.tv_nsec / 1e3;
+#endif
+        return std::clock() * 1e6 / CLOCKS_PER_SEC;
+      };
+      double start = now();
+      for (int i = 0; i < 30; ++i) draw(src);
+      return (now() - start) / 30;
+    };
+    double direct[9], indexed[9];
+    for (int i = 0; i < 9; ++i) {
+      if (i % 2) indexed[i] = time(pages);
+      direct[i] = time(flat);
+      if (!(i % 2)) indexed[i] = time(pages);
+    }
+    std::sort(direct, direct + 9);
+    std::sort(indexed, indexed + 9);
+    std::printf("%s %s flat %.2f us paged %.2f us\n", pages.hasAlpha() ? "RGBA" : "RGB", name, direct[4], indexed[4]);
+  };
+  check("copy", [&](auto s) { canvas.drawImage(s, w, h, 0, 0); });
+  check("down", [&](auto s) { canvas.drawImage(s, w, h, 0, 0, 162, 143); });
+  check("up", [&](auto s) { canvas.drawImage(s, w, h, 0, 0, 410, 502); });
+  check("rounded", [&](auto s) { canvas.drawImageRounded(s, w, h, 0, 0, 150, 170, 2, 8, 24, 15); });
+  check("rotate", [&](auto s) { canvas.drawImageRotated90CW(s, w, h, 0, 0, h, w); });
+  if (!pages.hasAlpha()) {
+    std::fill(a.begin(), a.end(), 0);
+    canvas.bindPixels(a.data(), 410, 502);
+    canvas.drawImageRotated90CW(pages, w, h, -17, -11, 277, 318);
+    for (int y = 0; y < 307; ++y)
+      for (int x = 0; x < 260; ++x) {
+        const int sx = ((y + 11) * 2 + 1) * w / (2 * 318);
+        const int sy = h - 1 - ((x + 17) * 2 + 1) * h / (2 * 277);
+        assert(a[y * 410 + x] == rgb[sy * w + sx]);
+      }
+  }
+  check("tile", [&](auto s) { canvas.drawImageTiledX(s, w, h, -20, 0, 430); });
+  check("double", [&](auto s) { canvas.drawImage(s, w, h, -100, -72, 2*w, 2*h, true); });
+  check("blocks", [&](auto s) { canvas.drawImage(s, w, h, -20, -40, 8*w, 8*h, false, true); });
+}
 
 static bool mounted() { return true; }
 
@@ -360,6 +429,168 @@ int main(int argc, char **argv) {
     assert(images.currentPixels(id));  // the next draw decodes it again
     images.dispose(id);
   }
+  auto fragmentedImage = [&](const std::vector<unsigned char> &data) {
+    const int id = images.decodeDeferred(data.data(), int(data.size()));
+    setNativeAllocationLimit(32768);
+    const auto src = images.source(id);
+    setNativeAllocationLimit(0);
+    assert(src.rows && !src.pixels && images.source(id).rows == src.rows);
+    return id;
+  };
+  // One retained command covers all pages, including the final short page.
+  for (int channels : {3, 4}) {
+    std::ifstream file(std::string(argv[1]) + "/pages-" + std::to_string(channels) + ".png", std::ios::binary);
+    std::vector<unsigned char> data((std::istreambuf_iterator<char>(file)), {});
+    for (bool deferred : {false, true}) {
+      const int flat = deferred ? images.decodeDeferred(data.data(), int(data.size()))
+                                : images.decode(data.data(), int(data.size()));
+      const auto src = images.source(flat);
+      assert(src.pixels && !src.rows && src.hasAlpha() == (channels == 4));
+      assert(src.row(292, 319).pixels[318] == pixel::fromRgb888(62, 36, 98));
+      images.dispose(flat);
+    }
+    if (channels == 4) {
+      beforePngInflate = [] { setNativeAllocationLimit(65536); };
+      const int retry = images.decode(data.data(), int(data.size()));
+      beforePngInflate = nullptr;
+      setNativeAllocationLimit(0);
+      const auto src = images.source(retry);
+      assert(src.rows && src.row(0, 319).opacity(0) == 128 && src.row(150, 319).opacity(0) == 255);
+      images.dispose(retry);
+    }
+    const int id = fragmentedImage(data);
+    assert(id >= 0);
+    auto parent = document.createView();
+    auto photo = document.createImage();
+    photo.style().setProperty("position", "absolute");
+    photo.style().width(319);
+    photo.style().height(293);
+    parent.appendChild(photo);
+    ImageElement(photo.id()).imageId(id);
+    document.mount(parent, 32, 32);
+    document.refresh(parent, 32, 32);
+    auto &list = DisplayList::instance();
+    int y = 0, blocks = 0;
+    for (int i = 0; i < list.commandCount(); ++i) {
+      auto *cmd = list.commandAt(i);
+      if (cmd->type != DisplayCommandType::BlitImage) continue;
+      const auto &b = cmd->blit;
+      assert(b.dy == y && b.sourceWidth == 319 && b.sourceHeight > 0);
+      assert(!b.pixels && b.rows && images.idForPixels(b.identity()) == id);
+      assert(b.hasAlpha() == (channels == 4));
+      for (; y < b.sourceHeight; ++y) {
+        const auto row = b.row(y, 319);
+        for (int x = 0; x < 319; ++x) {
+          assert(row.pixels[x] == pixel::fromRgb888(x & 255, y & 255, (x + y) & 255));
+          if (row.alpha) assert(row.alpha[x] == ((y >= 102 && y < 204) || (x + y) % 7 ? 255 : 128));
+        }
+      }
+      ++blocks;
+    }
+    assert(y == 293 && blocks == 1);
+    compareLayouts(images.source(id));
+    const pixel::native_t *scaled = nullptr, *again = nullptr;
+    const uint8_t *alpha = nullptr;
+    assert(images.scaledPixels(id, 638, 586, &scaled, &alpha));
+    assert(scaled && (alpha != nullptr) == (channels == 4));
+    assert(scaled[638 * 586 - 1] == pixel::fromRgb888(62, 36, 98));
+    assert(images.scaledPixels(id, 638, 586, &again, &alpha) && again == scaled);
+    assert(images.source(id).rows);
+    gea::platform::display::DisplayPresentCommand present{};
+    present.type = gea::platform::display::DisplayPresentCommandType::DrawImage;
+    present.drawImage = {nullptr, nullptr, 319, 293, 0, 0, 255};
+    present.imageRows = images.source(id).rows;
+    gea::platform::display::Display::clear();
+    assert(gea::platform::display::Display::present(&present, 1));
+    assert(displayPixelAt(8, 8) == pixel::fromRgb888(8, 8, 16));
+    gea::framework::display_present::Frame pinned;
+    assert(gea::framework::display_present::extractFrame(&present, 1, pinned, true));
+    assert(pinned.commands.front().imageReference.id() == id);
+    images.dispose(id);
+    list.pruneImageReferences();
+    list.replayDirectDirtyRegion(1, 1, 10, 10, -1);
+    assert(displayPixelAt(8, 8) == pixel::fromRgb888(8, 8, 16));
+    photo.remove();
+    document.refresh(parent, 32, 32);
+    list.clear();
+    images.releaseIdleDecodes();
+    std::array<pixel::native_t, 319> last{};
+    gea::framework::display_present::rasterFrameRows(last.data(), 0, 319, 292, 1, 293, pinned);
+    assert(last[318] == pixel::fromRgb888(62, 36, 98));
+    pinned.clear();
+    assert(liveImages() == 0);
+  }
+  // Every transform should use the same paged image without flattening it.
+  for (int mode = 0; mode < 3; ++mode) {
+    std::ifstream file(std::string(argv[1]) + "/pages-3.png", std::ios::binary);
+    std::vector<unsigned char> data((std::istreambuf_iterator<char>(file)), {});
+    const int id = fragmentedImage(data);
+    assert(id >= 0);
+    auto parent = document.createView();
+    auto photo = document.createImage();
+    photo.style().setProperty("position", "absolute");
+    photo.style().width(mode == 0 ? 20 : 319);
+    photo.style().height(mode == 0 ? 20 : 293);
+    if (mode == 1) photo.style().setProperty("border-radius", "8px");
+    if (mode == 2) photo.style().setProperty("transform", "rotate(5deg)");
+    parent.appendChild(photo);
+    ImageElement(photo.id()).imageId(id);
+    document.mount(parent, 32, 32);
+    document.refresh(parent, 32, 32);
+    auto &list = DisplayList::instance();
+    bool found = false;
+    for (int i = 0; i < list.commandCount(); ++i) {
+      auto *cmd = list.commandAt(i);
+      if (cmd->type != (mode == 2 ? DisplayCommandType::BlitImageProjected : DisplayCommandType::BlitImageScaled)) continue;
+      const auto &src = mode == 2 ? static_cast<const graphics::ImageSource &>(cmd->projectedBlit)
+                                  : static_cast<const graphics::ImageSource &>(cmd->scaledBlit);
+      assert(src.rows && !src.pixels && src.row(292, 319).pixels[318] == pixel::fromRgb888(62, 36, 98));
+      found = true;
+    }
+    assert(found);
+    list.replayDirectDirtyRegion(0, 0, 32, 32, -1);
+    std::array<pixel::native_t, 1024> snapshot{};
+    for (int i = 0; i < 1024; ++i) snapshot[i] = displayPixelAt(i%32, i/32);
+    std::vector<pixel::native_t> raw(319 * 293);
+    for (int y = 0; y < 293; ++y)
+      std::copy_n(images.source(id).row(y, 319).pixels, 319, raw.data() + y * 319);
+    const int flat = images.registerBuffer(raw.data(), 319, 293);
+    ImageElement(photo.id()).imageId(flat);
+    document.refresh(parent, 32, 32);
+    list.replayDirectDirtyRegion(0, 0, 32, 32, -1);
+    for (int i = 0; i < 1024; ++i) assert(snapshot[i] == displayPixelAt(i%32, i/32));
+    images.dispose(flat);
+    images.dispose(id);
+    photo.remove();
+    document.refresh(parent, 32, 32);
+    list.clear();
+    assert(liveImages() == 0);
+  }
+  {
+    std::ifstream file(std::string(argv[1]) + "/pages-4.png", std::ios::binary);
+    std::vector<unsigned char> data((std::istreambuf_iterator<char>(file)), {});
+    auto canvas = document.createCanvas();
+    canvas.style().width(32);
+    canvas.style().height(32);
+    document.mount(canvas, 32, 32);
+    auto context = CanvasElement(canvas.id()).getContext2D();
+    const int id = fragmentedImage(data);
+    auto pattern = context.createPattern(id, "repeat");
+    assert(pattern && pattern.tile->texels.empty());
+    context.beginBatch();
+    context.drawImage(id, 0, 0, 32, 32);
+    context.drawImageCircle(id, 0, 0, 16, 16);
+    images.dispose(id);
+    context.endBatch();
+    document.refresh(canvas, 32, 32);
+    canvas.remove();
+    document.refresh(root, 32, 32);
+    DisplayList::instance().clear();
+    images.releaseIdleDecodes();
+    assert(pattern.sample(319 + 7, 293 + 7, false).a == 128 / 255.);
+    assert(pattern.sample(318.5, 292.5, true).a == 1.);
+  }
+  std::puts("PASS: contiguous PNG, pixel and alpha allocation fallback, clipped replay, scaled, rounded and rotated images");
   // Equal intrinsic dimensions keep an auto-sized image in place.
   {
     auto parent = document.createView();

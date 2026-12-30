@@ -5149,7 +5149,7 @@ int gLastScrollUiFrame = -1000;
 		{
 			auto *canvas = gea::platform::display::Display::canvas();
 			const auto &image = command.projectedBlit;
-			if (!canvas || !image.pixels || image.sourceWidth <= 0 || image.sourceHeight <= 0 ||
+			if (!canvas || !image || image.sourceWidth <= 0 || image.sourceHeight <= 0 ||
 				image.width <= 0 || image.height <= 0)
 				return;
 			if (image.backfaceHidden)
@@ -5209,14 +5209,14 @@ int gLastScrollUiFrame = -1000;
 						if (r > 0 && cx < r && cy < r && (cx - r) * (cx - r) + (cy - r) * (cy - r) > r * r)
 							continue;
 					}
-					const int source = int(sy) * image.sourceWidth + int(sx);
-					const int alpha = ((image.alpha ? image.alpha[source] : 255) * globalAlpha) / 255;
+					const auto row = image.row(int(sy), image.sourceWidth);
+					const int alpha = (row.opacity(int(sx)) * globalAlpha) / 255;
 					if (!alpha)
 						continue;
 					const auto color = alpha == 255
-										   ? image.pixels[source]
+										   ? row.pixels[int(sx)]
 										   : gea::framework::graphics::pixel::blendNative(
-												 image.pixels[source], canvas->readPixelNative(x, y), alpha);
+												 row.pixels[int(sx)], canvas->readPixelNative(x, y), alpha);
 					canvas->writePixelNativeExact(x, y, color);
 				}
 			}
@@ -7167,6 +7167,11 @@ int gLastScrollUiFrame = -1000;
 						break;
 					}
 #endif
+					if (!c.blit.pixels && c.blit.rows) {
+						if (auto *canvas = gea::platform::display::Display::canvas())
+							canvas->drawImage(c.blit, c.blit.sourceWidth, c.blit.sourceHeight, c.blit.dx, c.blit.dy);
+						break;
+					}
 					gea::platform::display::Display::blitImage(c.blit.pixels, c.blit.alpha, c.blit.sourceWidth, c.blit.sourceHeight,
 																										 c.blit.dx, c.blit.dy);
 					break;
@@ -7192,12 +7197,11 @@ int gLastScrollUiFrame = -1000;
 						break;
 					}
 #endif
-					if ((c.scaledBlit.tl > 0 || c.scaledBlit.tr > 0 || c.scaledBlit.br > 0 || c.scaledBlit.bl > 0) &&
+					if ((c.scaledBlit.rows || c.scaledBlit.tl > 0 || c.scaledBlit.tr > 0 || c.scaledBlit.br > 0 || c.scaledBlit.bl > 0) &&
 							gea::platform::display::Display::canvas())
 					{
 						gea::platform::display::Display::canvas()->drawImageRounded(
-								c.scaledBlit.pixels,
-								c.scaledBlit.alpha,
+								c.scaledBlit,
 								c.scaledBlit.sourceWidth,
 								c.scaledBlit.sourceHeight,
 								c.scaledBlit.dx,
@@ -9918,7 +9922,7 @@ int gLastScrollUiFrame = -1000;
 					}
 					else if (c.type == DisplayCommandType::BlitImage)
 					{
-						if (c.blit.pixels && !c.blit.alpha && c.blit.dy <= y0 &&
+						if (c.blit && !c.blit.hasAlpha() && c.blit.dy <= y0 &&
 								c.blit.dy + c.blit.sourceHeight - 1 >= y1)
 						{
 							spanX0 = c.blit.dx;
@@ -11556,9 +11560,9 @@ int gLastScrollUiFrame = -1000;
 	static const gea::framework::graphics::pixel::native_t *blitSource(const DisplayCommand &command)
 	{
 		switch (command.type) {
-		case DisplayCommandType::BlitImage: return command.blit.pixels;
-		case DisplayCommandType::BlitImageScaled: return command.scaledBlit.pixels;
-		case DisplayCommandType::BlitImageProjected: return command.projectedBlit.pixels;
+		case DisplayCommandType::BlitImage: return command.blit.identity();
+		case DisplayCommandType::BlitImageScaled: return command.scaledBlit.identity();
+		case DisplayCommandType::BlitImageProjected: return command.projectedBlit.identity();
 		default: return nullptr;
 		}
 	}
@@ -12491,26 +12495,29 @@ int gLastScrollUiFrame = -1000;
 		for (int ci = 0; ci < state.commandCount; ci++)
 		{
 			DisplayCommand &c = state.commands[ci];
-			if (c.type == DisplayCommandType::BlitImage && c.blit.pixels == pixels)
+			if (c.type == DisplayCommandType::BlitImage && c.blit.identity() == pixels)
 			{
 				// Null pointer makes the draw a no-op (Canvas::drawImage guards it);
 				// zero bounds keep dirty-region and coverage passes from treating the
 				// dead command as painting its old rect.
 				c.blit.pixels = nullptr;
 				c.blit.alpha = nullptr;
+				c.blit.rows = nullptr;
 				c.bw = 0;
 				c.bh = 0;
 			}
-			else if (c.type == DisplayCommandType::BlitImageProjected && c.projectedBlit.pixels == pixels)
+			else if (c.type == DisplayCommandType::BlitImageProjected && c.projectedBlit.identity() == pixels)
 			{
 				c.projectedBlit.pixels = nullptr;
 				c.projectedBlit.alpha = nullptr;
+				c.projectedBlit.rows = nullptr;
 				c.bw = c.bh = 0;
 			}
-			else if (c.type == DisplayCommandType::BlitImageScaled && c.scaledBlit.pixels == pixels)
+			else if (c.type == DisplayCommandType::BlitImageScaled && c.scaledBlit.identity() == pixels)
 			{
 				c.scaledBlit.pixels = nullptr;
 				c.scaledBlit.alpha = nullptr;
+				c.scaledBlit.rows = nullptr;
 				c.bw = 0;
 				c.bh = 0;
 			}
