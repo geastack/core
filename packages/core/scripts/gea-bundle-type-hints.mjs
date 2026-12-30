@@ -213,6 +213,31 @@ export function collectSourceFiles(appDir) {
   return files
 }
 
+// Worker discovery already maintains a visited set. Return one level of edges per visit.
+export function directSourceImports(file) {
+  const pending = []
+  let ast
+  try {
+    ast = parseTsx(fs.readFileSync(file, 'utf8'))
+  } catch {
+    return pending
+  }
+  traverse(ast, {
+    ImportDeclaration(astPath) {
+      discoverLocalImport(astPath.node.source.value, file, pending)
+    },
+    ExportNamedDeclaration(astPath) {
+      const source = astPath.node.source?.value
+      if (typeof source === 'string') discoverLocalImport(source, file, pending)
+    },
+    ExportAllDeclaration(astPath) {
+      const source = astPath.node.source?.value
+      if (typeof source === 'string') discoverLocalImport(source, file, pending)
+    },
+  })
+  return pending
+}
+
 // Only the modules actually REACHABLE from the build entry contribute hints.
 // Apps ship alternate entries (maps' index.vector.tsx next to index.device.tsx)
 // whose same-named functions otherwise OVERWRITE the live module's hints in the
@@ -228,25 +253,7 @@ export function collectReachableSourceFiles(appDir, entry) {
     const file = pending.pop()
     if (!file || seen.has(file) || !fs.existsSync(file)) continue
     seen.add(file)
-    let ast
-    try {
-      ast = parseTsx(fs.readFileSync(file, 'utf8'))
-    } catch {
-      continue
-    }
-    traverse(ast, {
-      ImportDeclaration(astPath) {
-        discoverLocalImport(astPath.node.source.value, file, pending)
-      },
-      ExportNamedDeclaration(astPath) {
-        const source = astPath.node.source?.value
-        if (typeof source === 'string') discoverLocalImport(source, file, pending)
-      },
-      ExportAllDeclaration(astPath) {
-        const source = astPath.node.source?.value
-        if (typeof source === 'string') discoverLocalImport(source, file, pending)
-      },
-    })
+    pending.push(...directSourceImports(file))
   }
   return [...seen].sort()
 }
