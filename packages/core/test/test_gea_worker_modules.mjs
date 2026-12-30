@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { discoverLocalImport } from "../scripts/gea-bundle-type-hints.mjs";
+import {
+  collectReachableSourceFiles,
+  directSourceImports,
+  discoverLocalImport,
+} from "../scripts/gea-bundle-type-hints.mjs";
 import {
   resolveWorkerModules,
   collectWorkerModuleSources,
@@ -11,6 +15,19 @@ import {
 // The fixtures are host paths: "/app/x" as is on POSIX, "C:\app\x" on Windows,
 // where module resolution answers in that spelling.
 const at = (file) => path.resolve(file);
+
+test("worker discovery follows transitive imports once per source", () => {
+  const entry = fileURLToPath(new URL("../runtime/ble.ts", import.meta.url));
+  const reachable = collectReachableSourceFiles(path.dirname(entry), path.basename(entry));
+  assert.ok(reachable.length > directSourceImports(entry).length + 1);
+  const visits = [];
+  const sources = collectWorkerModuleSources(entry, (file) => {
+    visits.push(file);
+    return directSourceImports(file);
+  });
+  assert.deepEqual(visits.sort(), reachable);
+  assert.deepEqual([...sources.keys()].sort(), reachable);
+});
 
 test("module discovery follows nested native modules and skips unreachable tests", () => {
   const files = new Map([

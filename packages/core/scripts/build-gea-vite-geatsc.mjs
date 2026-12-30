@@ -20,6 +20,7 @@ import {
   MODULE_HINT_SCOPE,
   applyBundledTypeHints,
   collectReachableSourceFiles,
+  directSourceImports,
   collectSourceFiles,
   discoverLocalImport,
   parseTsx,
@@ -4617,7 +4618,7 @@ fs.rmSync(lottieDir, { recursive: true, force: true })
 
 if (geaEmbeddedCompat) {
   nativeModuleSources = collectWorkerModuleSources(path.resolve(appDir, entry),
-    (file) => collectReachableSourceFiles(path.dirname(file), path.basename(file)))
+    directSourceImports)
   const compatSrcDir = path.join(outDir, 'gea-embedded-compat-src')
   fs.rmSync(compatSrcDir, { recursive: true, force: true })
   // Relative imports may escape the app dir (examples/shared components).
