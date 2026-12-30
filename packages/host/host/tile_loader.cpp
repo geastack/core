@@ -105,13 +105,23 @@ int decodeBytes(const std::vector<std::uint8_t> &bytes, bool opaque, bool rotate
   // renderer (CPU on core 0, or the PPA's DMA) reads them moments later, and
   // dirty lines stuck in core 1's L1 would otherwise serve stale/garbage data.
   if (id >= 0) {
-    const auto *pixels = store.currentPixels(id);
-    const auto *alpha = store.currentAlpha(id);
-    const std::size_t pixelBytes =
-        static_cast<std::size_t>(store.width(id)) * store.height(id) * sizeof(*pixels);
-    constexpr int kFlags = ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_TYPE_DATA | ESP_CACHE_MSYNC_FLAG_UNALIGNED;
-    if (pixels && pixelBytes > 0) esp_cache_msync(const_cast<void *>(static_cast<const void *>(pixels)), pixelBytes, kFlags);
-    if (alpha) esp_cache_msync(const_cast<void *>(static_cast<const void *>(alpha)), pixelBytes / sizeof(*pixels), kFlags);
+    const auto source = store.source(id);
+    const int w = store.width(id), h = store.height(id);
+    auto sync = [](const void *ptr, std::size_t bytes) {
+      constexpr int flags = ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_TYPE_DATA | ESP_CACHE_MSYNC_FLAG_UNALIGNED;
+      if (ptr && bytes) esp_cache_msync(const_cast<void *>(ptr), bytes, flags);
+    };
+    if (source.rows) {
+      sync(source.rows, h * sizeof(*source.rows));
+      for (int y = 0; y < h; ++y) {
+        const auto row = source.row(y, w);
+        sync(row.pixels, w * sizeof(*row.pixels));
+        sync(row.alpha, w);
+      }
+    } else {
+      sync(source.pixels, std::size_t(w) * h * sizeof(*source.pixels));
+      sync(source.alpha, std::size_t(w) * h);
+    }
   }
 #endif
   return id;

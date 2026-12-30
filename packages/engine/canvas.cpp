@@ -5069,7 +5069,17 @@ void Canvas::drawImage(
 	const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h,
 	int dx, int dy)
 {
-	if (!pixels_ || !src) return;
+	drawImage(ImageSource{src, alpha, nullptr}, src_w, src_h, dx, dy);
+}
+
+void Canvas::drawImage(ImageSource image, int src_w, int src_h,
+	int dx, int dy)
+{
+	if (!pixels_ || !image) return;
+	const bool alpha = image.hasAlpha();
+#if GEA_CANVAS_HW
+	const auto *src = image.pixels;
+#endif
 	if (src_w <= 0 || src_h <= 0) return;
 
 	// Clip the source rect once instead of per-pixel.
@@ -5093,7 +5103,7 @@ void Canvas::drawImage(
 
 #if GEA_CANVAS_HW
 	// A large opaque image, copied or faded in, is one PPA job (canvas_hw.h).
-	if (!alpha && !flipRows_ && regionH_ <= 0 && canvas_hw::worth(row_w, sy1 - sy0 + 1)) {
+	if (src && !alpha && !flipRows_ && regionH_ <= 0 && canvas_hw::worth(row_w, sy1 - sy0 + 1)) {
 		const canvas_hw::Picture picture{pixels_, stride_, height_};
 		if (canvas_hw::usable(picture) &&
 		    (global_alpha == 255
@@ -5111,7 +5121,7 @@ void Canvas::drawImage(
 	// clip-check overhead that dominated when many small tiles were drawn.
 	if (!alpha && global_alpha == 255) {
 		for (int sy = sy0; sy <= sy1; sy++) {
-			const pixel::native_t *src_row = &src[sy * src_w + sx0];
+			const pixel::native_t *src_row = image.row(sy, src_w).pixels + sx0;
 #if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
 			if (landscapeRot_) { for (int i = 0; i < row_w; ++i) rotSet(dst_x + i, dy + sy, src_row[i]); }
 			else {
@@ -5133,7 +5143,7 @@ void Canvas::drawImage(
 	// Global-alpha blend without per-pixel mask.
 	if (!alpha) {
 		for (int sy = sy0; sy <= sy1; sy++) {
-			const pixel::native_t *src_row = &src[sy * src_w + sx0];
+			const pixel::native_t *src_row = image.row(sy, src_w).pixels + sx0;
 #if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
 			if (landscapeRot_) {
 				for (int i = 0; i < row_w; i++) rotBlend(dst_x + i, dy + sy, src_row[i], global_alpha);
@@ -5164,8 +5174,8 @@ void Canvas::drawImage(
 	// solid spans, skip the holes" - far cheaper than per-pixel branching for
 	// every pixel of every row.
 	for (int sy = sy0; sy <= sy1; sy++) {
-		const pixel::native_t *src_row = &src[sy * src_w + sx0];
-		const std::uint8_t  *alpha_row = &alpha[sy * src_w + sx0];
+		const pixel::native_t *src_row = image.row(sy, src_w).pixels + sx0;
+		const std::uint8_t  *alpha_row = image.row(sy, src_w).alpha + sx0;
 #if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
 		if (landscapeRot_) {
 			const int py = dy + sy;
@@ -5251,7 +5261,17 @@ void Canvas::drawImage(
 	const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h,
 	int dx, int dy, int dst_w, int dst_h, bool pixelDouble, bool bilinearBlocks)
 {
-	if (!pixels_ || !src) return;
+	drawImage(ImageSource{src, alpha, nullptr}, src_w, src_h, dx, dy, dst_w, dst_h, pixelDouble, bilinearBlocks);
+}
+
+void Canvas::drawImage(ImageSource image, int src_w, int src_h,
+	int dx, int dy, int dst_w, int dst_h, bool pixelDouble, bool bilinearBlocks)
+{
+	if (!pixels_ || !image) return;
+	const bool alpha = image.hasAlpha();
+#if GEA_CANVAS_HW
+	const auto *src = image.pixels;
+#endif
 	if (dst_w <= 0 || dst_h <= 0 || src_w <= 0 || src_h <= 0) return;
 
 	// One bilinear sample per 2x2 block at 8x magnification. Keep two
@@ -5279,7 +5299,7 @@ void Canvas::drawImage(
 			constexpr int factor = 8 * PPA_LL_SRM_SCALING_FRAG_MAX;
 			std::size_t bytes = 0;
 			auto *tile = canvas_hw::detail::scratch(0, std::size_t(dst_w) * rows, &bytes);
-			if (!tile || !canvas_hw::detail::srm(src, src_w, src_h, 0, first, src_w, end - first,
+			if (!src || !tile || !canvas_hw::detail::srm(src, src_w, src_h, 0, first, src_w, end - first,
 			                                     canvas_hw::kSwap, tile, bytes, dst_w, rows, 0, 0, factor, factor, false))
 				return false;
 			for (int y = y0; y < y1; ++y)
@@ -5320,8 +5340,8 @@ void Canvas::drawImage(
 			const int phase = ((y - dy) >> 1) & 3;
 			const int adj = phase < 2 ? std::max(0, cy - 1) : std::min(src_h - 1, cy + 1);
 			const unsigned weight = (phase == 0 || phase == 3) ? 3 : 1;
-			const auto *a = src + cy * src_w;
-			const auto *b = src + adj * src_w;
+			const auto *a = image.row(cy, src_w).pixels;
+			const auto *b = image.row(adj, src_w).pixels;
 			const auto vertical = [&](int i) { return mix(spread(a[i]), spread(b[i]), weight); };
 			const bool two = ((y - dy) & 1) == 0 && y + 1 < y1;
 #if !GEA_PIXEL_STORAGE_PACKED
@@ -5390,7 +5410,7 @@ void Canvas::drawImage(
 		const int y1 = std::min(dy + dst_h, std::min(int(height_), int(clip.y1) + 1));
 		if (x0 >= x1 || y0 >= y1) return;
 		for (int y = y0; y < y1; ++y) {
-			const auto *row = src + ((y - dy) >> 1) * src_w;
+			const auto *row = image.row(((y - dy) >> 1), src_w).pixels;
 #if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
 			if (landscapeRot_) {
 				for (int x = x0; x < x1; ++x) rotSet(x, y, row[(x - dx) >> 1]);
@@ -5436,11 +5456,11 @@ void Canvas::drawImage(
 	// draw gives there.
 	if (imageTint_ && !alpha) {
 #if GEA_CANVAS_HW
-		if (globalAlpha_ == 255 && hwScaledBlit(src, src_w, src_h, dx, dy, dst_w, dst_h)) return;
+		if (globalAlpha_ == 255 && src && hwScaledBlit(src, src_w, src_h, dx, dy, dst_w, dst_h)) return;
 #endif
 		const std::uint8_t tint = imageTint_;
 		imageTint_ = 0;
-		drawImage(src, alpha, src_w, src_h, dx, dy, dst_w, dst_h);
+		drawImage(image, src_w, src_h, dx, dy, dst_w, dst_h);
 		imageTint_ = tint;
 		tintRect(dx, dy, dst_w, dst_h);
 		return;
@@ -5451,7 +5471,7 @@ void Canvas::drawImage(
 	// dimensions through the scaling overload; the bilinear loop below costs
 	// ~70ms for a full 720x1280 composite that memcpy covers in ~2ms.
 	if (dst_w == src_w && dst_h == src_h) {
-		drawImage(src, alpha, src_w, src_h, dx, dy);
+		drawImage(image, src_w, src_h, dx, dy);
 		return;
 	}
 
@@ -5459,7 +5479,7 @@ void Canvas::drawImage(
 	// An opaque image resampled by the PPA (canvas_hw.h): its scaler filters, so
 	// a magnified image comes back smooth at the cost of DMA instead of the
 	// bilinear loop below.
-	if (!alpha && globalAlpha_ == 255 && hwScaledBlit(src, src_w, src_h, dx, dy, dst_w, dst_h)) return;
+	if (!alpha && globalAlpha_ == 255 && src && hwScaledBlit(src, src_w, src_h, dx, dy, dst_w, dst_h)) return;
 #endif
 
 	// Opaque nearest-neighbor fast path: map tiles (and other photos) load
@@ -5521,8 +5541,8 @@ void Canvas::drawImage(
 			for (int y = y0; y <= y1; y++) {
 				int sy = (((y - dy) * 2 + 1) * src_h) / (dst_h * 2);
 				if (sy > src_h - 1) sy = src_h - 1;
-				const pixel::native_t *src_row = &src[sy * src_w];
-				const std::uint8_t *alpha_row = alpha ? &alpha[sy * src_w] : nullptr;
+				const pixel::native_t *src_row = image.row(sy, src_w).pixels;
+				const std::uint8_t *alpha_row = alpha ? image.row(sy, src_w).alpha : nullptr;
 #if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
 				if (landscapeRot_) {
 					if (!alpha_row) {
@@ -5650,6 +5670,8 @@ void Canvas::drawImage(
 		sourceAxis(y, src_h, dst_h, &sy0, &sy1, &fy);
 		const int wy0 = 256 - fy;
 		const int wy1 = fy;
+		const auto row0 = image.row(sy0, src_w);
+		const auto row1 = image.row(sy1, src_w);
 		for (int x = 0; x < dst_w; x++) {
 			int px = dx + x;
 			if (px < clip_x0 || px > clip_x1) continue;
@@ -5670,18 +5692,18 @@ void Canvas::drawImage(
 				// point alpha products and a reciprocal for every video pixel.
 				// Channel * combined weight sums fit in 24 bits (255 * 65536).
 				unsigned rSum = 0, gSum = 0, bSum = 0;
-				auto addOpaque = [&](int sx, int sy, unsigned weight) {
+				auto addOpaque = [&](int sx, ImageRow row, unsigned weight) {
 					if (!weight) return;
 					int r = 0, g = 0, b = 0, unused = 0;
-					pixel::unpackNative8(src[sy * src_w + sx], &r, &g, &b, &unused);
+					pixel::unpackNative8(row.pixels[sx], &r, &g, &b, &unused);
 					rSum += static_cast<unsigned>(r) * weight;
 					gSum += static_cast<unsigned>(g) * weight;
 					bSum += static_cast<unsigned>(b) * weight;
 				};
-				addOpaque(sx0, sy0, wx0 * wy0);
-				addOpaque(sx1, sy0, wx1 * wy0);
-				addOpaque(sx0, sy1, wx0 * wy1);
-				addOpaque(sx1, sy1, wx1 * wy1);
+				addOpaque(sx0, row0, wx0 * wy0);
+				addOpaque(sx1, row0, wx1 * wy0);
+				addOpaque(sx0, row1, wx0 * wy1);
+				addOpaque(sx1, row1, wx1 * wy1);
 				writePixel(px, py, pixel::packNative8((rSum + 32768) >> 16,
 				           (gSum + 32768) >> 16, (bSum + 32768) >> 16, 255));
 				continue;
@@ -5698,23 +5720,22 @@ void Canvas::drawImage(
 			float gSum = 0.0f;
 			float bSum = 0.0f;
 			float alphaSum = 0.0f;
-			auto addSample = [&](int sx, int sy, int weight) {
+			auto addSample = [&](int sx, ImageRow row, int weight) {
 				if (weight <= 0) return;
-				const int index = sy * src_w + sx;
-				const int a = alpha ? alpha[index] : 255;
+				const int a = row.opacity(sx);
 				if (a <= 0) return;
 				int r = 0, g = 0, b = 0, sa = 0;
-				pixel::unpackNative8(src[index], &r, &g, &b, &sa);
+				pixel::unpackNative8(row.pixels[sx], &r, &g, &b, &sa);
 				const float aw = static_cast<float>(a * weight);  // a*weight fits int32
 				rSum += static_cast<float>(r) * aw;
 				gSum += static_cast<float>(g) * aw;
 				bSum += static_cast<float>(b) * aw;
 				alphaSum += aw;
 			};
-			addSample(sx0, sy0, wx0 * wy0);
-			addSample(sx1, sy0, wx1 * wy0);
-			addSample(sx0, sy1, wx0 * wy1);
-			addSample(sx1, sy1, wx1 * wy1);
+			addSample(sx0, row0, wx0 * wy0);
+			addSample(sx1, row0, wx1 * wy0);
+			addSample(sx0, row1, wx0 * wy1);
+			addSample(sx1, row1, wx1 * wy1);
 			if (alphaSum <= 0.0f) continue;
 			const float invAlpha = 1.0f / alphaSum;
 			const int outA = static_cast<int>(alphaSum * (1.0f / 65536.0f) + 0.5f);
@@ -5737,7 +5758,14 @@ void Canvas::drawImageRotated90CW(
 	const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h,
 	int dx, int dy, int dst_w, int dst_h)
 {
-	if (!pixels_ || !src) return;
+	drawImageRotated90CW(ImageSource{src, alpha, nullptr}, src_w, src_h, dx, dy, dst_w, dst_h);
+}
+
+void Canvas::drawImageRotated90CW(ImageSource image, int src_w, int src_h,
+	int dx, int dy, int dst_w, int dst_h)
+{
+	if (!pixels_ || !image) return;
+	const bool alpha = image.hasAlpha();
 	if (dst_w <= 0 || dst_h <= 0 || src_w <= 0 || src_h <= 0) return;
 
 	const ClipRect *clip = &clipStack_[clipDepth_];
@@ -5754,37 +5782,47 @@ void Canvas::drawImageRotated90CW(
 	const std::uint8_t globalAlpha = globalAlpha_;
 	if (globalAlpha == 0) return;
 
-	for (int py = y0; py <= y1; py++) {
-		const int localY = py - dy;
-		int sx = (((localY * 2 + 1) * src_w) / (dst_h * 2));
-		if (sx < 0) sx = 0;
-		if (sx >= src_w) sx = src_w - 1;
-#if GEA_PIXEL_STORAGE_PACKED
-		std::uint8_t *dnib = packedRow(rowToPhysical(py));
-#else
-		pixel::native_t *dstRow = &pixels_[rowToPhysical(py) * stride_ + x0];
-#endif
-		for (int px = x0; px <= x1; px++) {
+	// A destination column always samples the same source row. Resolve a
+	// cache-sized strip once, including the scale division, for both layouts.
+	constexpr int strip = 32;
+	ImageRow rows[strip];
+	for (int start = x0; start <= x1; start += strip) {
+		const int end = std::min(start + strip, x1 + 1);
+		for (int px = start; px < end; px++) {
 			const int localX = px - dx;
 			int sy = src_h - 1 - (((localX * 2 + 1) * src_h) / (dst_w * 2));
 			if (sy < 0) sy = 0;
 			if (sy >= src_h) sy = src_h - 1;
-			const int srcIndex = sy * src_w + sx;
-			const pixel::native_t source = src[srcIndex];
-			int effectiveAlpha = globalAlpha;
-			if (!alpha && globalAlpha == 255) effectiveAlpha = 255;
-			else if (alpha) effectiveAlpha = (effectiveAlpha * alpha[srcIndex]) / 255;
-			if (effectiveAlpha <= 0) continue;
+			rows[px - start] = image.row(sy, src_w);
+		}
+		for (int py = y0; py <= y1; py++) {
+			const int localY = py - dy;
+			int sx = (((localY * 2 + 1) * src_w) / (dst_h * 2));
+			if (sx < 0) sx = 0;
+			if (sx >= src_w) sx = src_w - 1;
+#if GEA_PIXEL_STORAGE_PACKED
+			std::uint8_t *dnib = packedRow(rowToPhysical(py));
+#else
+			pixel::native_t *dstRow = &pixels_[rowToPhysical(py) * stride_ + x0];
+#endif
+			for (int px = start; px < end; px++) {
+				const auto &row = rows[px - start];
+				const pixel::native_t source = row.pixels[sx];
+				int effectiveAlpha = globalAlpha;
+				if (!alpha && globalAlpha == 255) effectiveAlpha = 255;
+				else if (alpha) effectiveAlpha = (effectiveAlpha * row.alpha[sx]) / 255;
+				if (effectiveAlpha <= 0) continue;
 #if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
-			if (landscapeRot_) rotBlend(px, py, source, effectiveAlpha);
-			else
+				if (landscapeRot_) rotBlend(px, py, source, effectiveAlpha);
+				else
 #endif
 #if GEA_PIXEL_STORAGE_PACKED
-			pixel::packed::blendPixel(dnib, px, source, effectiveAlpha);
+				pixel::packed::blendPixel(dnib, px, source, effectiveAlpha);
 #else
-			if (effectiveAlpha >= 255) dstRow[px - x0] = source;
-			else dstRow[px - x0] = pixel::blendNative(source, dstRow[px - x0], static_cast<std::uint8_t>(effectiveAlpha));
+				if (effectiveAlpha >= 255) dstRow[px - x0] = source;
+				else dstRow[px - x0] = pixel::blendNative(source, dstRow[px - x0], static_cast<std::uint8_t>(effectiveAlpha));
 #endif
+			}
 		}
 	}
 	markDirtyClipped(dx, dy, dx + dst_w - 1, dy + dst_h - 1);
@@ -5824,10 +5862,20 @@ void Canvas::drawImageRounded(
 	const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h,
 	int dx, int dy, int dst_w, int dst_h, int tl, int tr, int br, int bl)
 {
-	if (!pixels_ || !src) return;
+	drawImageRounded(ImageSource{src, alpha, nullptr}, src_w, src_h, dx, dy, dst_w, dst_h, tl, tr, br, bl);
+}
+
+void Canvas::drawImageRounded(ImageSource image, int src_w, int src_h,
+	int dx, int dy, int dst_w, int dst_h, int tl, int tr, int br, int bl)
+{
+	if (!pixels_ || !image) return;
+	const bool alpha = image.hasAlpha();
+#if GEA_CANVAS_HW
+	const auto *src = image.pixels;
+#endif
 	if (dst_w <= 0 || dst_h <= 0 || src_w <= 0 || src_h <= 0) return;
 	if (tl <= 0 && tr <= 0 && br <= 0 && bl <= 0) {
-		drawImage(src, alpha, src_w, src_h, dx, dy, dst_w, dst_h);
+		drawImage(image, src_w, src_h, dx, dy, dst_w, dst_h);
 		return;
 	}
 
@@ -5869,7 +5917,7 @@ void Canvas::drawImageRounded(
 						w += cx1 - cx0 + 1;
 					}
 				}
-				if (hwScaledBlit(src, src_w, src_h, dx, dy, dst_w, dst_h)) {
+				if (src && hwScaledBlit(src, src_w, src_h, dx, dy, dst_w, dst_h)) {
 					const pixel::native_t *r = keep;
 					for (const Corner &k : corners) {
 						int cx0, cy0, cx1, cy1;
@@ -5942,8 +5990,8 @@ void Canvas::drawImageRounded(
 			// the compiler already strength-reduces it -- but it states the
 			// invariant rather than rediscovering it by division.)
 			const int sy = oneToOne ? ly : std::min((ly * src_h) / dst_h, src_h - 1);
-			const pixel::native_t *src_row = &src[sy * src_w];
-			const std::uint8_t *alpha_row = alpha ? &alpha[sy * src_w] : nullptr;
+			const pixel::native_t *src_row = image.row(sy, src_w).pixels;
+			const std::uint8_t *alpha_row = alpha ? image.row(sy, src_w).alpha : nullptr;
 #if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
 			if (landscapeRot_) {
 				for (int px = xa; px <= xb; px++) {
@@ -6021,15 +6069,15 @@ void Canvas::drawImageRounded(
 	for (int py = y0; py <= y1; py++) {
 		const int localY = py - dy;
 		const int sy = std::min((localY * src_h) / dst_h, src_h - 1);
+		const auto row = image.row(sy, src_w);
 		for (int px = x0; px <= x1; px++) {
 			const int localX = px - dx;
 			if (!insideRoundedImageRect(localX, localY, dst_w, dst_h, tl, tr, br, bl)) continue;
 			const int sx = std::min((localX * src_w) / dst_w, src_w - 1);
-			const int srcIndex = sy * src_w + sx;
 			if (alpha)
-				writePixelNativeAlpha(px, py, src[srcIndex], alpha[srcIndex]);
+				writePixelNativeAlpha(px, py, row.pixels[sx], row.alpha[sx]);
 			else
-				writePixelNative(px, py, src[srcIndex]);
+				writePixelNative(px, py, row.pixels[sx]);
 		}
 	}
 	markDirtyClipped(dx, dy, dx + dst_w - 1, dy + dst_h - 1);
@@ -6039,7 +6087,14 @@ void Canvas::drawImageTiledX(
 	const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h,
 	int dx, int dy, int width)
 {
-	if (!pixels_ || !src) return;
+	drawImageTiledX(ImageSource{src, alpha, nullptr}, src_w, src_h, dx, dy, width);
+}
+
+void Canvas::drawImageTiledX(ImageSource image, int src_w, int src_h,
+	int dx, int dy, int width)
+{
+	if (!pixels_ || !image) return;
+	const bool alpha = image.hasAlpha();
 	if (src_w <= 0 || src_h <= 0 || width <= 0) return;
 
 	const ClipRect *clip = &clipStack_[clipDepth_];
@@ -6068,7 +6123,7 @@ void Canvas::drawImageTiledX(
 			int src_x = (dest_x - dx) % src_w;
 			if (src_x < 0) src_x += src_w;
 			const int run_w = std::min(src_w - src_x, x1 - dest_x + 1);
-			const pixel::native_t *src_row = &src[src_y * src_w + src_x];
+			const pixel::native_t *src_row = image.row(src_y, src_w).pixels + src_x;
 #if GEA_EMBEDDED_DISPLAY_ROTATE_LANDSCAPE
 			if (landscapeRot_) {
 				if (!alpha && global_alpha == 255) {
@@ -6076,7 +6131,7 @@ void Canvas::drawImageTiledX(
 				} else if (!alpha) {
 					for (int i = 0; i < run_w; i++) rotBlend(dest_x + i, dest_y, src_row[i], global_alpha);
 				} else {
-					const std::uint8_t *alpha_row = &alpha[src_y * src_w + src_x];
+					const std::uint8_t *alpha_row = image.row(src_y, src_w).alpha + src_x;
 					for (int i = 0; i < run_w; i++) {
 						const std::uint8_t a = alpha_row[i];
 						if (a == 0) continue;
@@ -6095,7 +6150,7 @@ void Canvas::drawImageTiledX(
 			} else if (!alpha) {
 				for (int i = 0; i < run_w; i++) pixel::packed::blendPixel(dnib, dest_x + i, src_row[i], global_alpha);
 			} else {
-				const std::uint8_t *alpha_row = &alpha[src_y * src_w + src_x];
+				const std::uint8_t *alpha_row = image.row(src_y, src_w).alpha + src_x;
 				if (global_alpha == 255) {
 					int i = 0;
 					while (i < run_w) {
@@ -6126,7 +6181,7 @@ void Canvas::drawImageTiledX(
 			} else if (!alpha) {
 				for (int i = 0; i < run_w; i++) dst_row[i] = pixel::blendNative(src_row[i], dst_row[i], global_alpha);
 			} else {
-				const std::uint8_t *alpha_row = &alpha[src_y * src_w + src_x];
+				const std::uint8_t *alpha_row = image.row(src_y, src_w).alpha + src_x;
 				if (global_alpha == 255) {
 					int i = 0;
 					while (i < run_w) {

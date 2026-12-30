@@ -1,6 +1,6 @@
 #pragma once
 
-#include "pixel.h"
+#include "image_source.h"
 
 #include <cstdint>
 #include <utility>
@@ -57,7 +57,10 @@ struct ImageScaledVariant {
 };
 constexpr int kImageScaledVariants = 2;
 
+struct ImageStorage;
+
 struct ImageSlot {
+	ImageStorage *storage = nullptr;
 	int width = 0;
 	int height = 0;
 	int frameCount = 0;
@@ -119,7 +122,7 @@ public:
 	// during idle frames so a later first-draw (e.g. switching weather cities)
 	// doesn't bunch every decode into a single visible hitch.
 	bool materializeOneDeferred();
-	// Drop the decoded pixels of large deferred stills that nothing references
+	// Under PSRAM pressure, drop the least recently used unreferenced stills
 	// (no node, no recorded display command); the encoded bytes stay in flash,
 	// so the next draw decodes them again. A full-screen backdrop shown once at
 	// boot otherwise holds its framebuffer-sized decode for the life of the app.
@@ -155,6 +158,9 @@ public:
 	int currentFrame(int id) const;
 	bool advance(int id, int deltaMs);
 	const pixel::native_t *framePixels(int id, int frame) const;
+	// Renderers borrow this view and retain the slot across asynchronous replay.
+	ImageSource source(int id) const;
+	// Explicit contiguous access for callers that require a raw buffer.
 	const pixel::native_t *currentPixels(int id) const;
 	const std::uint8_t *currentAlpha(int id) const;
 	// Pins keep decoded pixels alive for nodes and retained render commands.
@@ -181,15 +187,16 @@ private:
 	int findFreeSlot(int preferredSlot) const;
 	int decodeWithHint(const std::uint8_t *data, int length, int preferredSlot, bool opaqueHint);
 	// Materializes a deferred decode in place (no-op when already decoded).
-	void materializeDeferred(int id) const;
+	void materializeDeferred(int id, bool allowPages = false) const;
+	void ensureContiguous(int id) const;
 	int decodeGif(ImageSlot &image, const std::uint8_t *data, int length);
-	int decodeStatic(ImageSlot &image, const std::uint8_t *data, int length, bool opaqueHint);
+	int decodeStatic(ImageSlot &image, const std::uint8_t *data, int length, bool opaqueHint, bool allowPages);
 	// Native JPEG backends, selected automatically when provided by the target.
 	int decodeJpegEsp(ImageSlot &image, const std::uint8_t *data, int length);
-	int decodeJpegTjpgd(ImageSlot &image, const std::uint8_t *data, int length);
 	int decodeNextGifFrame(ImageSlot &image);
 	// dispose() body without taking slotMutex_ (callers hold it).
 	void disposeLocked(int id);
+	void trimIdleLocked(std::size_t incoming);
 	static void releaseScaledVariants(ImageSlot &image);
 
  public:

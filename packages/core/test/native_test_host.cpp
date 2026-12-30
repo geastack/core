@@ -1096,8 +1096,7 @@ bool gea::platform::display::Display::present(const DisplayPresentCommand *comma
 					break;
 				case DisplayPresentCommandType::DrawImage:
 					gDisplayCanvas.setGlobalAlpha(command.drawImage.alpha);
-					gDisplayCanvas.drawImage(command.drawImage.pixels,
-				                         command.drawImage.alphaPixels,
+					gDisplayCanvas.drawImage({command.drawImage.pixels, command.drawImage.alphaPixels, command.imageRows},
 				                         command.drawImage.srcWidth,
 				                         command.drawImage.srcHeight,
 				                         command.drawImage.x,
@@ -1105,8 +1104,7 @@ bool gea::platform::display::Display::present(const DisplayPresentCommand *comma
 				break;
 			case DisplayPresentCommandType::DrawImageScaled:
 				gDisplayCanvas.setGlobalAlpha(command.drawImageScaled.alpha);
-				gDisplayCanvas.drawImage(command.drawImageScaled.pixels,
-				                         command.drawImageScaled.alphaPixels,
+				gDisplayCanvas.drawImage({command.drawImageScaled.pixels, command.drawImageScaled.alphaPixels, command.imageRows},
 				                         command.drawImageScaled.srcWidth,
 				                         command.drawImageScaled.srcHeight,
 				                         command.drawImageScaled.x,
@@ -1116,8 +1114,7 @@ bool gea::platform::display::Display::present(const DisplayPresentCommand *comma
 				break;
 			case DisplayPresentCommandType::DrawImageRotated90CW:
 				gDisplayCanvas.setGlobalAlpha(command.drawImageRotated90CW.alpha);
-				gDisplayCanvas.drawImageRotated90CW(command.drawImageRotated90CW.pixels,
-				                                    command.drawImageRotated90CW.alphaPixels,
+				gDisplayCanvas.drawImageRotated90CW({command.drawImageRotated90CW.pixels, command.drawImageRotated90CW.alphaPixels, command.imageRows},
 				                                    command.drawImageRotated90CW.srcWidth,
 				                                    command.drawImageRotated90CW.srcHeight,
 				                                    command.drawImageRotated90CW.x,
@@ -1127,8 +1124,7 @@ bool gea::platform::display::Display::present(const DisplayPresentCommand *comma
 				break;
 			case DisplayPresentCommandType::DrawImageTiledX:
 				gDisplayCanvas.setGlobalAlpha(command.drawImageTiledX.alpha);
-				gDisplayCanvas.drawImageTiledX(command.drawImageTiledX.pixels,
-				                               command.drawImageTiledX.alphaPixels,
+				gDisplayCanvas.drawImageTiledX({command.drawImageTiledX.pixels, command.drawImageTiledX.alphaPixels, command.imageRows},
 				                               command.drawImageTiledX.srcWidth,
 				                               command.drawImageTiledX.srcHeight,
 				                               command.drawImageTiledX.x,

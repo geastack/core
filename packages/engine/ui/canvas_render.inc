@@ -283,7 +283,7 @@ inline void blurMask(std::vector<std::uint8_t> &mask, int w, int h, MaskBounds &
 }
 } // namespace canvas2d
 
-template <class Read> static CanvasPattern snapshotPattern(int w, int h, const std::string &repeat, Read read)
+template <class Read> static CanvasPattern snapshotPattern(int w, int h, const std::string &repeat, Read read, int imageId = -1)
 {
 	if (!repeat.empty() && repeat != "repeat" && repeat != "repeat-x" && repeat != "repeat-y" && repeat != "no-repeat")
 	{
@@ -302,6 +302,15 @@ template <class Read> static CanvasPattern snapshotPattern(int w, int h, const s
 	t.height = h;
 	t.repeatX = repeat != "repeat-y" && repeat != "no-repeat";
 	t.repeatY = repeat != "repeat-x" && repeat != "no-repeat";
+	// Paged stills are immutable. Pin them instead of expanding a whole
+	// poster into double-precision colors. Mutable sources need a snapshot.
+	if (imageId >= 0) {
+		t.owner = gea::framework::graphics::ImageReference(imageId);
+		if (t.owner.id() < 0) return {};
+		t.source = gea::framework::graphics::ImageStore::instance().source(imageId);
+		if (!t.source) return {};
+		return p;
+	}
 	t.texels.reserve(std::size_t(w) * h);
 	for (int y = 0; y < h; y++)
 		for (int x = 0; x < w; x++)
@@ -311,19 +320,19 @@ template <class Read> static CanvasPattern snapshotPattern(int w, int h, const s
 CanvasPattern CanvasRenderingContext2D::createPattern(int id, const std::string &repeat)
 {
 	auto &store = gea::framework::graphics::ImageStore::instance();
-	auto pixels = store.currentPixels(id);
-	auto alpha = store.currentAlpha(id);
-	if (!pixels)
+	auto source = store.source(id);
+	if (!source)
 		return {};
 	int w = store.width(id);
 	return snapshotPattern(w, store.height(id), repeat,
 						   [&](int x, int y)
 						   {
-							   auto value = canvas2d::Color::native(pixels[y * w + x]);
-							   if (alpha)
-								   value.a = alpha[y * w + x] / 255.;
+							   const auto row = source.row(y, w);
+							   auto value = canvas2d::Color::native(row.pixels[x]);
+							   if (row.alpha)
+								   value.a = row.alpha[x] / 255.;
 							   return value;
-						   });
+						   }, source.rows ? id : -1);
 }
 CanvasPattern CanvasRenderingContext2D::createPattern(NodeHandle source, const std::string &repeat)
 {
@@ -472,7 +481,7 @@ static void filterColor(canvas2d::Color &color, const CanvasFilterStep &step)
 
 void CanvasRenderingContext2D::paintBitmap(const CanvasBitmap &image, bool deviceBitmap)
 {
-	if (!image.pixels || image.width <= 0 || image.height <= 0 || !image.w || !image.h)
+	if (!image.source() || image.width <= 0 || image.height <= 0 || !image.w || !image.h)
 		return;
 	Path2D rect;
 	rect.rect(image.x, image.y, image.w, image.h);
@@ -738,10 +747,10 @@ void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bo
 		const double u = im.sx + (p.x - im.x) / im.w * (im.sw ? im.sw : im.width);
 		const double v = im.sy + (p.y - im.y) / im.h * (im.sh ? im.sh : im.height);
 		auto fetch = [&](int col, int row) {
-			const auto i = std::size_t(row) * im.width + col;
-			auto texel = Color::native(im.pixels[i]);
-			if (im.alpha)
-				texel.a = im.alpha[i] / 255.;
+			const auto scan = im.source().row(row, im.width);
+			auto texel = Color::native(scan.pixels[col]);
+			if (scan.alpha)
+				texel.a = scan.alpha[col] / 255.;
 			return texel;
 		};
 		if (!im.glyph && paint.imageSmoothingEnabled && (im.sw || im.w != im.width || im.h != im.height))
@@ -968,11 +977,7 @@ void CanvasRenderingContext2D::paintPath(const svg::Path &path, bool outline, bo
 			const int bottom = int(std::min(std::ceil(end), double(h)));
 			if (bottom <= top)
 				return;
-			svg::fillCoverage(raster, row, edges, 0, 0, w, h, evenOdd, 1, emit,
-							  [&](int y, int x, int n, std::uint8_t cov) {
-								  std::memset(row.data() + x, cov, n);
-								  emit(y, x, row.data() + x, n);
-							  }, top, bottom);
+			svg::fillCoverageBytes(raster, row, edges, 0, 0, w, h, evenOdd, 1, emit, top, bottom);
 		};
 		if (shadow && !bitmap && !gradient && solid.a == 1 && paint.blur >= 1 &&
 			paint.blur <= std::max(width, height) && box && x0 == std::floor(x0) && x1 == std::floor(x1) &&

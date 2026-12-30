@@ -23,6 +23,7 @@
 #include "ui/svg_element.h"
 #include "ui/tree_internal.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -171,6 +172,31 @@ void geometryTests()
 		check(p.kind == svg::PaintKind::Color && p.color.r == 1 && p.color.g == 2 && p.color.b == 3 && std::abs(p.color.a - 128) <= 2,
 		      "paint encoding round-trips colour and alpha");
 		check(svg::decodePaint(svg::encodePaint(svg::parsePaint("#fff"))).color.a == 255, "opaque stays opaque");
+	}
+	// Canvas uses the same byte sink for ordinary fills and clipped shadow
+	// masks. Check long spans, short edge runs and partial raster strips.
+	{
+		const auto shape = parse("M14.25 1.5 L152.75 3 L142 77.5 L9.5 68 Z M42 20 H82 V55 H42 Z");
+		svg::EdgeList edges;
+		svg::buildEdges(shape.contours, edges);
+		svg::Rasterizer r;
+		svg::ScratchVector<std::uint8_t> row;
+		constexpr int width = 151, height = 80, left = 7, top = 17, bottom = 63;
+		std::vector<std::uint8_t> expected(width * height), actual(expected.size());
+		svg::fillCoverage(r, row, edges, left, 0, left + width, height, true, 1,
+			[&](int y, int x, const std::uint8_t *cov, int n) {
+				if (y >= top && y < bottom) std::copy_n(cov, n, expected.data() + y * width + x - left);
+			},
+			[&](int y, int x, int n, std::uint8_t cov) {
+				if (y >= top && y < bottom) std::fill_n(expected.data() + y * width + x - left, n, cov);
+			});
+		svg::fillCoverageBytes(r, row, edges, left, 0, left + width, height, true, 1,
+			[&](int y, int x, const std::uint8_t *cov, int n) {
+				check(y >= top && y < bottom, "coverage respects vertical clip");
+				std::copy_n(cov, n, actual.data() + y * width + x - left);
+			}, top, bottom);
+		check(actual == expected && actual[30 * width + 20] == 255 && !actual[30 * width + 50],
+		      "clipped byte coverage matches unclipped spans and antialiased edges");
 	}
 	// Rasterizer: exact area for axis-aligned and fractional rectangles.
 	{

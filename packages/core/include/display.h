@@ -1,6 +1,6 @@
 #pragma once
 
-#include "pixel.h"
+#include "image_source.h"
 
 #include <cstdint>
 #include <cstddef>
@@ -240,6 +240,7 @@ struct DisplayPresentCommand {
 			uint8_t alpha;
 		} fillText;
 	};
+	const gea::framework::graphics::ImageRow *imageRows = nullptr;
 };
 
 // Inclusive rect, half-open is fine if x1 < x0 (treated as empty by the

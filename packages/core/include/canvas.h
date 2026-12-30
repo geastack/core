@@ -1,6 +1,6 @@
 #pragma once
 
-#include "pixel.h"
+#include "image_source.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -264,6 +264,7 @@ public:
 	// Image sources are native_t (same format as the framebuffer for this
 	// target), so blits are a native copy/blend with no per-pixel conversion.
 	void drawImage(const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h, int dx, int dy);
+	void drawImage(ImageSource image, int src_w, int src_h, int dx, int dy);
 #if GEA_PIXEL_STORAGE_PACKED
 	// Blit a packed source (a grayscale canvas surface, stored in the same
 	// sub-byte packing as the framebuffer) straight in — a direct same-depth
@@ -272,11 +273,19 @@ public:
 #endif
 	void drawImage(const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h,
 	               int dx, int dy, int dst_w, int dst_h, bool pixelDouble = false, bool bilinearBlocks = false);
+	void drawImage(ImageSource image, int src_w, int src_h,
+	               int dx, int dy, int dst_w, int dst_h, bool pixelDouble = false, bool bilinearBlocks = false);
 	void drawImageRotated90CW(const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h,
+	                          int dx, int dy, int dst_w, int dst_h);
+	void drawImageRotated90CW(ImageSource image, int src_w, int src_h,
 	                          int dx, int dy, int dst_w, int dst_h);
 	void drawImageRounded(const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h,
 	                      int dx, int dy, int dst_w, int dst_h, int tl, int tr, int br, int bl);
+	void drawImageRounded(ImageSource image, int src_w, int src_h,
+	                      int dx, int dy, int dst_w, int dst_h, int tl, int tr, int br, int bl);
 	void drawImageTiledX(const pixel::native_t *src, const std::uint8_t *alpha, int src_w, int src_h,
+	                     int dx, int dy, int width);
+	void drawImageTiledX(ImageSource image, int src_w, int src_h,
 	                     int dx, int dy, int width);
 	// Blend one logical row of anti-aliased coverage: pixel x0+i receives
 	// `color` at coverage[i] (0..255, scaled by global alpha). Honours the clip,

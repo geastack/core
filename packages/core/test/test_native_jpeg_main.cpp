@@ -16,26 +16,50 @@
 #endif
 #include <fstream>
 #include <iterator>
+#include <string>
 #include <unordered_map>
 #include <vector>
+
+extern "C" int gea_image_stats(char *, std::size_t);
+
+static unsigned imageCounter(const std::string &key) {
+    char fields[320];
+    const int n = gea_image_stats(fields, sizeof(fields));
+    assert(n > 0 && n < int(sizeof(fields)));
+    const std::string snapshot = " " + std::string(fields);
+    const auto offset = snapshot.find(" " + key + "=");
+    assert(offset != std::string::npos);
+    return std::stoul(snapshot.substr(offset + key.size() + 2));
+}
 
 namespace {
 std::unordered_map<void *, std::size_t> allocations;
 std::size_t liveBytes = 0, peakBytes = 0;
+std::size_t largestBlock = SIZE_MAX;
+int largeBudget = -1;
 int prepareCalls = 0, decompCalls = 0, failureMode = 0;
 std::vector<unsigned char> decodedRgb;
 // Hardware-independent ROM callback fixture. stb prepares the fixture before
 // allocation accounting starts; jd_decomp then emits ROM-shaped MCU blocks.
-constexpr int width = 410, height = 502;
+int width = 410, height = 502;
 #if GEA_EMBEDDED_ESP_JPEG
 int espFailureMode = 1, espOpenCalls = 0, espCloseCalls = 0;
 jpeg_pixel_format_t espOutputFormat{};
 #endif
 }
 
+static std::size_t capacity = SIZE_MAX;
+namespace gea::framework::graphics {
+unsigned heapProbes = 0;
+std::size_t testLargestImageBlock() { ++heapProbes; return largestBlock; }
+std::size_t testFreeImageRam() { return capacity > liveBytes ? capacity - liveBytes : 0; }
+}
+
 namespace gea::framework::memory {
 void *Allocator::allocatePreferSpiram(std::size_t bytes, std::size_t alignment)
 {
+    if (bytes > largestBlock || (largeBudget == 0)) return nullptr;
+    if (largeBudget > 0 && bytes >= 1024) --largeBudget;
     void *p = nullptr;
 #if defined(_WIN32)
     // The Windows CRT has no posix_memalign; its aligned blocks go back
@@ -200,5 +224,124 @@ int main(int argc, char **argv)
     }
     std::puts("PASS: SIMD API direct RGB565, dimensions/alignment/endian, all error paths close/free and fall back to ROM");
 #endif
+    // Change the header and the mock MCU source together. No full-size
+    // pixel allocation is allowed, even on the first frame.
+    failureMode = 0;
+#if GEA_EMBEDDED_ESP_JPEG
+    espFailureMode = 0;
+#endif
+    namespace graphics = gea::framework::graphics;
+    std::size_t sof = 0;
+    while (sof + 9 < jpeg.size() && !(jpeg[sof] == 0xff && jpeg[sof + 1] == 0xc0)) ++sof;
+    assert(sof + 9 < jpeg.size());
+    auto load = [&] { return images.decodeDeferred(jpeg.data(), static_cast<int>(jpeg.size())); };
+    const unsigned flat = imageCounter("flat"), retries = imageCounter("retries");
+    const unsigned paged = imageCounter("paged"), failed = imageCounter("failed");
+    const unsigned large = imageCounter("large"), initialAllocs = imageCounter("allocs");
+    const int fast = load();
+    const int before = prepareCalls;
+    assert(images.source(fast).pixels && !images.source(fast).rows);
+#if GEA_EMBEDDED_ESP_JPEG
+    assert(prepareCalls == before);
+#else
+    assert(prepareCalls == before + 1);
+#endif
+    assert(imageCounter("flat") == flat + 1 && imageCounter("retries") == retries);
+    assert(imageCounter("last_bytes") == width * height * sizeof(pixel::native_t));
+    assert(imageCounter("allocs") > initialAllocs);
+    images.dispose(fast);
+    largestBlock = 32768;
+    int id = load();
+    largeBudget = 3;
+    assert(!images.source(id));
+    assert(imageCounter("retries") == retries + 1 && imageCounter("paged") == paged);
+    assert(imageCounter("failed") == failed + 1);
+    assert(liveBytes == 0);
+    largeBudget = -1;
+    assert(images.source(id).rows);
+    images.dispose(id);
+    assert(liveBytes == 0);
+    int previous = -1;
+    auto other = jpeg;
+    for (int i = 0; i < 20; ++i) {
+        width = 301 + (i * 43) % 110;
+        height = i == 0 ? width : 341 + (i * 71) % 162;
+        auto &src = i % 2 ? jpeg : other;
+        src[sof + 5] = height >> 8;
+        src[sof + 6] = height & 255;
+        src[sof + 7] = width >> 8;
+        src[sof + 8] = width & 255;
+        id = images.decodeDeferred(src.data(), static_cast<int>(src.size()));
+        assert(id >= 0 && images.retain(id));
+        assert(images.source(id).rows);
+        const auto view = images.source(id);
+        assert(!view.pixels && !view.hasAlpha());
+        for (int y = 0; y < height; ++y) {
+            const auto row = view.row(y, width);
+            for (int x = 0; x < width; ++x) {
+                const auto *c = decodedRgb.data() + (y * width + x) * 3;
+                assert(row.pixels[x] == pixel::fromRgb888(c[0], c[1], c[2]));
+            }
+        }
+        if (width == height) {
+            assert(images.rotate90(id));
+            for (int y = 0; y < height; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    const auto *c = decodedRgb.data() + (x * width + width - 1 - y) * 3;
+                    assert(view.row(y, width).pixels[x] == pixel::fromRgb888(c[0], c[1], c[2]));
+                }
+            }
+        }
+        if (previous >= 0) images.release(previous);
+        images.dispose(id);
+        images.releaseIdleDecodes();
+        assert(images.idForPixels(view.identity()) == id);
+        previous = id;
+    }
+    assert(imageCounter("flat") == flat + 1);
+    assert(imageCounter("retries") == retries + 22 && imageCounter("paged") == paged + 21);
+    assert(imageCounter("failed") == failed + 1 && imageCounter("large") == large + 22);
+    assert(imageCounter("decode_us") >= imageCounter("large_us"));
+    images.release(previous);
+    const auto evicted = imageCounter("evicted");
+    const int idle = load(), recent = load(), pinned = load();
+    assert(images.source(idle).rows);
+    images.releaseIdleDecodes();
+    largestBlock = SIZE_MAX;
+    assert(images.source(recent).pixels && images.retain(pinned) && images.source(pinned).pixels);
+    images.releaseIdleDecodes();
+    images.releaseIdleDecodes();
+    assert(imageCounter("evicted") == evicted);
+    const auto decoded = imageCounter("flat");
+    capacity = liveBytes + 1400 * 1024;
+    const auto probes = graphics::heapProbes;
+    for (int i = 0; i < 16; ++i) images.releaseIdleDecodes();
+    assert(graphics::heapProbes == probes + 1);
+    largestBlock = 256 * 1024; // ample total free, but no large canvas block
+    images.releaseIdleDecodes();
+    assert(imageCounter("evicted") == evicted + 1);
+    assert(images.source(recent).pixels && imageCounter("flat") == decoded);
+    largestBlock = SIZE_MAX;
+    capacity = 0;
+    images.releaseIdleDecodes(); // recent was drawn, pinned is still referenced
+    assert(imageCounter("evicted") == evicted + 1);
+    images.releaseIdleDecodes();
+    assert(imageCounter("evicted") == evicted + 2);
+    assert(images.source(pinned).pixels && imageCounter("flat") == decoded);
+    images.release(pinned);
+    capacity = SIZE_MAX;
+    assert(images.source(idle).pixels && imageCounter("flat") == decoded + 1);
+    images.releaseIdleDecodes();
+    capacity = liveBytes + 768 * 1024;
+    assert(images.source(recent).pixels); // make room before materializing
+    assert(imageCounter("evicted") == evicted + 3);
+    images.dispose(idle);
+    images.dispose(recent);
+    images.dispose(pinned);
+    std::puts("PASS: idle cache retains flat and paged stills, trims oldest first and protects live pixels");
+    std::puts("PASS: image stats distinguish flat decodes, retries, failures, evictions and cache hits");
+    assert(liveBytes == 0 && allocations.empty());
+    images.disposeEverything();
+    std::puts("PASS: 20 mixed-size images, 32 KiB maximum block, pixel equality, partial failure, retry and pinning");
     std::puts("PASS: native JPEG dimensions/colour/edge blocks, unsupported and interrupted decode fallback, no leaks");
 }

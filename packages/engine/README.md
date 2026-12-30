@@ -77,6 +77,59 @@ testing even when such instructions are absent from the source analysis.
 `packages/core/test/run-renderer-features.sh` compares enabled/pruned rendering
 and verifies that pruned cache storage symbols are absent from the binary.
 
+## Image storage and rendering
+
+Use `ImageStore::source(id)` for drawing. Keep an `ImageReference` while a
+recorded command holds the view. Read a scanline with `source.row(y, width)`
+before the inner pixel loop. Only pass `source.pixels` to a hardware blitter
+when it is non-null. Requesting `currentPixels` on a paged image can require a
+second, contiguous copy.
+
+On ESP32-S3, the streaming PNG and baseline JPEG decoders first try contiguous
+storage. If a pixel or alpha plane cannot be allocated, rendering retries with
+whole-row pages of up to 64 KiB. Failed page allocations halve the row count.
+Raw pointer requests still require a contiguous buffer. The renderer sees the image only after all pages decode.
+The row index costs eight bytes per scanline on this target. Accelerated JPEG
+decoding keeps its direct output when the allocation succeeds.
+
+From the repository root, `GEA_IMAGE_BENCH=1 bash packages/core/test/run-image-lifetime.sh`
+compares flat and paged output and reports median host CPU time per draw.
+These timings exclude decoding and display transfer.
+
+### Decoded still cache
+
+On ESP, deferred images keep their decoded pixels across frames. Before a
+deferred decode, Engine budgets for the incoming native pixels and potential
+alpha plane plus 768 KiB of free PSRAM. It checks again at the frame boundary.
+When less than 1.5 MiB would remain, Engine also checks for a contiguous
+512 KiB block to accommodate linear buffers such as canvas pixels. A healthy
+block measurement can be reused for 15 frames if free space is unchanged.
+Engine releases the longest-idle eligible image of at least 64 KiB first
+and rechecks the heap after each release. Smaller images are reclaimed only
+if the total reserve is still low. The reserve is a target. Live images cannot be
+evicted, and unrelated allocations can consume memory between checks.
+
+Only images that can be reconstructed from their encoded bytes are eligible.
+References and pixel reads in the current frame protect both linear and paged
+images. Eviction releases scaled variants along with the base image. A later
+draw decodes it again. Disposing an image still releases it normally.
+
+### Image counters
+
+On ESP firmware with device control, run `gea devctl imagestats --board <alias>`
+before and after the operation. Read deltas between idle samples. Counters are
+global since boot and wrap at 32 bits. Cache hits do not count as decodes.
+
+- `flat` and `paged` count successful still decodes by output layout. `retries`
+  counts attempts to switch to pages, including attempts that fail. `failed`
+  counts unsuccessful still decodes and `evicted` counts idle releases.
+- `decode_us` includes allocation and retries. `allocs` and `alloc_us` cover
+  ImageMemory allocation calls, including failed requests and scratch buffers.
+  These totals overlap and should not be added together.
+- `large` and `large_us` count and time successful decodes with a native pixel
+  plane of at least 128 KiB. `last_bytes`, `last_us` and `last_end_us` describe
+  the latest such decode, with its end timestamp on the device clock.
+
 ## Native JPEG decoding
 
 ESP targets that link Espressif's `esp_new_jpeg` component automatically use it

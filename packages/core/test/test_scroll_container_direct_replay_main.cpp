@@ -215,7 +215,7 @@ static void compositedImageRows()
 	append(DisplayCommandType::FillRect,0,0,192,128)->fill = {0,0,192,128,0x86a8};
 	for (int x : {-11, 80}) {
 		auto *art = append(DisplayCommandType::BlitImageScaled,x,7,111,113);
-		art->scaledBlit = {image.data(),nullptr,160,160,static_cast<int16_t>(x),7,111,113,0,0,0,0};
+		art->scaledBlit = {{image.data(),nullptr,nullptr},160,160,static_cast<int16_t>(x),7,111,113,0,0,0,0};
 		append(DisplayCommandType::SetAlpha,0,0,192,128)->alpha.alpha = x<0 ? 89 : 137;
 		append(DisplayCommandType::FillRect,x,7,111,113)->fill = {static_cast<int16_t>(x),7,111,113,0x0187};
 		append(DisplayCommandType::SetAlpha,0,0,192,128)->alpha.alpha = 255;
@@ -271,7 +271,7 @@ static void compositedImageRows()
 		append(DisplayCommandType::SetAlpha,0,0,320,128)->alpha.alpha = opacity;
 		append(DisplayCommandType::PushClip,109,23,70,83)->clip = {109,23,70,83,-1};
 		auto *cover = append(DisplayCommandType::BlitImageScaled,91,16,97,96);
-		cover->scaledBlit = {image.data(),nullptr,160,160,91,16,97,96,0,0,0,0};
+		cover->scaledBlit = {{image.data(),nullptr,nullptr},160,160,91,16,97,96,0,0,0,0};
 		append(DisplayCommandType::PopClip,0,0,320,128);
 		append(DisplayCommandType::SetAlpha,0,0,320,128)->alpha.alpha = 255;
 		list.replay();
