@@ -203,6 +203,15 @@ function lowerMember(context: StoreMethodLowerContext, expr: Extract<GeaIrStoreE
   if (path === 'Display.supportedPixelFormats' || path === 'display.supportedPixelFormats' || path === '__gea_Display.supportedPixelFormats') {
     return 'gea::host::Display.supportedPixelFormats()'
   }
+  if (path === 'Display.cornerRadius' || path === 'display.cornerRadius' || path === '__gea_Display.cornerRadius') {
+    return 'gea::host::Display.cornerRadius()'
+  }
+  if (path === 'Display.palette' || path === 'display.palette' || path === '__gea_Display.palette') {
+    return 'gea::detail::hostArrayResult(gea::host::Display.palette())'
+  }
+  if (path === 'Display.refreshTime' || path === 'display.refreshTime' || path === '__gea_Display.refreshTime') {
+    return 'gea::host::Display.refreshTime()'
+  }
   if (path === 'Display.safeAreaInsets' || path === 'display.safeAreaInsets' || path === '__gea_Display.safeAreaInsets') {
     return 'gea::host::Display.safeAreaInsets()'
   }

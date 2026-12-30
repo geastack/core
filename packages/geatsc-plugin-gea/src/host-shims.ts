@@ -2163,6 +2163,9 @@ export function createGeaHostShims(): HostShimDefinitions {
             pixelFormat: "gea::host::Display.pixelFormat",
             panelPixelFormat: "gea::host::Display.panelPixelFormat",
             supportedPixelFormats: "gea::host::Display.supportedPixelFormats",
+            cornerRadius: "gea::host::Display.cornerRadius",
+            palette: "gea::detail::hostArrayResult(gea::host::Display.palette())",
+            refreshTime: "gea::host::Display.refreshTime",
             safeAreaInsets: "gea::host::Display.safeAreaInsets",
           },
           display: {
@@ -2177,6 +2180,9 @@ export function createGeaHostShims(): HostShimDefinitions {
             pixelFormat: "gea::host::Display.pixelFormat",
             panelPixelFormat: "gea::host::Display.panelPixelFormat",
             supportedPixelFormats: "gea::host::Display.supportedPixelFormats",
+            cornerRadius: "gea::host::Display.cornerRadius",
+            palette: "gea::detail::hostArrayResult(gea::host::Display.palette())",
+            refreshTime: "gea::host::Display.refreshTime",
             safeAreaInsets: "gea::host::Display.safeAreaInsets",
           },
           __gea_Display: {
@@ -2191,6 +2197,9 @@ export function createGeaHostShims(): HostShimDefinitions {
             pixelFormat: "gea::host::Display.pixelFormat",
             panelPixelFormat: "gea::host::Display.panelPixelFormat",
             supportedPixelFormats: "gea::host::Display.supportedPixelFormats",
+            cornerRadius: "gea::host::Display.cornerRadius",
+            palette: "gea::detail::hostArrayResult(gea::host::Display.palette())",
+            refreshTime: "gea::host::Display.refreshTime",
             safeAreaInsets: "gea::host::Display.safeAreaInsets",
           },
           Accelerometer: {
@@ -2256,6 +2265,8 @@ export function createGeaHostShims(): HostShimDefinitions {
             "pixelFormat",
             "panelPixelFormat",
             "supportedPixelFormats",
+            "cornerRadius",
+            "refreshTime",
             "safeAreaInsets",
           ],
           display: [
@@ -2270,6 +2281,8 @@ export function createGeaHostShims(): HostShimDefinitions {
             "pixelFormat",
             "panelPixelFormat",
             "supportedPixelFormats",
+            "cornerRadius",
+            "refreshTime",
             "safeAreaInsets",
           ],
           __gea_Display: [
@@ -2284,6 +2297,8 @@ export function createGeaHostShims(): HostShimDefinitions {
             "pixelFormat",
             "panelPixelFormat",
             "supportedPixelFormats",
+            "cornerRadius",
+            "refreshTime",
             "safeAreaInsets",
           ],
         },

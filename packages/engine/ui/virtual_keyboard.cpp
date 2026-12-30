@@ -382,14 +382,8 @@ const RowDef *rowsForMode(Mode mode)
 // Physical display geometry, independent of the app's safe area.
 int panelRadius()
 {
-#if defined(GEA_EMBEDDED_DISPLAY_ROUND) && GEA_EMBEDDED_DISPLAY_ROUND
 	Tree &tree = Tree::instance();
-	return std::min(tree.mountedWidth(), tree.mountedHeight()) / 2;
-#elif defined(GEA_EMBEDDED_DISPLAY_CORNER_RADIUS)
-	return GEA_EMBEDDED_DISPLAY_CORNER_RADIUS;
-#else
-	return 0;
-#endif
+	return displayCornerRadius(tree.mountedWidth(), tree.mountedHeight());
 }
 
 int bottomInset()
