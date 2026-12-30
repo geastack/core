@@ -67,6 +67,50 @@ export function geaAppleNativeModuleAliases(options = {}) {
   return aliases
 }
 
+// three.js's browser-only modules, by their place under three/src, and the
+// option naming the native module that replaces each.
+const NATIVE_THREE_MODULES = new Map([
+  ['utils.js', 'threeUtilsModule'],
+  ['renderers/webgl/WebGLAnimation.js', 'threeWebGLAnimationModule'],
+  ['renderers/webxr/WebXRManager.js', 'threeWebXRManagerModule'],
+])
+
+// The replacements geaAppleNativeModuleAliases makes by specifier, made by
+// file: an alias sees only `../utils.js`, which is as likely an application's
+// own module as three's. Here an import counts only when it comes from three's
+// sources and names three's file. `./utils.js` is left alone, as it is there.
+// A copy of three under another name or in the app's own folder counts too: it
+// is known by its files.
+export function geaNativeThreePlugin(options = {}) {
+  const threeSrcDir = options.threeSrcDir ? posix(options.threeSrcDir) : ''
+  const copies = new Map()
+  const isThreeSrcDir = (dir) => {
+    if (dir === threeSrcDir || dir.endsWith('/node_modules/three/src')) return true
+    if (!copies.has(dir)) copies.set(dir, ['Three.js', 'renderers/WebGLRenderer.js'].every((file) => fs.existsSync(path.join(dir, file))))
+    return copies.get(dir)
+  }
+  return {
+    name: 'gea-native-three',
+    enforce: 'pre',
+    resolveId: {
+      filter: { id: /^(?:(?:\.\.\/)+utils|\.\/webgl\/WebGLAnimation|\.\/webxr\/WebXRManager)\.js$/ },
+      handler(source, importer) {
+        if (!importer) return null
+        const from = posix(normalizeModuleId(importer))
+        const target = path.posix.join(path.posix.dirname(from), source)
+        for (const [file, option] of NATIVE_THREE_MODULES) {
+          if (target.endsWith('/' + file) && isThreeSrcDir(target.slice(0, -file.length - 1))) return options[option] || null
+        }
+        return null
+      },
+    },
+  }
+}
+
+function posix(file) {
+  return file.split(path.sep).join('/')
+}
+
 // An app that opts into @geastack/gea-threejs (three.js ported to strictly
 // typed TypeScript, with a native software renderer) by setting
 // `"gea": { "geaThreejs": true }` gets three's import surface redirected to
