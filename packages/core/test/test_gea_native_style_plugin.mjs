@@ -9,7 +9,11 @@ import { geaNativeStylePlugin } from '../scripts/gea-native-style-plugin.mjs'
 const root = fileURLToPath(new URL('..', import.meta.url))
 const pkg = path.join(root, 'node_modules/@geajs/core')
 const runtimeEntry = path.join(pkg, 'src/index.ts')
-assert.equal(JSON.parse(fs.readFileSync(path.join(pkg, 'package.json'), 'utf8')).version, '1.5.1')
+const { dependencies } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
+for (const name of ['@geajs/core', '@geajs/vite-plugin']) {
+  const installed = JSON.parse(fs.readFileSync(path.join(root, 'node_modules', name, 'package.json'), 'utf8'))
+  assert.equal(installed.version, dependencies[name], name + ' must match the exact package pin')
+}
 const result = await build({
   configFile: false, root, logLevel: 'error',
   plugins: [geaNativeStylePlugin({ runtimeEntry }), {
@@ -52,4 +56,4 @@ const ir = JSON.parse(irAsset.source)
 assert.deepEqual(ir.components[0].template.slots[0].exprObjectFields.map(({ name, expr }) => [name, expr]), [
   ['width', 'this.width'], ['height', '150'], ['left', '`${this.width}px`'],
 ])
-console.log('Gea 1.5.1: native serializer and JSX IR preserve raw values; standalone browser serializer adds px')
+console.log('Native serializer and JSX IR preserve raw values and the browser serializer adds px')
