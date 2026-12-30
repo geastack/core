@@ -6,7 +6,7 @@ import process from 'node:process'
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { resolveAppGeaVitePlugin } from './gea-vite-plugin-resolution.mjs'
+import { resolveGeaToolchain } from './gea-vite-plugin-resolution.mjs'
 import { resolveGeaBuildTarget } from './gea-build-target.mjs'
 import { inlineJsonImports, transformGeaEmbeddedCompatSource } from './gea-embedded-compat-transform.mjs'
 import { SpreadPropsError, writeOutSpreadProps } from './gea-embedded-compat-spread-props.mjs'
@@ -635,7 +635,7 @@ function resolveGeaThreeAliasModules(appDir) {
 }
 
 function writeCompatViteConfig({ configPath, compatSrcDir, appDir, stagedAppDir, entry, viteOutDir, geaIrPath, appleNative, moduleGraphOutDir, envDefines, lottieDir }) {
-  const geaPluginResolved = resolveAppGeaVitePlugin(appDir, corePackageJson)
+  const { plugin: geaPluginResolved, owner: geaOwner } = resolveGeaToolchain(appDir, corePackageJson)
   const engineComponentsPath = path.join(engineRoot, 'components/index.ts')
   const engineComponentSubpath = path.join(engineRoot, 'components/$1')
   const elementsPath = path.join(elementsRoot, 'components/index.ts')
@@ -666,7 +666,7 @@ function writeCompatViteConfig({ configPath, compatSrcDir, appDir, stagedAppDir,
   // proxy derefs). From source, everything is typed and lowers natively, exactly
   // like the third-party libraries an app imports. The env var still wins when explicitly set;
   // otherwise follow ordinary package resolution, including hoisted installs.
-  const compilerRuntimeEntry = process.env.GEA_COMPILER_RUNTIME_SOURCE || resolveCompilerRuntimeEntry([appDir, coreRoot])
+  const compilerRuntimeEntry = process.env.GEA_COMPILER_RUNTIME_SOURCE || resolveCompilerRuntimeEntry([geaOwner, coreRoot])
   const compilerRuntimeAlias = compilerRuntimeEntry && fs.existsSync(compilerRuntimeEntry)
     ? `      { find: new RegExp('^@geajs/core$'), replacement: ${q(compilerRuntimeEntry)} },\n`
     : ''
