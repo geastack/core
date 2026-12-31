@@ -18,6 +18,7 @@
     "*.cpp",
     "*.h",
     "host",
+    "gpu",
     "include",
     "services"
   ],
