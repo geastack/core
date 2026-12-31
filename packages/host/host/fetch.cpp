@@ -10,6 +10,7 @@
 #endif
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -385,12 +386,11 @@ class FetchHost {
   }
 };
 
-// Streaming multipart upload over a RAW TLS socket (esp_tls), NOT esp_http_client:
-// its manual open/write streaming-POST path leaves the socket stuck in EINPROGRESS
-// on this IDF/board (every write poll-fails "Connection already in progress"). This
-// mirrors the proven pala_note reference (WiFiClientSecure): connect, write the
-// request line + headers + `prefix` + the file streamed in 4 KB chunks off disk +
-// `suffix`, then read + de-chunk the response. The file never sits in RAM.
+// Streaming upload over a raw socket (esp_tls: TLS for https, plain TCP for
+// http) and not esp_http_client, whose manual open/write path leaves the socket
+// in EINPROGRESS, so that every write fails with "Connection already in
+// progress". Writes the request head, `prefix`, the file in 2 KB chunks and
+// `suffix`, then reads and de-chunks the response. The file never sits in RAM.
 class UploadStreamer {
  public:
   // Write all `len` bytes, tolerating partial writes and TLS WANT_READ/WANT_WRITE
@@ -446,23 +446,29 @@ class UploadStreamer {
 
   static gea::host::FetchResponse upload(const std::string &url, const std::string &authorization,
                                          const std::string &contentType, const std::string &prefix,
-                                         const std::string &filePath, const std::string &suffix) {
+                                         const std::string &filePath, const std::string &suffix,
+                                         const gea::host::FetchUploadInit &init) {
     gea::host::FetchResponse result{};
     result.ok = false;
     result.status = 0;
+    // A URL or a request head this cannot send is refused before connecting.
+    gea::host::fetch_upload::Target target;
+    std::vector<std::pair<std::string, std::string>> checkedHeaders;
+    if (!gea::host::fetch_upload::parseUrl(url, target) ||
+        !gea::host::fetch_upload::requestHeaders(authorization, contentType, init, checkedHeaders)) {
+      ESP_LOGE("gea::host::fetch", "uploadFile: refused a URL, method or header it cannot send");
+      result.status = -13;
+      return result;
+    }
+    const std::string &host = target.host;
+    // The log names the host and path, never the query: a presigned URL's
+    // query is its credential.
+    const std::string where = host + target.path.substr(0, target.path.find('?'));
     if (!gea::framework::network::online()) {
-      ESP_LOGW("gea::host::fetch", "uploadFile(%s) skipped: no network connection", url.c_str());
+      ESP_LOGW("gea::host::fetch", "uploadFile(%s) skipped: no network connection", where.c_str());
       result.status = -10;  // WiFi link down (e.g. dropped during a prior upload)
       return result;
     }
-
-    // Split url -> host + path (https://host/path...).
-    const std::size_t scheme = url.find("://");
-    const std::size_t hostStart = scheme == std::string::npos ? 0 : scheme + 3;
-    const std::size_t pathStart = url.find('/', hostStart);
-    const std::string host =
-        url.substr(hostStart, pathStart == std::string::npos ? std::string::npos : pathStart - hostStart);
-    const std::string path = pathStart == std::string::npos ? "/" : url.substr(pathStart);
 
     FILE *f = std::fopen(filePath.c_str(), "rb");
     if (!f) {
@@ -485,8 +491,9 @@ class UploadStreamer {
     gea::host::uploadProgressReset(contentLength);
 
     esp_tls_cfg_t cfg = {};
+    cfg.is_plain_tcp = !target.tls;
 #if GEA_EMBEDDED_ENABLE_HTTPS
-    cfg.crt_bundle_attach = esp_crt_bundle_attach;
+    if (target.tls) cfg.crt_bundle_attach = esp_crt_bundle_attach;
 #endif
     cfg.timeout_ms = 300000;
     esp_tls_t *tls = esp_tls_init();
@@ -494,21 +501,19 @@ class UploadStreamer {
       std::fclose(f);
       return result;
     }
-    if (esp_tls_conn_new_sync(host.c_str(), static_cast<int>(host.size()), 443, &cfg, tls) != 1) {
-      ESP_LOGE("gea::host::fetch", "uploadFile: TLS connect to %s failed", host.c_str());
+    if (esp_tls_conn_new_sync(host.c_str(), static_cast<int>(host.size()), target.port, &cfg, tls) != 1) {
+      ESP_LOGE("gea::host::fetch", "uploadFile: %s connect to %s:%d failed", target.tls ? "TLS" : "TCP", host.c_str(),
+               target.port);
       esp_tls_conn_destroy(tls);
       std::fclose(f);
       result.status = -12;  // TLS/TCP connect failed (link up but couldn't reach host)
       return result;
     }
 
-    std::string head = "POST " + path + " HTTP/1.1\r\nHost: " + host + "\r\n";
-    // Match the headers esp_http_client sends automatically — OpenAI/Cloudflare
-    // can reject a request that omits User-Agent/Accept.
-    head += "User-Agent: gea-embedded/1.0\r\nAccept: */*\r\n";
-    if (!authorization.empty()) head += "Authorization: " + authorization + "\r\n";
-    if (!contentType.empty()) head += "Content-Type: " + contentType + "\r\n";
-    head += "Content-Length: " + std::to_string(contentLength) + "\r\nConnection: close\r\n\r\n";
+    // Always holds a User-Agent and an Accept: some servers reject a request
+    // without them.
+    const std::string head =
+        gea::host::fetch_upload::requestHead(target, authorization, contentType, init, contentLength);
 
     bool writeOk = tlsWriteAll(tls, head.data(), head.size()) &&
                    (prefix.empty() || tlsWriteAll(tls, prefix.data(), prefix.size()));
@@ -519,18 +524,19 @@ class UploadStreamer {
     // -7 = buffer alloc, -8 = SD short-read (RAM/SD), -9 = TLS/socket write error.
     int failKind = 0;
     if (writeOk) {
-      // Read SD -> a DMA-capable INTERNAL buffer so the SDMMC driver streams
-      // directly into it. A PSRAM (or otherwise non-DMA) read target forces
-      // sdmmc to allocate a same-sized internal bounce buffer PER read. With
-      // WiFi up, internal DMA RAM is nearly exhausted (a few KB free) and
-      // fragments under sustained TLS load, so a large bounce alloc fails
-      // partway through a multi-MB upload (allocate_dma_buf NO_MEM); fread then
-      // returns 0 (indistinguishable from EOF) and we ship a body shorter than
-      // Content-Length -> the server waits for the rest -> no response ->
-      // "upload HTTP 0", consistently near the end. One small persistent
-      // internal buffer (read straight into it, no bounce) avoids that.
+      // The SD driver reads straight into DMA-capable internal RAM. For PSRAM
+      // it may allocate an internal bounce buffer on every read, which fails
+      // partway through a long upload when internal RAM is short, and fread
+      // then ends the file early. PSRAM is therefore only the fallback. It
+      // reads without such allocations on a mount with
+      // SDMMC_HOST_FLAG_ALLOC_ALIGNED_BUF and on a chip whose SD DMA reaches
+      // PSRAM. Don't ask for plain MALLOC_CAP_8BIT or MALLOC_CAP_INTERNAL: the
+      // block may be RTC fast memory, which DMA can't reach and the driver
+      // doesn't bounce.
       constexpr std::size_t kUploadChunk = 2048;
-      char *buffer = static_cast<char *>(heap_caps_malloc(kUploadChunk, MALLOC_CAP_DMA | MALLOC_CAP_8BIT));
+      char *buffer = static_cast<char *>(heap_caps_malloc_prefer(
+          kUploadChunk, 2, MALLOC_CAP_DMA | MALLOC_CAP_8BIT,
+          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT | MALLOC_CAP_CACHE_ALIGNED));
       if (buffer) {
         std::size_t n;
         while ((n = std::fread(buffer, 1, kUploadChunk, f)) > 0) {
@@ -565,7 +571,7 @@ class UploadStreamer {
       else failKind = -9;
     }
     if (!writeOk) {
-      ESP_LOGE("gea::host::fetch", "uploadFile TLS write failed for %s", url.c_str());
+      ESP_LOGE("gea::host::fetch", "uploadFile write failed for %s", where.c_str());
       esp_tls_conn_destroy(tls);
       // -9 default covers head/prefix write failures (the only other writeOk path).
       result.status = failKind ? failKind : -9;
@@ -608,7 +614,7 @@ class UploadStreamer {
                 result.status, static_cast<unsigned>(resp.size()),
                 static_cast<unsigned>(result.body.size()),
                 static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
-    ESP_LOGI("gea::host::fetch", "upload %s -> %.0f (body=%u total=%u file=%ld)", url.c_str(),
+    ESP_LOGI("gea::host::fetch", "upload %s -> %.0f (body=%u total=%u file=%ld)", where.c_str(),
              result.status, static_cast<unsigned>(result.body.size()),
              static_cast<unsigned>(resp.size()), fileSize);
     if (!result.ok) {
@@ -631,7 +637,15 @@ gea::host::FetchResponse gea::host::fetch(const std::string &url, const FetchReq
 gea::host::FetchResponse gea::host::uploadFile(const std::string &url, const std::string &authorization,
                                                const std::string &contentType, const std::string &prefix,
                                                const std::string &filePath, const std::string &suffix) {
-  return gea::framework::host::UploadStreamer::upload(url, authorization, contentType, prefix, filePath, suffix);
+  return uploadFile(url, authorization, contentType, prefix, filePath, suffix, FetchUploadInit{});
+}
+
+gea::host::FetchResponse gea::host::uploadFile(const std::string &url, const std::string &authorization,
+                                               const std::string &contentType, const std::string &prefix,
+                                               const std::string &filePath, const std::string &suffix,
+                                               const FetchUploadInit &init) {
+  return gea::framework::host::UploadStreamer::upload(url, authorization, contentType, prefix, filePath, suffix,
+                                                      init);
 }
 
 // Streaming GET -> SD file. Uses esp_http_client's manual open/read so the body
@@ -916,11 +930,18 @@ gea::host::FetchResponse gea::host::fetch(const std::string &url, const FetchReq
   return gea::framework::host::FetchHost::fetch(url, init);
 }
 
+gea::host::FetchResponse gea::host::uploadFile(const std::string &url, const std::string &authorization,
+                                               const std::string &contentType, const std::string &prefix,
+                                               const std::string &filePath, const std::string &suffix) {
+  return uploadFile(url, authorization, contentType, prefix, filePath, suffix, FetchUploadInit{});
+}
+
 #ifdef __EMSCRIPTEN__
 // The browser has no device files to stream.
 gea::host::FetchResponse gea::host::uploadFile(const std::string &, const std::string &,
                                                const std::string &, const std::string &,
-                                               const std::string &, const std::string &) {
+                                               const std::string &, const std::string &,
+                                               const FetchUploadInit &) {
   return gea::host::FetchResponse{};
 }
 
@@ -930,21 +951,28 @@ gea::host::FetchResponse gea::host::downloadFile(const std::string &, const std:
 }
 #else
 // A desktop host has the memory to hold the file, so both go through the
-// ordinary fetch backend; the path is resolved like every other file path.
+// ordinary fetch backend; the path is resolved like every other file path. The
+// backend sets Host and Content-Length from the URL and the body.
 gea::host::FetchResponse gea::host::uploadFile(const std::string &url, const std::string &authorization,
                                                const std::string &contentType, const std::string &prefix,
-                                               const std::string &filePath, const std::string &suffix) {
+                                               const std::string &filePath, const std::string &suffix,
+                                               const FetchUploadInit &upload) {
   gea::host::FetchResponse result{};
+  fetch_upload::Target target;
+  std::vector<std::pair<std::string, std::string>> headers;
+  if (!fetch_upload::parseUrl(url, target) ||
+      !fetch_upload::requestHeaders(authorization, contentType, upload, headers)) {
+    result.status = -13;  // same code as a board that refuses the request
+    return result;
+  }
   std::FILE *file = std::fopen(gea::platform::storage::hostPath(filePath).c_str(), "rb");
   if (!file) {
     result.status = -11;  // same code as a board that cannot open the file
     return result;
   }
   gea::host::FetchRequestInit init;
-  init.method = "POST";
-  init.headers["Accept"] = "*/*";
-  if (!authorization.empty()) init.headers["Authorization"] = authorization;
-  if (!contentType.empty()) init.headers["Content-Type"] = contentType;
+  init.method = upload.method;
+  for (const auto &header : headers) init.headers[header.first] = header.second;
   init.body = prefix;
   char chunk[64 * 1024];
   std::size_t got = 0;
@@ -989,6 +1017,7 @@ struct AsyncFetchJob {
   std::string up_prefix;
   std::string up_path;
   std::string up_suffix;
+  FetchUploadInit up_init;
   // Streaming-download mode (fetchDownloadFileAsync): GET `url` -> `dl_path` on
   // disk, streamed in chunks (never buffered whole in RAM).
   bool is_download = false;
@@ -1014,7 +1043,8 @@ int nextAsyncFetchId() {
 void runAsyncFetchJob(const std::shared_ptr<AsyncFetchJob> &job) {
   FetchResponse response =
       job->is_download ? downloadFile(job->url, job->dl_auth, job->dl_path)
-      : job->is_upload ? uploadFile(job->url, job->up_auth, job->up_ctype, job->up_prefix, job->up_path, job->up_suffix)
+      : job->is_upload ? uploadFile(job->url, job->up_auth, job->up_ctype, job->up_prefix, job->up_path, job->up_suffix,
+                                    job->up_init)
                        : fetch(job->url, job->init);
   std::lock_guard<std::mutex> lock(asyncFetchMutex());
   job->response = response;
@@ -1110,7 +1140,8 @@ double enqueueAsyncFetch(const std::string &url, const FetchRequestInit &init) {
 
 double enqueueAsyncUpload(const std::string &url, const std::string &authorization,
                           const std::string &contentType, const std::string &prefix,
-                          const std::string &filePath, const std::string &suffix) {
+                          const std::string &filePath, const std::string &suffix,
+                          const FetchUploadInit &init) {
   auto job = std::make_shared<AsyncFetchJob>();
   job->is_upload = true;
   job->url = url;
@@ -1119,6 +1150,7 @@ double enqueueAsyncUpload(const std::string &url, const std::string &authorizati
   job->up_prefix = prefix;
   job->up_path = filePath;
   job->up_suffix = suffix;
+  job->up_init = init;
   return spawnAsyncJob(job);
 }
 
@@ -1149,8 +1181,138 @@ double fetchAsync(const std::string &url, const FetchRequestInit &init) {
 double fetchUploadFileAsync(const std::string &url, const std::string &authorization,
                             const std::string &contentType, const std::string &prefix,
                             const std::string &filePath, const std::string &suffix) {
-  return enqueueAsyncUpload(url, authorization, contentType, prefix, filePath, suffix);
+  return enqueueAsyncUpload(url, authorization, contentType, prefix, filePath, suffix, FetchUploadInit{});
 }
+
+double fetchUploadFileAsync(const std::string &url, const std::string &authorization,
+                            const std::string &contentType, const std::string &prefix,
+                            const std::string &filePath, const std::string &suffix,
+                            const FetchUploadInit &init) {
+  return enqueueAsyncUpload(url, authorization, contentType, prefix, filePath, suffix, init);
+}
+
+namespace fetch_upload {
+namespace {
+
+bool isToken(const std::string &text) {
+  if (text.empty()) return false;
+  for (const unsigned char c : text) {
+    if (std::isalnum(c)) continue;
+    if (std::strchr("!#$%&'*+-.^_`|~", c) && c != 0) continue;
+    return false;
+  }
+  return true;
+}
+
+bool isFieldValue(const std::string &text) {
+  return text.find_first_of(std::string("\r\n\0", 3)) == std::string::npos;
+}
+
+std::string lowered(const std::string &text) {
+  std::string out = text;
+  for (auto &c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return out;
+}
+
+}  // namespace
+
+bool parseUrl(const std::string &url, Target &target) {
+  Target parsed;
+  std::size_t rest = 0;
+  if (lowered(url.substr(0, 8)) == "https://") {
+    parsed.tls = true;
+    parsed.port = 443;
+    rest = 8;
+  } else if (lowered(url.substr(0, 7)) == "http://") {
+    parsed.tls = false;
+    parsed.port = 80;
+    rest = 7;
+  } else {
+    return false;
+  }
+  const std::size_t pathStart = url.find_first_of("/?#", rest);
+  std::string authority = url.substr(rest, pathStart == std::string::npos ? std::string::npos : pathStart - rest);
+  // Whitespace and controls would end up in the Host header; '@' ends credentials.
+  for (const unsigned char c : authority) {
+    if (c <= ' ' || c == 0x7f || c == '@') return false;
+  }
+  std::string portText;
+  if (!authority.empty() && authority.front() == '[') {
+    const std::size_t close = authority.find(']');
+    if (close == std::string::npos) return false;
+    parsed.host = authority.substr(1, close - 1);
+    if (close + 1 < authority.size()) {
+      if (authority[close + 1] != ':') return false;
+      portText = authority.substr(close + 2);
+      if (portText.empty()) return false;
+    }
+  } else {
+    const std::size_t colon = authority.rfind(':');
+    parsed.host = authority.substr(0, colon);
+    if (colon != std::string::npos) {
+      portText = authority.substr(colon + 1);
+      if (portText.empty()) return false;
+    }
+  }
+  if (parsed.host.empty()) return false;
+  if (!portText.empty()) {
+    if (portText.size() > 5 || portText.find_first_not_of("0123456789") != std::string::npos) return false;
+    parsed.port = std::atoi(portText.c_str());
+    if (parsed.port < 1 || parsed.port > 65535) return false;
+  }
+  if (pathStart == std::string::npos) {
+    parsed.path = "/";
+  } else {
+    // A fragment is never sent.
+    const std::size_t fragment = url.find('#', pathStart);
+    parsed.path = url.substr(pathStart, fragment == std::string::npos ? std::string::npos : fragment - pathStart);
+    if (parsed.path.empty() || parsed.path.front() != '/') parsed.path.insert(parsed.path.begin(), '/');
+  }
+  if (!isFieldValue(parsed.path) || parsed.path.find(' ') != std::string::npos) return false;
+  target = parsed;
+  return true;
+}
+
+bool requestHeaders(const std::string &authorization, const std::string &contentType, const FetchUploadInit &init,
+                    std::vector<std::pair<std::string, std::string>> &headers) {
+  if (!isToken(init.method)) return false;
+  std::vector<std::pair<std::string, std::string>> list = {{"User-Agent", "gea-embedded/1.0"}, {"Accept", "*/*"}};
+  const auto put = [&list](const std::string &name, const std::string &value) {
+    const std::string key = lowered(name);
+    for (auto &entry : list) {
+      if (lowered(entry.first) == key) {
+        entry = {name, value};
+        return;
+      }
+    }
+    list.emplace_back(name, value);
+  };
+  if (!authorization.empty()) put("Authorization", authorization);
+  if (!contentType.empty()) put("Content-Type", contentType);
+  for (const auto &header : init.headers) {
+    if (!isToken(header.first) || !isFieldValue(header.second)) return false;
+    const std::string key = lowered(header.first);
+    if (key == "host" || key == "content-length" || key == "connection" || key == "transfer-encoding") continue;
+    put(header.first, header.second);
+  }
+  if (!isFieldValue(authorization) || !isFieldValue(contentType)) return false;
+  headers = std::move(list);
+  return true;
+}
+
+std::string requestHead(const Target &target, const std::string &authorization, const std::string &contentType,
+                        const FetchUploadInit &init, long long contentLength) {
+  std::vector<std::pair<std::string, std::string>> headers;
+  if (!requestHeaders(authorization, contentType, init, headers)) return {};
+  std::string host = target.host.find(':') != std::string::npos ? "[" + target.host + "]" : target.host;
+  if (target.port != (target.tls ? 443 : 80)) host += ":" + std::to_string(target.port);
+  std::string head = init.method + " " + target.path + " HTTP/1.1\r\nHost: " + host + "\r\n";
+  for (const auto &header : headers) head += header.first + ": " + header.second + "\r\n";
+  head += "Content-Length: " + std::to_string(contentLength) + "\r\nConnection: close\r\n\r\n";
+  return head;
+}
+
+}  // namespace fetch_upload
 
 double fetchDownloadFileAsync(const std::string &url, const std::string &authorization,
                               const std::string &destPath) {
