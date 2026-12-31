@@ -185,7 +185,7 @@ export class AsyncI2C {
 
   async readRegister(register: number): Promise<number> {
     const bytes = await this.readRegisters(register, 1)
-    return bytes[0]
+    return bytes[0]! // readRegisters allocated exactly one byte or rejected.
   }
 
   async writeRegister(register: number, value: number): Promise<void> {
@@ -261,7 +261,7 @@ export class I2C {
 
   /** Read an 8-bit register using a repeated START. */
   readRegister(register: number): number {
-    return this.readRegisters(register, 1)[0]
+    return this.readRegisters(register, 1)[0]! // The requested length is one.
   }
 
   /** One contiguous read. The peripheral controls register auto-increment. */
