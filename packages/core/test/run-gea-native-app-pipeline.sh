@@ -33,9 +33,15 @@ node "$ROOT/packages/core/scripts/build-gea-vite-geatsc.mjs" \
   --allow-any \
   "$@"
 
+image_host=()
+if [[ "${GEA_NATIVE_TEST_REAL_IMAGE_HOST:-0}" == 1 ]]; then
+  image_host=("$ROOT/packages/host/host/image.cpp" -DGEA_NATIVE_TEST_REAL_IMAGE_HOST=1)
+fi
+
 gea_build_native_test \
   "$BUILD_DIR" \
   "$BUILD_DIR/$BUILD_NAME-test" \
-  "$ROOT/$TEST_MAIN"
+  "$ROOT/$TEST_MAIN" \
+  ${image_host[@]+"${image_host[@]}"}
 
 "$BUILD_DIR/$BUILD_NAME-test"
