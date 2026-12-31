@@ -135,6 +135,19 @@ int main(int argc, char **argv) {
     assert(fragment.firstChildHandle().domNodeName() == "#text");
     comment.setDomTextContent("comment");
     assert(comment.domTextContent() == "comment");
+    parent.setDomTextContent("first");
+    const auto kept = parent.firstChildHandle();
+    parent.setDomTextContent("first");
+    assert(kept.valid() && !kept.parentHandle());
+    assert(kept.identity() != parent.firstChildHandle().identity());
+    const int before = tree.nodeCount();
+    for (int i = 0; i < 10000; ++i)
+      parent.setDomTextContent(i % 2 ? "TRAIL GUIDE" : "RIDE AGAIN");
+    assert(tree.nodeCount() <= before + 1);
+    assert(parent.domTextContent() == "TRAIL GUIDE");
+    assert(kept.domTextContent() == "first");
+    other.appendChild(kept);
+    assert(kept.parentHandle().identity() == other.identity());
   } else if (mode == "namespace-creation") {
     constexpr auto svg = "http://www.w3.org/2000/svg";
     constexpr auto math = "http://www.w3.org/1998/Math/MathML";

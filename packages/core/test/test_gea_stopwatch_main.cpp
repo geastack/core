@@ -30,9 +30,9 @@ bool expectStopwatchButtonGeometry()
 
 	for (const int nodeId : {startButtons[0], lapButtons[0], resetButtons[0]}) {
 		const auto &node = tree.node(nodeId);
-		if (node.layout.width != 144 || node.layout.height != 144) {
+		if (node.layout.width != 158 || node.layout.height != 158) {
 			std::fprintf(stderr,
-			             "[test_gea_stopwatch_main] expected 20vw control button layout 144x144, got (%d,%d %dx%d)\n",
+			             "[test_gea_stopwatch_main] expected 22vmin control button layout 158x158, got (%d,%d %dx%d)\n",
 			             node.layout.x,
 			             node.layout.y,
 			             node.layout.width,
@@ -40,10 +40,10 @@ bool expectStopwatchButtonGeometry()
 			dumpTree("test_gea_stopwatch_main");
 			return false;
 		}
-		if (node.style.border_radius[0] != 72 || node.style.border_radius[1] != 72 ||
-		    node.style.border_radius[2] != 72 || node.style.border_radius[3] != 72) {
+		if (node.style.border_radius[0] != 79 || node.style.border_radius[1] != 79 ||
+		    node.style.border_radius[2] != 79 || node.style.border_radius[3] != 79) {
 			std::fprintf(stderr,
-			             "[test_gea_stopwatch_main] expected 10vw control radius 72, got %d/%d/%d/%d\n",
+			             "[test_gea_stopwatch_main] expected 11vmin control radius 79, got %d/%d/%d/%d\n",
 			             node.style.border_radius[0],
 			             node.style.border_radius[1],
 			             node.style.border_radius[2],

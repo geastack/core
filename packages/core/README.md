@@ -32,6 +32,19 @@ Apple target scripts also provide their concrete platform; a disagreement
 between the two sources is a build error. Builds without an explicit target
 leave the option unset rather than guessing from the host.
 
+### Using an app's Vite configuration
+
+Set `gea.useAppViteConfig` to `true` in the app's `package.json` when its own
+Vite plugins must run before native compilation. The driver uses the app's
+original entry and Vite configuration, compiles the module graph, and
+registers the emitted CSS with the native engine. The config must provide
+the Gea transform and module graph plugins. See the [test app](test/app-vite-config/vite.config.mts)
+for an example that compiles a custom transform's output.
+
+By default, the driver stages Gea sources and generates a compatibility
+configuration. Passing `--gea-embedded-compat` to the build driver forces
+that path even when the app has opted in.
+
 ## Component startup
 
 Use `@geastack/core` for applications targeting the native GeaStack hosts.

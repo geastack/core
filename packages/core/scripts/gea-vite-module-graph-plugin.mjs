@@ -650,13 +650,31 @@ function writeSnapshot(state, id, stage, code) {
   return path.relative(state.outDir, abs)
 }
 
+// Gea's Vite plugin prepends browser store registration to every IR input,
+// including plain TS files. Native stores have their own implementation.
+// Match the complete generated import and its ordered calls together so an
+// application import or a partial match is left alone.
+function withoutBrowserLinks(code) {
+  const prefix = /^import \{ ([^{}\n]+) \} from "virtual:gea-compiler-runtime";/.exec(code)
+  if (!prefix) return code
+  let end = prefix[0].length
+  for (const binding of prefix[1].split(', ')) {
+    const match = /^(link(?:Observe|Held|Closed|Silent|Methods|Keys)) as __gea_\1$/.exec(binding)
+    if (!match) return code
+    const call = `__gea_${match[1]}();`
+    if (!code.startsWith(call, end)) return code
+    end += call.length
+  }
+  return code.slice(end)
+}
+
 function normalizeSnapshotSourceForGeatsc(code) {
   if (code === undefined) return undefined
   // The vite-plugin leaves keep-alive statements so Rollup preserves child
   // component classes long enough for IR extraction. The module-graph path
   // compiles snapshots directly, so remove the bundler-only marker before
   // geatsc turns it into native constructor/prototype materialization.
-  let next = code.replace(/^.*__GEA_IR_KEEP__.*$\n?/gm, '')
+  let next = withoutBrowserLinks(code).replace(/^.*__GEA_IR_KEEP__.*$\n?/gm, '')
   next = next.replace(/\bvar (_tpl\d+_root) = null;/g, '/** @type {Node} */ var $1 = null;')
   next = next.replace(
     /\((_tpl\d+_root) \|\| \(\1 = (_tpl\d+_create)\(\)\)\)\.cloneNode\(true\)/g,

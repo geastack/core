@@ -1,6 +1,6 @@
 {
   "name": "@geastack/core",
-  "version": "0.1.104",
+  "version": "0.1.105",
   "description": "GeaStack app API, reactivity headers, runtime sources, and type declarations.",
   "license": "Apache-2.0",
   "repository": {
@@ -70,7 +70,7 @@
     "@babel/types": "^7.23.0",
     "@geajs/core": "1.5.6",
     "@geajs/vite-plugin": "1.5.6",
-    "@geastack/compiler": "^1.0.104",
+    "@geastack/compiler": "1.0.107",
     "@geastack/geatsc-plugin-gea": "0.1.48",
     "opentype.js": "^2.0.0",
     "parse5": "8.1.1",

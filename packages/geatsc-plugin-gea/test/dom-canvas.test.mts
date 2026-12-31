@@ -44,6 +44,24 @@ test('native 2D factories and lookups bind to the right handles across source su
   assert.equal(transform("// document.createElement('canvas').getContext('2d')"), null)
 })
 
+test('canvas constructor checks and construction share the native value', () => {
+  for (const [name, native] of [['OffscreenCanvas', 'DomCanvas'], ['Path2D', 'DomPath2D']]) {
+    const source = (ctor: string): string => [
+      `type Factory = typeof ${ctor}`,
+      `if (typeof ${ctor} !== 'undefined') {`,
+      `  const canvas = new ${ctor}(${name === 'OffscreenCanvas' ? '3, 4' : ''})`,
+      `  console.log(canvas instanceof ${ctor})`,
+      '}'
+    ].join('\n')
+    const output = transform(source(name))
+    assert.ok(output?.endsWith('\n' + source('__gea_' + native)))
+    assert.ok(transform(`typeof (${name})`)?.endsWith(`typeof (__gea_${native})`))
+    assert.equal(transform(`function has(${name}: object) { return typeof ${name} }`), null)
+    assert.equal(transform(`const { ${name} } = api; typeof ${name}`), null)
+    assert.equal(transform(`typeof api.${name}; typeof other; new api.${name}()`), null)
+  }
+})
+
 function withHost(bindings: Record<string, (...args: never[]) => unknown>, run: () => void): void {
   for (const name of Object.keys(bindings)) {
     assert.equal(Object.hasOwn(globalThis, name), false)

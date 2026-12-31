@@ -33,6 +33,7 @@ NODE_TESTS=(
   test_radio_preinit_order.mjs
   test_render_dynamic_state.mjs
   test_static_css_codegen.mjs
+  test_app_vite_config.mts
   test_viewgeometry_active_cache.mjs
   test_web_build_sources.mjs
   test_simd_lanes.mjs

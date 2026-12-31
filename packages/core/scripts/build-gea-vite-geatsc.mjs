@@ -2011,9 +2011,8 @@ function findTopLevelCssOperator(value, operators) {
 function emitStaticLengthExpression(kind, specs, options = {}) {
   const key = options.key ?? `${kind}:${specs.map((spec) => `${spec.unit}:${spec.value}`).join('|')}:${options.scalar ?? 0}:${options.name ?? ''}:${options.hasFallback ? 1 : 0}`
   const cached = staticCssLengthExpressionCache.get(key)
-  if (cached) return { setup: [], spec: { unit: 'Expression', value: `static_cast<float>(${cached})` } }
+  if (cached) return cached
   const name = `gea_css_len_expr_${staticCssLengthExpressionCounter++}`
-  staticCssLengthExpressionCache.set(key, name)
   const empty = zeroStaticLengthSpec()
   const a = specs[0] ?? empty
   const b = specs[1] ?? empty
@@ -2022,7 +2021,12 @@ function emitStaticLengthExpression(kind, specs, options = {}) {
   const scalar = cssNumberCode(options.scalar ?? 0)
   const hasFallback = options.hasFallback ? 'true' : 'false'
   const call = `const std::uint16_t ${name} = __gea_stylesheet.registerStaticLengthExpression(gea::embedded::ui::StaticStyleLengthExpressionKind::${kind}, ${staticLengthSpecCode(a)}, ${staticLengthSpecCode(b)}, ${staticLengthSpecCode(c)}, ${scalar}, ${expressionName}, ${hasFallback});`
-  return { setup: [call], spec: { unit: 'Expression', value: `static_cast<float>(${name})` } }
+  // A candidate parser can accept the length and then decline the property
+  // (e.g. a border shorthand with a literal colour). Carry the declaration
+  // with each use until we know which registrations will actually be emitted.
+  const expression = { setup: [{ declaration: call }], spec: { unit: 'Expression', value: `static_cast<float>(${name})` } }
+  staticCssLengthExpressionCache.set(key, expression)
+  return expression
 }
 
 function parseStaticCssLengthSpec(rawValue) {
@@ -4487,7 +4491,7 @@ function compactStaticCssTapeCalls(calls) {
 
 let staticCssRegistrationCalls = []
 function cssRegistrationCode(viteOutDir) {
-  const calls = []
+  const registrations = []
   staticCssLengthExpressionCounter = 0
   staticCssLengthExpressionCache = new Map()
   staticCssSelectorPlanCache = new Set()
@@ -4495,13 +4499,24 @@ function cssRegistrationCode(viteOutDir) {
   for (const file of findCssFiles(viteOutDir)) {
     const css = rewriteCssEnvironment(stripCssComments(fs.readFileSync(file, 'utf8')))
     const withoutKeyframes = extractKeyframeBlocks(css)
-    emitCssKeyframes(withoutKeyframes.keyframes, calls)
+    emitCssKeyframes(withoutKeyframes.keyframes, registrations)
     const { base, media } = extractMediaBlocks(withoutKeyframes.base)
     // Base rules first, then @media rules: StyleSheet applies in registration
     // order (last writer wins), so a matching breakpoint overrides the base.
-    emitCssRules(stripAtBlocks(base), '', calls)
+    emitCssRules(stripAtBlocks(base), '', registrations)
     for (const block of media) {
-      emitCssRules(stripAtBlocks(block.body), block.condition, calls)
+      emitCssRules(stripAtBlocks(block.body), block.condition, registrations)
+    }
+  }
+  // Only expression declarations share identity. Keep every CSS rule in
+  // cascade order, including repeated declarations of the same property.
+  const emitted = new Set()
+  const calls = []
+  for (const registration of registrations) {
+    if (typeof registration === 'string') calls.push(registration)
+    else if (!emitted.has(registration)) {
+      calls.push(registration.declaration)
+      emitted.add(registration)
     }
   }
   // The calls themselves, before the tape packs them: a target that resolves
@@ -4567,10 +4582,17 @@ const defaultFontFace = readOption('--default-font-face')
 // atlas for four-level panels). Absent, the bake uses 4x AA and 8-bit coverage.
 const effectiveFontSupersample = readOption('--font-supersample')
 const effectiveFontAtlasBits = readOption('--font-atlas-bits')
-const geaEmbeddedCompat = hasFlag('--gea-embedded-compat') || usesGeaEmbeddedCompat(appDir)
+// A Gea app can supply its own module graph (e.g. a game with platform
+// asset transforms). It still needs the native component and CSS pipeline.
+// Explicit compatibility staging takes precedence over the app preference.
+const manifestPath = path.join(appDir, 'package.json')
+const useAppViteConfig = fs.existsSync(manifestPath) &&
+  JSON.parse(fs.readFileSync(manifestPath, 'utf8')).gea?.useAppViteConfig === true
+const geaEmbeddedCompat = hasFlag('--gea-embedded-compat') || (!useAppViteConfig && usesGeaEmbeddedCompat(appDir))
+const geaApp = geaEmbeddedCompat || useAppViteConfig
 const appleNative = !hasFlag('--no-apple-native') && (hasFlag('--apple-native') || usesAppleNative(appDir))
-const reactApp = !geaEmbeddedCompat && !appleNative && isReactApp(appDir)
-const moduleGraphCompile = !moduleGraphCompileDisabled && (moduleGraphCompileRequested || geaEmbeddedCompat || appleNative || reactApp)
+const reactApp = !geaApp && !appleNative && isReactApp(appDir)
+const moduleGraphCompile = !moduleGraphCompileDisabled && (moduleGraphCompileRequested || geaApp || appleNative || reactApp)
 const moduleGraphEnabled = moduleGraphOnly || moduleGraphCompile || !!moduleGraphOutOption
 const moduleGraphOutDir = moduleGraphOutOption
   ? path.resolve(moduleGraphOutOption)
@@ -4701,7 +4723,7 @@ if (reactApp && !fs.existsSync(geaIrPath)) {
 
 const viteBundle = findFirstJsFile(viteOutDir)
 if (!viteBundle) fail(`Vite produced no JS bundle in ${viteOutDir}`)
-const cssPrelude = geaEmbeddedCompat || appleNative || applePlatform || reactApp ? cssRegistrationCode(viteOutDir) : ''
+const cssPrelude = geaApp || appleNative || applePlatform || reactApp ? cssRegistrationCode(viteOutDir) : ''
 const cssPreludePath = path.join(outDir, 'gea-style-registration.cppfrag')
 fs.writeFileSync(path.join(outDir, 'gea-style-registration.calls.json'), JSON.stringify(staticCssRegistrationCalls, null, 1) + '\n')
 if (cssPrelude || cppPreludeSymbol) {

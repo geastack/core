@@ -92,24 +92,25 @@ int main()
 	drain_refresh();
 
 	const auto text = gea::embedded::test::rootTextContent();
-	if (!gea::embedded::test::expectContains(text, "Analog Clock", "initial text", kTestName)) {
+	if (!gea::embedded::test::expectContains(text, "GEASTACK", "initial text", kTestName)) {
 		gea::embedded::test::dumpTree(kTestName);
 		return 1;
 	}
+	if (!gea::embedded::test::expectContains(text, "10:10:00", "initial text", kTestName)) return 1;
 	if (!gea::embedded::test::expectContains(text, "12", "initial text", kTestName)) return 1;
 
 	auto &tree = gea::embedded::ui::Tree::instance();
-	const auto faces = gea::embedded::test::nodesWithClass("clock-face");
-	const auto shadows = gea::embedded::test::nodesWithClass("clock-shadow");
-	const auto hours = gea::embedded::test::nodesWithClass("clock-hour-hand");
-	const auto minutes = gea::embedded::test::nodesWithClass("clock-minute-hand");
-	const auto seconds = gea::embedded::test::nodesWithClass("clock-second-hand");
-	if (faces.size() != 1 || shadows.size() != 1 || hours.size() != 1 || minutes.size() != 1 || seconds.size() != 1) {
+	const auto faces = gea::embedded::test::nodesWithClass("face");
+	const auto dials = gea::embedded::test::nodesWithClass("dial");
+	const auto hours = gea::embedded::test::nodesWithClass("short");
+	const auto minutes = gea::embedded::test::nodesWithClass("long");
+	const auto seconds = gea::embedded::test::nodesWithClass("seconds");
+	if (faces.size() != 1 || dials.size() != 1 || hours.size() != 1 || minutes.size() != 1 || seconds.size() != 1) {
 		std::fprintf(stderr,
-		             "[%s] expected one clock face, shadow, and three hands, got face=%zu shadow=%zu hour=%zu minute=%zu second=%zu\n",
+		             "[%s] expected one clock face, dial, and three hands, got face=%zu dial=%zu hour=%zu minute=%zu second=%zu\n",
 		             kTestName,
 		             faces.size(),
-		             shadows.size(),
+		             dials.size(),
 		             hours.size(),
 		             minutes.size(),
 		             seconds.size());
@@ -120,9 +121,9 @@ int main()
 	for (int hand : handNodes) {
 		const auto &node = tree.node(hand);
 		for (int radius : node.style.border_radius) {
-			if (radius != 0) {
+			if (radius != 6) {
 				std::fprintf(stderr,
-				             "[%s] clock hands should be straight line-like rectangles, got border-radius=%d on node %d\n",
+				             "[%s] clock hands should have 1.4vmin (6px) rounded ends, got border-radius=%d on node %d\n",
 				             kTestName,
 				             radius,
 				             hand);
@@ -167,8 +168,8 @@ int main()
 	gea::embedded::test::refresh();
 	const int handFrameFlushRects = gea::embedded::test::flushRectCount() - flushRectsBeforeHandFrame;
 	const int handFrameFlushPixels = gea::embedded::test::flushPixelCount() - flushPixelsBeforeHandFrame;
-	const auto &shadow = tree.node(shadows[0]);
-	const int shadowArea = shadow.layout.width * shadow.layout.height;
+	const auto &dial = tree.node(dials[0]);
+	const int dialArea = dial.layout.width * dial.layout.height;
 	if (handFrameFlushRects <= 0 || handFrameFlushRects > gea::embedded::ui::DirtyRegions::kMaxRects / 2) {
 		std::fprintf(stderr,
 		             "[%s] expected a transform-only hand frame to coalesce transfer regions, rects=%d max=%d\n",
@@ -178,12 +179,12 @@ int main()
 		gea::embedded::test::dumpTree(kTestName);
 		return 1;
 	}
-	if (handFrameFlushPixels <= 0 || static_cast<long long>(handFrameFlushPixels) * 2 >= shadowArea) {
+	if (handFrameFlushPixels <= 0 || static_cast<long long>(handFrameFlushPixels) * 2 >= dialArea) {
 		std::fprintf(stderr,
-		             "[%s] expected a transform-only hand frame to avoid flushing the full clock body, pixels=%d shadowArea=%d\n",
+		             "[%s] expected a transform-only hand frame to avoid flushing the full clock body, pixels=%d dialArea=%d\n",
 		             kTestName,
 		             handFrameFlushPixels,
-		             shadowArea);
+		             dialArea);
 		gea::embedded::test::dumpTree(kTestName);
 		return 1;
 	}
