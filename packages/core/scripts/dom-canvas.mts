@@ -38,6 +38,7 @@ export function transformSource({ fileName, text }: PluginSourceFile): string | 
   const collect = (node: ts.Node): void => {
     if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isClassDeclaration(node) ||
       ts.isFunctionDeclaration(node) || ts.isImportSpecifier(node) || ts.isImportClause(node) ||
+      ts.isBindingElement(node) || ts.isNamespaceImport(node) || ts.isImportEqualsDeclaration(node) ||
       ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) && node.name && ts.isIdentifier(node.name)) {
       bound.add(node.name.text)
       if (ts.isParameter(node) && node.type && /\btypeof\s+document\b/.test(node.type.getText(file))) documents.add(node.name.text)
@@ -66,9 +67,16 @@ export function transformSource({ fileName, text }: PluginSourceFile): string | 
       const realized = types.get(node.typeName.text)
       if (realized && !bound.has(node.typeName.text)) replace(node.typeName, realized)
     }
-    if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && !bound.has(node.expression.text)) {
-      if (node.expression.text === 'OffscreenCanvas') replace(node.expression, 'DomCanvas')
-      if (node.expression.text === 'Path2D') replace(node.expression, 'DomPath2D')
+    // Feature checks and construction must use the same runtime value. An
+    // ambient browser constructor has no native binding in a Gea application.
+    let ctor = ts.isNewExpression(node) || ts.isTypeOfExpression(node) ? node.expression
+      : ts.isTypeQueryNode(node) ? node.exprName
+      : ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword ? node.right
+      : undefined
+    while (ctor && ts.isParenthesizedExpression(ctor)) ctor = ctor.expression
+    if (ctor && ts.isIdentifier(ctor) && !bound.has(ctor.text)) {
+      if (ctor.text === 'OffscreenCanvas') replace(ctor, 'DomCanvas')
+      if (ctor.text === 'Path2D') replace(ctor, 'DomPath2D')
     }
     if (context2D && ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
       ts.isIdentifier(node.expression.expression) && documents.has(node.expression.expression.text) && node.arguments.length === 1) {
