@@ -1,0 +1,3 @@
+.status-panel { width: 317px; }
+.chip { border: max(1px, .175vmin) solid #dca15e; }
+.chip-label { padding-left: max(1px, .175vmin); }
