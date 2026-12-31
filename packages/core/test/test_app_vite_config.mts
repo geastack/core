@@ -72,7 +72,9 @@ for (const mode of ['custom', 'default', 'forced'] as const) {
       assert.equal(!!caption.compileFromTransformed, custom)
       if (custom) {
         assert.ok(caption.transformedSource)
-        assert.match(read(path.resolve(graph, caption.transformedSource)), /CustomCaption/)
+        const source = read(path.resolve(graph, caption.transformedSource))
+        assert.match(source, /CustomCaption/)
+        assert.doesNotMatch(source, /__gea_linkObserve/)
       }
 
       // Verify the compiler output as well as Vite's snapshots. A successful
