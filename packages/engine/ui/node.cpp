@@ -654,7 +654,17 @@ void NodeHandle::setDomTextContent(const char *text) const
 		replacement.setText(text);
 	}
 	setText("");
-	while (auto child = firstChildHandle()) removeChild(child);
+	while (auto child = firstChildHandle()) {
+		removeChild(child);
+		// DOM replacement creates a fresh Text, even for equal strings. Once
+		// detached, a text leaf owned only by the registry and this local
+		// handle can retire. A retained handle (including one in an observer)
+		// keeps its original detached node alive and available for reinsertion.
+		if (!textContentObserver && child.identity_.use_count() == 2 &&
+		    child.valid() && tree.node(child.id()).type == NodeType::Text &&
+		    tree.node(child.id()).parent < 0 && tree.node(child.id()).first_child < 0)
+			child.remove();
+	}
 	if (replacement) appendChild(replacement);
 	if (type == 1 && textContentObserver) textContentObserver(*this);
 }
