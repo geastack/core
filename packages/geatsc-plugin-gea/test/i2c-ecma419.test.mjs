@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import test from 'node:test'
 import ts from 'typescript'
@@ -9,7 +10,7 @@ const { outputText } = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 })
 
-function fixture() {
+function fixture(asyncByte = 0) {
   const events = []
   const pending = []
   const exports = {}
@@ -23,6 +24,7 @@ function fixture() {
     },
     submit(handle, tx, rx, callback, stop, op) {
       events.push([op, stop, tx.length, rx.length])
+      rx.fill(asyncByte)
       pending.push(callback)
       return true
     },
@@ -131,4 +133,32 @@ test('shrinking a destination during an outstanding read reports an error', asyn
   pending.shift()(0)
   await assert.rejects(promise, /transfer failed/)
   bus.close()
+})
+
+test('single register reads return the transferred byte on both APIs', async () => {
+  const { I2C, pending } = fixture(0x61)
+  const bus = new I2C(1)
+  assert.equal(bus.readRegister(0), 0x61)
+  assert.throws(() => bus.readRegister(256), /unsigned register byte/)
+  bus.close()
+
+  const asyncBus = new I2C.Async(1)
+  const value = asyncBus.readRegister(0xff)
+  pending.shift()(0)
+  assert.equal(await value, 0x61)
+  await assert.rejects(asyncBus.readRegister(-1), /Invalid register/)
+  asyncBus.close()
+})
+
+test('I2C compiles in strict consumers with unchecked indexed access enabled', () => {
+  const file = new URL('../../core/runtime/i2c.ts', import.meta.url)
+  const program = ts.createProgram([fileURLToPath(file)], {
+    target: ts.ScriptTarget.ES2022,
+    strict: true,
+    noUncheckedIndexedAccess: true,
+    noEmit: true,
+    types: [],
+  })
+  const errors = ts.getPreEmitDiagnostics(program)
+  assert.deepEqual(errors.map(error => ts.flattenDiagnosticMessageText(error.messageText, '\n')), [])
 })
