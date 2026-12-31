@@ -316,6 +316,34 @@ await write.writeValueWithoutResponse(new Uint8Array([4, 5]));
 `navigator.platform` names the host a build runs on: `"macos"`, `"ios"`,
 `"web"`, `"windows"`, `"linux"` or `"embedded"`.
 
+## Setting a device up over USB
+
+What a setup page (Web Serial in a browser, or a script on a computer) needs
+to provision a board the app runs on.
+
+### Restart and factory reset: `System`
+
+```ts
+import { System } from '@geastack/core'
+
+System.restart()           // writes pending localStorage first
+try {
+  System.factoryReset({ storage: true })
+} catch {
+  // Not everything was erased: tell the user, then try again or restart.
+}
+```
+
+- `factoryReset()` erases the whole NVS partition (everything GeaStack and the
+  app keep there, the stored Wi-Fi network, Bluetooth bonds) and
+  localStorage's file, then restarts. `storage: true` also formats the board's
+  storage partition (not an SD card). Neither it nor `restart()` returns.
+- When an erase fails, `factoryReset()` throws and the device does not restart:
+  credentials or files may still be on it. Call it inside a `try`, also in an
+  `async` function. Until the app restarts the device, Wi-Fi is off,
+  localStorage is empty and nothing can be saved to NVS.
+- Off ESP32 both throw.
+
 ## Assets a native build leaves out
 
 A native build embeds every image, font and WAV file in the app folder, apart

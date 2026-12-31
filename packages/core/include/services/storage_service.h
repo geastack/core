@@ -21,6 +21,15 @@ public:
 	// the slot). Backed by an NVS blob on esp32, RAM elsewhere.
 	static bool loadKv(std::string &out);
 	static void saveKv(const std::string &blob);
+
+	// Erases everything the device keeps about its user: the whole NVS
+	// partition (GeaStack's and the app's namespaces, the Wi-Fi driver's
+	// stored network, Bluetooth bonds) and localStorage's file.
+	// `formatStorage` also formats the storage partition. Returns false when
+	// any of it could not be erased; the rest is erased all the same. NVS, and
+	// the storage partition after a format, stay closed until a restart. It can
+	// be called again.
+	static bool factoryReset(bool formatStorage);
 };
 
 }  // namespace gea::framework::services
