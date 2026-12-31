@@ -121,8 +121,32 @@ public:
     return gea::framework::network::WifiBackend::mac();
   }
   double rssi() const { return gea::framework::network::WifiBackend::rssi(); }
+  // Joins and keeps retrying.
   void configure(const std::string &ssid, const std::string &password) const {
     gea::framework::network::WifiBackend::configure(ssid, password);
+  }
+  // With options it is a join whose outcome status() and lastError() report.
+  // options: the app's WiFiConfigureOptions record (a Ref to it). A record
+  // without one of these fields doesn't compile, so none is ignored unnoticed.
+  template <typename Options>
+  void configure(const std::string &ssid, const std::string &password,
+                 const Options &options) const {
+    const bool store = options->store.has_value() && *options->store;
+    const double timeoutMs = options->timeoutMs.has_value()
+                                 ? static_cast<double>(*options->timeoutMs)
+                                 : 0;
+    gea::framework::network::WifiBackend::join(
+        ssid, password, store, timeoutMs > 0 ? timeoutMs : 20000);
+  }
+  void forget() const { gea::framework::network::WifiBackend::forget(); }
+  bool hasStoredNetwork() const {
+    return gea::framework::network::WifiBackend::hasStoredNetwork();
+  }
+  std::string status() const {
+    return gea::framework::network::WifiBackend::status();
+  }
+  std::string lastError() const {
+    return gea::framework::network::WifiBackend::lastError();
   }
   bool startAccessPoint(const std::string &ssid,
                         const std::string &password = {}) const {

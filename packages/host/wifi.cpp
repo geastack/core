@@ -168,6 +168,16 @@ void WifiAdapter::configure(const std::string &ssid,
                             const std::string &password) const {
   driver()->configure(ssid, password);
 }
+void WifiAdapter::join(const std::string &ssid, const std::string &password,
+                       bool store, double timeoutMs) const {
+  driver()->join(ssid, password, store, timeoutMs);
+}
+void WifiAdapter::forget() const { driver()->forget(); }
+bool WifiAdapter::hasStoredNetwork() const {
+  return driver()->hasStoredNetwork();
+}
+std::string WifiAdapter::status() const { return driver()->status(); }
+std::string WifiAdapter::lastError() const { return driver()->lastError(); }
 bool WifiAdapter::startAccessPoint(const std::string &ssid,
                                    const std::string &password) const {
   return driver()->startAccessPoint(ssid, password);

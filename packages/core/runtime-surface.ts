@@ -237,7 +237,10 @@ export type {
   WebSocketErrorEvent,
   WebSocketInstance,
   WebSocketMessageEvent,
+  WiFiConfigureOptions,
   WiFiController,
+  WiFiError,
+  WiFiStatus,
 } from './index'
 
 export * from './runtime/i2c'

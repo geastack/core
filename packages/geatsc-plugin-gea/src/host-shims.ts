@@ -1300,6 +1300,10 @@ export function createGeaHostShims(): HostShimDefinitions {
             scanSsidAt: "gea::host::navigator.wifi.scanSsidAt",
             scanRssiAt: "gea::host::navigator.wifi.scanRssiAt",
             scanSecuredAt: "gea::host::navigator.wifi.scanSecuredAt",
+            forget: "gea::host::navigator.wifi.forget",
+            hasStoredNetwork: "gea::host::navigator.wifi.hasStoredNetwork",
+            status: "gea::host::navigator.wifi.status",
+            lastError: "gea::host::navigator.wifi.lastError",
           },
           wifi: {
             enabled: "gea::host::navigator.wifi.enabled",
@@ -1326,6 +1330,10 @@ export function createGeaHostShims(): HostShimDefinitions {
             scanSsidAt: "gea::host::navigator.wifi.scanSsidAt",
             scanRssiAt: "gea::host::navigator.wifi.scanRssiAt",
             scanSecuredAt: "gea::host::navigator.wifi.scanSecuredAt",
+            forget: "gea::host::navigator.wifi.forget",
+            hasStoredNetwork: "gea::host::navigator.wifi.hasStoredNetwork",
+            status: "gea::host::navigator.wifi.status",
+            lastError: "gea::host::navigator.wifi.lastError",
           },
           "navigator.wifi": {
             enabled: "gea::host::navigator.wifi.enabled",
@@ -1352,6 +1360,10 @@ export function createGeaHostShims(): HostShimDefinitions {
             scanSsidAt: "gea::host::navigator.wifi.scanSsidAt",
             scanRssiAt: "gea::host::navigator.wifi.scanRssiAt",
             scanSecuredAt: "gea::host::navigator.wifi.scanSecuredAt",
+            forget: "gea::host::navigator.wifi.forget",
+            hasStoredNetwork: "gea::host::navigator.wifi.hasStoredNetwork",
+            status: "gea::host::navigator.wifi.status",
+            lastError: "gea::host::navigator.wifi.lastError",
           },
           Accelerometer: {
             start: "gea::host::Accelerometer.start",
