@@ -4401,6 +4401,8 @@ declare global {
   }
 
   interface Navigator {
+    /** Provided by targets with a native WebGPU implementation. */
+    readonly gpu: import('./runtime/webgpu/nativeWebGPU').GPU
     /** Absent on native hosts that do not report estimated link throughput. */
     readonly connection?: GeaNetworkInformation
     readonly mediaDevices: MediaDevices
