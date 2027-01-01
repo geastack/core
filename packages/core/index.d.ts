@@ -4401,14 +4401,14 @@ declare global {
   }
 
   interface Navigator {
-    /** Provided by targets with a native WebGPU implementation. */
-    readonly gpu: import('./runtime/webgpu/nativeWebGPU').GPU
     /** Absent on native hosts that do not report estimated link throughput. */
     readonly connection?: GeaNetworkInformation
     readonly mediaDevices: MediaDevices
     readonly geolocation: GeolocationController
   }
-  const navigator: Navigator
+  // The native host adds surface creation to the browser GPU API. Keep
+  // those extensions off the shared DOM Navigator interface.
+  const navigator: Navigator & { readonly gpu: import('./runtime/webgpu/nativeWebGPU').GPU }
   const MediaStream: MediaStreamConstructor
   const MediaRecorder: MediaRecorderConstructor
   const Audio: AudioConstructor
