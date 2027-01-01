@@ -4406,7 +4406,9 @@ declare global {
     readonly mediaDevices: MediaDevices
     readonly geolocation: GeolocationController
   }
-  const navigator: Navigator
+  // The native host adds surface creation to the browser GPU API. Keep
+  // those extensions off the shared DOM Navigator interface.
+  const navigator: Navigator & { readonly gpu: import('./runtime/webgpu/nativeWebGPU').GPU }
   const MediaStream: MediaStreamConstructor
   const MediaRecorder: MediaRecorderConstructor
   const Audio: AudioConstructor
