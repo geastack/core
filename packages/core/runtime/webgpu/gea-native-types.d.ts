@@ -60,8 +60,11 @@ declare function webgpuBufferSize(buffer: number): number
 declare function webgpuBufferUsage(buffer: number): number
 // The typed-array entry points. The plugin declares these as templates over
 // the program's array carriers, so a Float32Array reaches the driver without
-// being copied through a boxed array first.
+// being copied through a boxed array first. The adapters synchronously read
+// the numeric spans. They retain no JS references and never call back into JS.
+/** @gea-host-inert */
 declare function webgpuQueueWriteBuffer(queue: number, buffer: number, bufferOffset: number, typeCode: number, values: GeaWebGPUArray): void
+/** @gea-host-inert */
 declare function webgpuQueueWriteTexture(
   queue: number,
   texture: number,
@@ -280,6 +283,7 @@ declare function webgpuComputePassDispatchWorkgroups(pass: number, x: number, y:
 declare function webgpuComputePassEnd(pass: number): void
 
 declare function webgpuQueueSubmit(queue: number, commandBuffer: number): boolean
+/** @gea-host-inert */
 declare function webgpuQueueSubmitBatch(queue: number, handles: Float64Array): boolean
 declare function webgpuQueueWorkDone(queue: number): boolean
 
