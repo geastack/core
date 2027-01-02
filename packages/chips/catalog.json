@@ -1109,6 +1109,44 @@
       },
       "configuration": []
     },
+    "ek79007": {
+      "label": "EK79007 TFT LCD controller (MIPI-DSI video mode)",
+      "category": "display",
+      "interfaces": [
+        "mipi-dsi"
+      ],
+      "sources": [],
+      "headers": [],
+      "adapters": {
+        "esp32-idf": {
+          "mcus": [
+            "esp32p4"
+          ],
+          "bindingSources": [
+            "chip_bindings/displays/rgb_panel.cpp"
+          ],
+          "requires": [
+            "esp_driver_ledc"
+          ]
+        }
+      },
+      "configuration": [
+        {
+          "path": "width",
+          "label": "Display width",
+          "type": "integer",
+          "min": 1,
+          "max": 4096
+        },
+        {
+          "path": "height",
+          "label": "Display height",
+          "type": "integer",
+          "min": 1,
+          "max": 4096
+        }
+      ]
+    },
     "jd9165": {
       "label": "JD9165 TFT LCD controller (MIPI-DSI video mode)",
       "category": "display",
