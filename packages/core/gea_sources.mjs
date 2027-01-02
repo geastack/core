@@ -68,8 +68,13 @@ export function includeFlags(env = process.env) {
 }
 
 export function cSources(env = process.env) {
-  const { engine } = packageDirs(env)
-  return [join(engine, 'vendor/AnimatedGIF/AnimatedGIF.c')]
+  const { engine, host } = packageDirs(env)
+  return [
+    join(engine, 'vendor/AnimatedGIF/AnimatedGIF.c'),
+    // AES-GCM for Cryptography where the platform has none. It includes the
+    // files of vendor/bearssl that it uses; empty in an ESP-IDF build with mbedTLS.
+    join(host, 'host/crypto_bearssl.c')
+  ]
 }
 
 export function cxxSources(env = process.env) {

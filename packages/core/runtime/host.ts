@@ -10,6 +10,7 @@ import type {
   LoRaRawOptions, LoRaSecureOptions, LoRaPacket, LoRaWANPacket, LoRaWANOptions,
   Ieee802154Options, Ieee802154SendStatus,
   UartOptions,
+  AesGcmOptions,
   MagnetometerReading,
   CanvasRenderingContext2D,
   GeolocationCoordinates,
@@ -549,6 +550,8 @@ declare const __gea_Cryptography: {
   hmacSha256(key: Uint8Array, data: Uint8Array): Uint8Array
   hkdfSha256(keyMaterial: Uint8Array, salt: Uint8Array, info: Uint8Array, length: number): Uint8Array
   aesCtr(key: Uint8Array, counter: Uint8Array, data: Uint8Array): Uint8Array
+  aesGcmSeal(key: Uint8Array, nonce: Uint8Array, plaintext: Uint8Array, aad: Uint8Array): Uint8Array
+  aesGcmOpen(key: Uint8Array, nonce: Uint8Array, sealed: Uint8Array, aad: Uint8Array): Uint8Array | null
   randomBytes(length: number): Uint8Array
   p256GenerateKey(): Uint8Array
   p256SharedSecret(privateKey: Uint8Array, peerPublicKey: Uint8Array): Uint8Array
@@ -1709,6 +1712,12 @@ export const Cryptography = {
   },
   aesCtr(key: Uint8Array, counter: Uint8Array, data: Uint8Array): Uint8Array {
     return __gea_Cryptography.aesCtr(key, counter, data)
+  },
+  aesGcmSeal(key: Uint8Array, plaintext: Uint8Array, options: AesGcmOptions): Uint8Array {
+    return __gea_Cryptography.aesGcmSeal(key, options.nonce, plaintext, options.aad ?? new Uint8Array(0))
+  },
+  aesGcmOpen(key: Uint8Array, sealed: Uint8Array, options: AesGcmOptions): Uint8Array | null {
+    return __gea_Cryptography.aesGcmOpen(key, options.nonce, sealed, options.aad ?? new Uint8Array(0))
   },
   randomBytes(length: number): Uint8Array {
     return __gea_Cryptography.randomBytes(length)

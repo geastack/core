@@ -20,7 +20,8 @@
     "host",
     "gpu",
     "include",
-    "services"
+    "services",
+    "vendor"
   ],
   "dependencies": {
     "@geastack/core": "0.1.106"

@@ -77,6 +77,14 @@
     "vite": "^8.0.0",
     "typescript": "^5.9.3"
   },
+  "peerDependencies": {
+    "@geastack/host": ">=0.1.46"
+  },
+  "peerDependenciesMeta": {
+    "@geastack/host": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "jsdom": "^26.1.0",
     "lottie-web": "5.13.0"
